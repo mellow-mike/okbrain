@@ -365,23 +365,25 @@ The fixture has eleven packages whose background modules share each package's vo
 
 | Files | Units | Full import | Import with nothing changed | Import after 10 edits | On disk |
 |---:|---:|---:|---:|---:|---:|
-| 435 | 1,239 | 0.43 s | 0.06 s | 0.09 s | 2.2 MB |
-| 4,035 | 12,039 | 2.4 s | 0.20 s | 0.23 s | 17.9 MB |
-| 20,035 | 60,039 | 10.6 s | 0.88 s | 0.90 s | 88.8 MB |
-| 100,035 | 300,039 | 52.8 s | 4.6 s | 4.9 s | 447.6 MB |
+| 435 | 1,239 | 0.41 s | 0.07 s | 0.11 s | 2.2 MB |
+| 4,035 | 12,039 | 2.2 s | 0.31 s | 0.30 s | 17.9 MB |
+| 20,035 | 60,039 | 11.7 s | 1.0 s | 0.91 s | 88.8 MB |
+| 100,035 | 300,039 | 59.8 s | 4.8 s | 4.6 s | 447.8 MB |
 
 With a 2,000-token budget, the selection stays the same size while the repository grows 230 times. The lexical preview from [Scope context in a monorepo](#scope-context-in-a-monorepo), pointed at the whole workspace, reads 256 files per request and loses evidence as the repository outgrows that.
 
 | Files | Map p50 / p95 | Map tokens, mean / max | Map evidence recall | Lexical preview p50 | Lexical evidence recall |
 |---:|---:|---:|---:|---:|---:|
-| 435 | 7 / 13 ms | 805 / 1,712 | 83% | 113 ms | 100% |
-| 4,035 | 16 / 28 ms | 799 / 1,712 | 83% | 128 ms | 42% |
-| 20,035 | 31 / 59 ms | 833 / 1,712 | 83% | 207 ms | 42% |
-| 100,035 | 75 / 106 ms | 927 / 1,712 | 83% | 200 ms | 17% |
+| 435 | 13 / 20 ms | 791 / 1,712 | 83% | 120 ms | 100% |
+| 4,035 | 18 / 33 ms | 785 / 1,712 | 83% | 130 ms | 42% |
+| 20,035 | 37 / 52 ms | 829 / 1,712 | 83% | 198 ms | 42% |
+| 100,035 | 100 / 148 ms | 918 / 1,712 | 83% | 228 ms | 17% |
 
 The map finds all the evidence for five of the six tasks at every size. Of the files it selects, 54% hold task evidence at 435 files and 41% at 100,035. The rest are linked context such as a function's test or the definition it calls. For the lexical preview that share falls from 38% to 2%.
 
-The sixth task is the one that shares no words with its answer, and the map misses it at every size before any review. After two accepted reviews that used the right file, a third request worded differently from both finds it at every size, and the other five tasks keep full recall. Recording a review takes 12 to 69 ms.
+The sixth task is the one that shares no words with its answer, and the map misses it at every size before any review. After two accepted reviews that used the right file, a third request worded differently from both finds it at every size, and the other five tasks keep full recall. Recording a review takes 15 to 88 ms.
+
+Each selection time includes the Git call that confirms the candidate files are still tracked. Timings on this shared machine varied by about a tenth between runs. The token counts and recall figures are deterministic.
 
 These numbers describe selection on a generated fixture. They do not measure answer quality, and recall on your repository will differ. Use [independent evaluation](#evaluate-provider-runs-with-independent-review) with the **Repository map** source to measure reviewed outcomes.
 
