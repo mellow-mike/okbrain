@@ -1,9 +1,9 @@
 # Product plan
 
 okbrain has two workspaces. **Knowledge** helps people capture, find, and share
-portable notes with the sources and AI accounts they choose. **Work** helps
-engineers give Pi scoped project context, recover requests, and review
-proposed changes before applying them.
+portable notes with the sources and AI accounts they choose. **Work** runs a
+Pi coding agent in an isolated copy of a project, and engineers review its
+diff before applying or publishing it.
 
 ## Current foundation
 
@@ -47,30 +47,47 @@ capture, search, mapping, and review work without a model. [Personal guide](PERS
 
 ## Work
 
-The primary workflow is **scope → preview → submit → inspect → review**. A
-request binds the task and the selected workspace source to its approval.
-Show estimated context separately from recorded provider input, output, and
-cache usage. [Coding guide](CODING.md)
+The primary workflow is **task → run → review → apply**. The user picks a
+project and states a task. Pi's agent loop reads the code, edits it, and runs
+checks in an isolated copy. The user reviews the diff and then applies it to
+their checkout or opens a pull request. Nothing reaches the checkout or GitHub
+before that review. Show estimated context separately from recorded provider
+input, output, and cache usage. [Coding guide](CODING.md)
 
-1. **Bounded repository context.** Build on explicit files, scoped lexical
-   retrieval, indexed profiles, and the imported repository map. The map is
-   derived and rebuildable. It directs selection to current tracked source
-   under one fixed budget. Show file and line references, omissions, map
-   facts, and any approved source for deferred lookup. Imports record
-   project-declared checks without running them.
-   [Repository map](CODING.md#work-in-a-large-repository)
-2. **Durable, reviewed requests.** Bind a request to its workspace, ID, source,
-   and model. Store the exact approved input and reuse it on recovery. Keep
-   application and publication approvals separate from generation. Keep the
-   alternative review, context reset, and compaction receipts inspectable.
+1. **Consented, isolated agent runs.** The user consents once per project to
+   the provider, model, folders the agent can use, and command policy. Each
+   session works on its own branch in a Git worktree under per-user
+   application data. File tools stay inside the permitted folders and outside
+   excluded paths. Commands follow the project policy: ask before commands
+   by default, allow approved commands, or run automatically only in the
+   configured Docker worker. The shell holds no provider keys or GitHub
+   tokens, and the agent never pushes. Agent runs are for the local owner.
    [Pi Durable v1.0.0](https://github.com/earendil-works/pi/blob/v1.0.0/packages/durable/README.md)
-3. **Scoped orchestration and routing.** Split work across packages when the
-   evidence calls for it. Show each work order, its source, model, reasoning,
-   and provider preferences before submission. Publish the fixed baseline
-   beside each routed choice. Use separate project learned state, tie updates
-   to accepted reviews, and measure skills before making delivery routine.
+2. **Visible, recoverable work.** Every read, edit, command, and output
+   appears in the thread and is saved in the transcript. The user can steer,
+   queue a follow-up, or stop a run. Plan mode proposes before anything
+   changes. Bind each session to its project, request ID, and model. A
+   restarted run replays only read-only tools and never repeats an edit or a
+   command.
+3. **Review before change.** Changes come from the worktree diff, and checks
+   the agent ran are recorded under its actor. Line comments return to the
+   agent as one follow-up. Apply and Publish reuse the reviewed-patch checks
+   and GitHub approvals, and stay separate from generation.
+4. **Bounded repository context.** The imported repository map is derived and
+   rebuildable, and it only decides where to look. The agent queries it
+   through read-only tools under one fixed budget and reads current files
+   itself. Imports record project-declared checks without running them, and
+   those checks seed the approved commands. Team tokens, MCP, and the editor
+   extension keep the previewed request flow, shown as Manual context.
+   [Repository map](CODING.md#work-in-a-large-repository)
+5. **Scoped orchestration and routing.** Split work across packages only when
+   the evidence calls for it, and give each work order its own isolated copy
+   and tool set. Show each work order, its model, reasoning, and provider
+   preferences. Publish the fixed baseline beside each routed choice. Use
+   separate project learned state, change it only on accepted reviews, and
+   measure skills before making delivery routine.
    [Orchestration](CODING.md#split-a-task-across-packages), [Model routing](CODING.md#choose-models-by-role)
-4. **Evaluation and deployment.** Compare retrieval on pinned and representative
+6. **Evaluation and deployment.** Compare retrieval on pinned and representative
    repositories before adding complexity. Track evidence recall, preview and
    import latency, context size, provider usage, and independent review
    outcomes. Use real provider runs to measure tokens per accepted result and
