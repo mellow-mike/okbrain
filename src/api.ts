@@ -87,6 +87,7 @@ import guiAdvancedSettingsJs from "./gui/advanced-settings.js" with { type: "tex
 import guiComputationJs from "./gui/computation.js" with { type: "text" };
 import guiMcpSettingsJs from "./gui/mcp-settings.js" with { type: "text" };
 import guiCodingJs from "./gui/coding.js" with { type: "text" };
+import guiCodingPreviewJs from "./gui/coding-preview.js" with { type: "text" };
 import guiCodingStandaloneJs from "./gui/coding-standalone.js" with { type: "text" };
 import guiCodingEvaluationJs from "./gui/coding-evaluation.js" with { type: "text" };
 import guiGithubJs from "./gui/github.js" with { type: "text" };
@@ -133,6 +134,7 @@ const GUI_ASSETS: Record<string, readonly [string | Blob, string]> = {
   "/gui/computation.js": [guiComputationJs, JS],
   "/gui/mcp-settings.js": [guiMcpSettingsJs, JS],
   "/gui/coding.js": [guiCodingJs, JS],
+  "/gui/coding-preview.js": [guiCodingPreviewJs, JS],
   "/gui/coding-standalone.js": [guiCodingStandaloneJs, JS],
   "/gui/coding-evaluation.js": [guiCodingEvaluationJs, JS],
   "/gui/github.js": [guiGithubJs, JS],
@@ -1387,7 +1389,7 @@ async function codingRequest(req: Request, url: URL, opts: ServeState, cors: Hdr
 }
 
 const teamAssets = new Set([
-  "/gui/coding.js", "/gui/coding-evaluation.js", "/gui/github.js", "/gui/coding.css", "/gui/tokens.css", "/gui/style.css", "/gui/render.js",
+  "/gui/coding.js", "/gui/coding-preview.js", "/gui/coding-evaluation.js", "/gui/github.js", "/gui/coding.css", "/gui/tokens.css", "/gui/style.css", "/gui/render.js",
   "/gui/fonts/RecursiveSans-VF.woff2", "/gui/fonts/RecursiveMono-VF.woff2",
   "/gui/fonts/Literata-VF.woff2", "/gui/fonts/Literata-Italic-VF.woff2",
   "/gui/fonts/Inter-Latin.woff2", "/gui/fonts/JetBrainsMono-Latin.woff2",

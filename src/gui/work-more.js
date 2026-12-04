@@ -8,6 +8,26 @@
     return '/projects/' + encodeURIComponent(project.id) + suffix;
   }
 
+  /** One line above the full preview: how much is selected and from which source. */
+  function previewSummary(pv, tokenBudget) {
+    if (pv.plan) {
+      var orders = pv.plan.orders || [];
+      return 'Orchestrated plan · ' + orders.length + (orders.length === 1 ? ' work order' : ' work orders') +
+        ' · ' + (pv.plan.estimatedTokens || 0).toLocaleString() + ' estimated input tokens';
+    }
+    if (pv.packages) {
+      var excerpts = pv.packages.reduce(function (n, entry) { return n + ((entry.excerpts || []).length); }, 0);
+      return excerpts + ' excerpts across ' + pv.packages.length + ' packages';
+    }
+    if (pv.manifest) {
+      var count = (pv.excerpts || []).length;
+      return count + (count === 1 ? ' excerpt' : ' excerpts') + ' · ' + (pv.manifest.estimatedTokens || 0).toLocaleString() +
+        ' of ' + tokenBudget.toLocaleString() + ' estimated tokens';
+    }
+    var files = (pv.files || []).length;
+    return files + (files === 1 ? ' file' : ' files');
+  }
+
   function feedbackEl(msg, isErr) {
     var p = document.createElement('p');
     p.className = isErr ? 'work-st-interrupted' : 'muted';
@@ -82,7 +102,13 @@
         '<details><summary>Presets (' + state.presets.length + ')</summary><div class="work-pane-stack" data-mc-presets style="margin-top:8px"></div></details>';
 
       wrap.querySelector('[data-mc-source]').value = state.source;
-      wrap.querySelector('[data-mc-source]').addEventListener('change', function (e) { state.source = e.target.value; state.preview = null; });
+      wrap.querySelector('[data-mc-source]').addEventListener('change', function (e) {
+        state.source = e.target.value;
+        state.preview = null;
+        state.previewBody = null;
+        state.approved = false;
+        draw();
+      });
       wrap.querySelector('[data-mc-prompt]').addEventListener('input', function (e) { state.prompt = e.target.value; });
       wrap.querySelector('[data-mc-query]').addEventListener('input', function (e) { state.query = e.target.value; });
       wrap.querySelector('[data-mc-session]').addEventListener('input', function (e) { state.session = e.target.value.trim() || 'manual'; });
@@ -121,18 +147,17 @@
         state.approved = false;
         try {
           var scopes = state.scopes.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
-          var body = {};
+          // The server requires the source on every preview and run; the run reuses this body.
+          var body = { source: state.source };
           if (state.source === 'files') {
             body.files = state.files.split(/[,\n]/).map(function (s) { return s.trim(); }).filter(Boolean);
           } else if (state.source === 'atlas') {
-            body.source = 'atlas';
             body.prompt = state.prompt || state.query || 'Review';
             body.query = state.query || undefined;
             body.projects = scopes.length ? scopes : project.scopes;
             body.tokenBudget = state.tokenBudget;
             if (state.deferred) body.deferred = true;
           } else if (state.source === 'orchestrated') {
-            body.source = 'orchestrated';
             body.prompt = state.prompt || state.query || 'Review';
             body.projects = scopes.length ? scopes : project.scopes;
             body.tokenBudget = state.tokenBudget;
@@ -158,11 +183,15 @@
         var pv = state.preview;
         var pvBox = document.createElement('section');
         pvBox.className = 'work-inline-card';
-        var files = (pv.files || (pv.manifest && pv.manifest.files) || []);
-        var est = pv.estimatedTokens || (pv.manifest && pv.manifest.estimatedTokens) || 0;
-        var summaryLine = files.length + ' excerpts' + (est ? ' · ' + est.toLocaleString() + ' of ' + state.tokenBudget.toLocaleString() + ' estimated tokens' : '');
-        pvBox.innerHTML = '<strong>' + esc(summaryLine) + '</strong>' +
-          '<p class="muted" style="margin:0">' + esc(files.slice(0, 6).map(function (f) { return f.path + (f.startLine ? ' L' + f.startLine + '–' + f.endLine : ''); }).join(' · ') || 'Preview ready') + '</p>';
+        var pvTitle = document.createElement('strong');
+        pvTitle.textContent = previewSummary(pv, state.tokenBudget);
+        // Everything approval sends: excerpts and their text, map lines, facts,
+        // deferred excerpts, and for a plan each work order with its model route.
+        var pvContent = document.createElement('div');
+        pvContent.className = 'coding-preview stack';
+        pvContent.setAttribute('data-mc-preview', '');
+        window.okbCodingPreview.previewContents(pvContent, pv);
+        pvBox.append(pvTitle, pvContent);
 
         if (!ctx.readonly) {
           var chkLbl = document.createElement('label');
