@@ -521,7 +521,11 @@
       var res = await api('/agent/consent?workspace=' + encodeURIComponent(workspace));
       if (!alive()) return null;
       state.consentByWorkspace[workspace] = res;
-      if (res && res.consent) {
+      // Every project's consent is cached, but only the active project's
+      // settings reach the composer: mount refreshes all projects at once and
+      // they can answer in any order.
+      var active = activeProject();
+      if (res && res.consent && active && active.workspace === workspace) {
         state.provider = res.consent.provider;
         state.model = res.consent.model;
         state.policy = res.consent.policy;
@@ -1805,18 +1809,23 @@
       openPolicyPopover(polBtn, proj);
     });
 
-    var mRec = modelRecord(state.provider || proj.provider, state.model || proj.model);
+    // A started session keeps the provider, model, and reasoning it was
+    // consented with, so the label shows those rather than the composer draft.
+    var bound = boundSessionModel(summary);
+    var shownModel = bound ? bound.model : (state.model || proj.model);
+    var shownThinking = bound ? bound.thinking : state.thinking;
+    var mRec = modelRecord(bound ? bound.provider : (state.provider || proj.provider), shownModel);
     var supportedLevels = (mRec && Array.isArray(mRec.thinkingLevels)) ? mRec.thinkingLevels : [];
-    var activeThink = supportedLevels.includes(state.thinking) ? THINKING.find(function (t) { return t.id === state.thinking; }) : null;
+    var activeThink = supportedLevels.includes(shownThinking) ? THINKING.find(function (t) { return t.id === shownThinking; }) : null;
     var modBtn = document.createElement('button');
     modBtn.type = 'button';
     modBtn.className = 'work-menu-trigger';
     modBtn.setAttribute('aria-haspopup', 'menu');
     modBtn.setAttribute('aria-expanded', 'false');
-    modBtn.innerHTML = '<span>' + esc((state.model || proj.model) + (activeThink ? ' · ' + activeThink.label : '')) + '</span>' + icon('chevron-down');
+    modBtn.innerHTML = '<span>' + esc(shownModel + (activeThink ? ' · ' + activeThink.label : '')) + '</span>' + icon('chevron-down');
     modBtn.addEventListener('click', function (ev) {
       ev.stopPropagation();
-      openModelPopover(modBtn);
+      openModelPopover(modBtn, proj, bound);
     });
 
     left.append(branchBtn, modeBtn, polBtn, modBtn);
@@ -1948,8 +1957,39 @@
     }, 'Permissions');
   }
 
-  function openModelPopover(trigger) {
+  /** The model binding of the open session, or null on the new-session screen. */
+  function boundSessionModel(summary) {
+    if (!state.activeSessionName || !summary || !summary.provider || !summary.model) return null;
+    return { provider: summary.provider, model: summary.model, thinking: summary.thinking || null };
+  }
+
+  function openModelPopover(trigger, proj, bound) {
     openPopover(trigger, function (box, close) {
+      if (bound) {
+        // /agent/message carries no model: the runtime keeps the session on the
+        // model it was started with. Another model needs a new, consented session.
+        var boundThink = THINKING.find(function (t) { return t.id === bound.thinking; });
+        var boundNote = document.createElement('div');
+        boundNote.className = 'work-popover-note';
+        boundNote.style.borderTop = '0';
+        boundNote.setAttribute('data-work-model-bound', '');
+        boundNote.textContent = 'This session stays on ' + providerLabel(bound.provider) + ' ' + bound.model +
+          (boundThink ? ' with ' + boundThink.label.toLowerCase() + ' reasoning' : '') +
+          '. Start a new session to use another model or reasoning level.';
+        var newBtn = document.createElement('button');
+        newBtn.type = 'button';
+        newBtn.className = 'work-popover-item';
+        newBtn.setAttribute('role', 'menuitem');
+        newBtn.innerHTML = '<div class="work-popover-item-row"><span>New session</span></div>';
+        newBtn.addEventListener('click', function () {
+          close();
+          selectProject(proj.id, null);
+        });
+        box.append(boundNote, newBtn);
+      }
+      var currentProvider = bound ? bound.provider : state.provider;
+      var currentModel = bound ? bound.model : state.model;
+      var currentThinking = bound ? bound.thinking : state.thinking;
       state.models.forEach(function (group) {
         if (!group.models.length) return;
         var sec = document.createElement('div');
@@ -1957,15 +1997,17 @@
         sec.textContent = group.label + (providerHasKey(group.provider) ? '' : ' (no key)');
         box.appendChild(sec);
         group.models.slice(0, 6).forEach(function (m) {
-          var selected = state.provider === group.provider && state.model === m.id;
+          var selected = currentProvider === group.provider && currentModel === m.id;
           var btn = document.createElement('button');
           btn.type = 'button';
           btn.className = 'work-popover-item';
           btn.setAttribute('role', 'menuitemradio');
           btn.setAttribute('aria-checked', String(selected));
+          btn.disabled = Boolean(bound);
           btn.innerHTML = '<div class="work-popover-item-row"><span>' + esc(m.id) + '</span>' + (selected ? icon('check') : '') + '</div>';
           btn.addEventListener('click', function () {
             close();
+            if (bound) return;
             state.provider = group.provider;
             state.model = m.id;
             renderComposerBar();
@@ -1983,20 +2025,24 @@
         btn.type = 'button';
         btn.className = 'work-popover-item';
         btn.setAttribute('role', 'menuitemradio');
-        btn.setAttribute('aria-checked', String(state.thinking === t.id));
-        btn.innerHTML = '<div class="work-popover-item-row"><span>' + esc(t.label) + '</span>' + (state.thinking === t.id ? icon('check') : '') + '</div>' +
+        btn.setAttribute('aria-checked', String(currentThinking === t.id));
+        btn.disabled = Boolean(bound);
+        btn.innerHTML = '<div class="work-popover-item-row"><span>' + esc(t.label) + '</span>' + (currentThinking === t.id ? icon('check') : '') + '</div>' +
           '<span class="work-popover-desc">' + esc(t.desc) + '</span>';
         btn.addEventListener('click', function () {
           close();
+          if (bound) return;
           state.thinking = t.id;
           renderComposerBar();
         });
         box.appendChild(btn);
       });
-      var note = document.createElement('div');
-      note.className = 'work-popover-note';
-      note.textContent = 'Changing the model asks for consent again.';
-      box.appendChild(note);
+      if (!bound) {
+        var note = document.createElement('div');
+        note.className = 'work-popover-note';
+        note.textContent = 'Changing the model asks for consent again.';
+        box.appendChild(note);
+      }
     }, 'Model and reasoning');
   }
 
