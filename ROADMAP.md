@@ -25,7 +25,7 @@ budget baselines. Each phase is one pull request.
   panel, draw the wireframes, and measure the baselines. The maintainer chose
   `~/okbrain` for new brains and a fine-grained GitHub token until a client
   ID exists.
-- [ ] Phase 1: agent core with no interface. Worktree manager, confined
+- [x] Phase 1: agent core with no interface. Worktree manager, confined
   environment, command policy, scrubbed shell, map tools, and recovery. An
   owner-only agent command beside `code_run`, driven from the CLI with the
   faux provider, and an owner-only event stream.
@@ -1019,6 +1019,21 @@ Capture anything not yet placed in a stage; promote into a stage when picked up.
 ## Progress Log
 
 Newest first. Each entry records changes and the next work.
+- 2026-12-04 — Completed Phase 1 (agent core, no interface) under
+  `src/core/coding/agent/`: isolated Git worktree manager (`okb/<slug>-<4hex>`
+  from `HEAD`, isolated diff, single-file/full discard, archive vs delete),
+  `ConfinedExecutionEnv` wrapping `NodeExecutionEnv` (canonicalisation,
+  symlink checks, permitted scopes, `excludedPath`, case-insensitive macOS/Windows
+  checks), scrubbed shell allowlist with per-project `HOME` and per-session
+  `TMPDIR` plus hardened Docker worker execution for `automatic`, durable
+  `beforeTool` command policy (`ask`, `allow_approved`, `automatic`, exact
+  command matching, publishing refusal in every mode, long-wait approval
+  persistence across restarts), `replay: "safe"` read and map tools (`map_search`,
+  `map_facts`, `map_checks`, `git_last_commit`), Plan mode (`submit_plan`),
+  confined work-order orchestration, local-only `code_agent` CLI op driven in
+  tests via Bun preload, and owner-only `/api/coding/projects/:id/agent/*`
+  routes with a `watchEvents` SSE stream. Added unit, crash-recovery, CLI,
+  HTTP, SSE, and trust-boundary tests. Next: Phase 2 (shared shell and `#setup`).
 - 2026-12-04 — Recorded the decision that Work runs Pi's agent loop in an
   isolated copy, rewrote the coding rules, and added the interface plan with
   the audit, wireframes, and measured baselines. The maintainer chose

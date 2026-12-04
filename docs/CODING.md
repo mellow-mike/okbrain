@@ -94,6 +94,61 @@ Use **okbrain: Inspect and Review Team Coding Runs** to see progress and results
 
 For a local registered project, choose **okbrain: Preview Repository Coding Request** to create a one-off request from tracked excerpts. Enter the task and repository query, choose the permitted directories, and review the exact task and source in the read-only preview before sending. The active-file command also uses a read-only preview and requires a fresh review if the selected file or workspace changes before approval or retry.
 
+## Run a coding agent in an isolated copy
+
+The local owner can run Pi Durable's coding agent loop directly in an isolated
+Git worktree under per-user application data. Each session branches from the
+checkout's current `HEAD` commit (`okb/<slug>-<4hex>`) so uncommitted changes
+in your checkout stay untouched until you review the diff and choose Apply or
+Publish.
+
+```sh
+okb code agent --workspace ./my-project --session fix-date --request-id turn-1 \
+  --provider openai --model gpt-5-mini --projects src,tests \
+  --policy ask --consent \
+  --prompt 'Fix the flaky date test and explain the root cause.'
+```
+
+- **Consent.** The first run for a workspace (or any change to provider, model,
+  permitted directories, or a looser command policy) requires explicit
+  `--consent`. Tightening the command policy applies immediately.
+- **Modes.** Pass `--mode agent` (default: `read`, `write`, `edit`, `bash`,
+  and the read-only map tools), `--mode plan` (`read`, map tools, and
+  `submit_plan`, which ends the turn so you can resume with `--approve-plan`),
+  or `--mode ask` (`read` and map tools only).
+- **Confinement.** File tools run inside a `ConfinedExecutionEnv` that
+  canonicalises every path, resolves symlinks, keeps reads and writes inside
+  the worktree and permitted directories, and refuses `excludedPath` matches
+  (`.env*`, lock files, `node_modules`, build outputs, secrets, and `.git`).
+- **Command policy and scrubbed shell.** `--policy ask` (default) records every
+  shell command in durable approval state and pauses for `--approve <id>`,
+  `--always-allow <id>` (exact whole-command match only — never a prefix or
+  compound command), or `--deny <id> --deny-note "..."`. `--policy allow_approved`
+  auto-runs exact matches of verification checks recorded by `okb code import`
+  plus always-allowed commands. `--policy automatic` is available only when the
+  hardened Linux Docker worker is configured. Publishing commands such as
+  `git push`, `gh pr create`, and `npm publish` are refused in every mode, and
+  `bash` runs with `inheritEnv: false`, a per-project `HOME` with Git
+  credential helpers disabled, a per-session `TMPDIR`, and no provider keys,
+  GitHub tokens, SSH sockets, cloud credentials, or okbrain server tokens.
+- **Map tools and recovery.** `read`, `map_search`, `map_facts`, `map_checks`,
+  and `git_last_commit` are marked `replay: "safe"` and replay cleanly after a
+  crash. Interrupted `write`, `edit`, and `bash` calls surface as interrupted
+  and never run twice.
+- **Diff, discard, and cleanup.** Inspect changes with `--diff`, revert one
+  file with `--discard-path <path>` or all worktree changes with `--discard`,
+  and remove the transcript, worktree, and `okb/*` branch with
+  `--delete-session`.
+- **Owner-only API and event stream.** `code_agent` is `localOnly` and
+  `ownerOnly` (never listed or dispatched by `/api/op` or MCP). For registered
+  projects, the local server exposes owner-only routes under
+  `/api/coding/projects/<id>/agent/` (`consent`, `sessions`, `start`,
+  `message`, `approval`, `abort`, `status`, `diff`, `discard`, `apply`,
+  `publish`, `session`) and a `GET .../agent/events?session=<name>` SSE stream
+  relaying Pi Durable `watchEvents` batches (sending a fresh snapshot on
+  connect, reconnect, or >100-event lag, with no polling or heartbeat). Team
+  tokens are refused on every agent route.
+
 ## Start a request in the CLI
 
 Set `OPENAI_API_KEY` in your environment and choose an exact model ID from Pi 1.0's OpenAI catalog. For Anthropic, set `ANTHROPIC_API_KEY` and use `--provider anthropic --model claude-sonnet-4-6`. For Gemini, set `GEMINI_API_KEY` and use `--provider google --model gemini-3.5-flash-lite`. For OpenRouter, set `OPENROUTER_API_KEY` and use `--provider openrouter` with a model ID such as `anthropic/claude-sonnet-4.6`. Coding sessions use provider API keys and their billing accounts. [Gemini API keys](https://ai.google.dev/gemini-api/docs/api-key), [Gemini 3.5 Flash-Lite](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite)
@@ -576,6 +631,8 @@ To open a pull request from okbrain, the local owner saves a separate fine-grain
 The preview includes a Markdown comment that links GitHub's receipt to the local approval after a lost response or restart. Choose **Find or recover pull request** to look up that receipt. Repeating the same approval returns a recorded result when one is available. If GitHub already has another open pull request for those branches, review the existing comparison. okbrain records approval and publication or recovery in the project audit log.
 
 ## Validation status
+
+The coding agent tests (`tests/coding.agent.test.ts` and `tests/api.coding-agent.test.ts`) exercise isolated worktrees, path and symlink confinement, `excludedPath` refusals, scrubbed shell isolation, exact-match command approvals and publishing refusals, map tools and Plan mode, subprocess `SIGKILL` recovery (verifying interrupted `bash` calls never repeat while `read` replays safely), approval persistence across restarts, confined work-order orchestration, end-to-end CLI execution with the faux provider via Bun `--preload`, owner-only HTTP apply/publish routes, live `watchEvents` SSE streaming and reconnect snapshots, and 403/404 refusals for team tokens, `/api/op`, and MCP.
 
 The HTTP tests exercise admission, interruption, recovery, cancellation, project authorization, retention, review and approved patch replay. The map tests also cover narrowed directories, untracked files, interrupted imports, stale approvals, project isolation, review learning, and forgetting learned episodes during transcript deletion. Scripted orchestration tests cover provider fallback, a failed combining call, cancellation, and recovery after the process is stopped during generation and the checkout and map are removed. The Chromium smoke covers map import in the project UI, preview and send for map and plan requests, copying the plan manifest, and inspecting saved source and work reports. The packaged macOS smoke exercises the same embedded app through the native wrapper.
 

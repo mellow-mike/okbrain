@@ -17,6 +17,7 @@ import type { PlanOptions } from "./core/ai/chatgpt-plan.ts";
 import { providerKeyStatus, setProviderKey } from "./core/ai/local-keys.ts";
 import { AiError, providersFor } from "./core/ai/gateway.ts";
 import { CodingError, CodingHandoffError, CodingSessionMissingError } from "./core/coding/durable.ts";
+import { AgentError } from "./core/coding/agent/types.ts";
 import { CodingProjectProfileError } from "./core/coding/project-profile.ts";
 import { codingProjectCatalogPath, CodingProjectControl, ProjectControlError, readCodingTeamStartup, readCodingTeamStartupPort, type ProjectControlOptions } from "./core/coding/project-control.ts";
 import { RepositoryContextError } from "./core/coding/repository-context.ts";
@@ -1036,7 +1037,18 @@ async function codingRequest(req: Request, url: URL, opts: ServeState, cors: Hdr
     // mount, still respect its read-only policy before writing local state.
     const selected = owner ? scopeOf(req, url, opts) : undefined;
     const readonly = opts.readonly || selected?.readonly === true;
+    const agentEventsMatch = req.method === "GET" ? /^\/projects\/([a-f0-9-]{36})\/agent\/events$/.exec(path) : null;
+    if (agentEventsMatch) {
+      if (!owner || !tokenMatches(req.headers.get("x-okb-token") ?? bearer, opts.token))
+        return json(403, { error: "Coding agent event streams are available only to the local okbrain operator." }, headers);
+      const session = url.searchParams.get("session") ?? "";
+      if (!session) return json(400, { error: "Specify ?session=<name> for the agent event stream." }, headers);
+      return await opts.coding!().openAgentEventStream(agentEventsMatch[1]!, session, owner, bearer, req, { ...GUARD, ...cors });
+    }
     let body: Record<string, unknown> = {};
+    if (req.method === "GET" && /^\/projects\/[a-f0-9-]{36}\/agent\//.test(path)) {
+      body = Object.fromEntries(url.searchParams.entries());
+    }
     if (req.method === "POST") {
       if (req.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json")
         return json(415, { error: "Send a JSON object." }, headers);
@@ -1076,6 +1088,7 @@ async function codingRequest(req: Request, url: URL, opts: ServeState, cors: Hdr
     return json(200, { result }, headers);
   } catch (error) {
     if (error instanceof ProjectControlError) return json(error.status, errBody(error), headers);
+    if (error instanceof AgentError) return json(error.status, errBody(error), headers);
     if (error instanceof StandaloneControlError) return json(error.status, errBody(error), headers);
     if (error instanceof CodingSessionMissingError) return json(404, errBody(error), headers);
     if (error instanceof UploadTooLarge) return json(413, errBody(error), headers);
@@ -1381,7 +1394,7 @@ export function createApiServer(opts: ApiOptions): ApiServer {
         const path = new URL(req.url).pathname;
         if (path === "/api/plan/answer") listener.timeout(req, 150);
         if (path === "/api/ask/stream") listener.timeout(req, 0);
-        if (path.startsWith("/api/coding/")) listener.timeout(req, 65);
+        if (path.startsWith("/api/coding/")) listener.timeout(req, path.endsWith("/agent/events") ? 0 : 65);
         if (path === "/api/op/sync" || path === "/api/op/sync_recovery") listener.timeout(req, 260);
         if (path === "/api/brains" && req.method === "POST") listener.timeout(req, 150);
         return handleRequest(req, state);

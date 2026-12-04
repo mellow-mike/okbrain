@@ -1361,6 +1361,139 @@ export const operations: readonly Operation[] = [
     exitCode: (r) => (r as CodingSessionResult).status === "done" ? 0 : 1,
   },
   {
+    name: "code_agent",
+    cliName: "code agent",
+    summary: "Run or resume a Pi Durable coding agent session in an isolated Git worktree",
+    scope: "read",
+    localOnly: true,
+    ownerOnly: true,
+    bundleIndependent: true,
+    params: [
+      ...codingSessionParams,
+      { name: "request-id", type: "string", description: "stable ID for one turn or retry (required for turns/approvals)" },
+      { name: "prompt", type: "string", description: "coding task or follow-up message (omit when resuming or deciding an approval)" },
+      { name: "mode", type: "string", description: "agent mode: agent (default), plan, or ask" },
+      { name: "projects", type: "string", description: "comma-separated workspace-relative permitted directories (default .)" },
+      { name: "policy", type: "string", description: "command policy: ask (default), allow_approved, or automatic (Docker only)" },
+      { name: "thinking", type: "string", description: "reasoning level: off, minimal, low, medium, high, or xhigh" },
+      { name: "consent", type: "boolean", description: "explicitly consent to the provider, model, permitted directories, and command policy" },
+      { name: "approve", type: "string", description: "approve a pending command once by tool call ID" },
+      { name: "always-allow", type: "string", description: "approve a pending command and always allow its exact string for this workspace" },
+      { name: "deny", type: "string", description: "deny a pending command by tool call ID" },
+      { name: "deny-note", type: "string", description: "reason returned to the agent when denying a command" },
+      { name: "approve-plan", type: "boolean", description: "approve the proposed plan and switch to agent mode with it as the checklist" },
+      { name: "diff", type: "boolean", description: "inspect the session worktree diff against the base commit without calling a model" },
+      { name: "discard", type: "boolean", description: "discard all unapplied changes in the session worktree" },
+      { name: "discard-path", type: "string", description: "discard changes to one worktree-relative file path" },
+      { name: "delete-session", type: "boolean", description: "remove the session transcript, isolated worktree, and okb/* branch" },
+    ],
+    handler: async (_ctx, p) => {
+      const {
+        AgentError,
+        deleteAgentSession,
+        openAgentHandle,
+        runAgentSession,
+      } = await import("./coding/agent/index.ts");
+      const { dockerWorkerConfig } = await import("./coding/docker-worker.ts");
+      const { CodingError } = await import("./coding/durable.ts");
+
+      const base = codingSessionParamsFrom(p);
+      const scopes = pathList(p.projects);
+
+      try {
+        const dockerWorker = dockerWorkerConfig(
+          process.env.OKB_CODING_WORKER_IMAGE,
+          process.env.OKB_CODING_WORKER_NETWORK,
+        );
+        if (p["delete-session"] === true) {
+          return await deleteAgentSession({ workspace: base.workspace, session: base.session });
+        }
+        if (p.diff === true || p.discard === true || p["discard-path"] !== undefined) {
+          const handle = await openAgentHandle({ ...base, ...(scopes ? { scopes } : {}) }, { dockerWorker }, false);
+          try {
+            if (p.discard === true || p["discard-path"] !== undefined) {
+              return { action: "discard", diff: await handle.discard(p["discard-path"] as string | undefined) };
+            }
+            return { action: "diff", diff: await handle.diff() };
+          } finally {
+            await handle.close();
+          }
+        }
+
+        const requestId = p["request-id"] as string | undefined;
+        if (!requestId) {
+          throw new OpError("--request-id is required for running or resuming a coding agent turn.", "bad_params");
+        }
+        const decisions = [p.approve, p["always-allow"], p.deny].filter((value) => value !== undefined);
+        if (decisions.length > 1) {
+          throw new OpError("Choose at most one of --approve, --always-allow, or --deny.", "bad_params");
+        }
+        if (p["deny-note"] !== undefined && p.deny === undefined) {
+          throw new OpError("--deny-note can only be used with --deny.", "bad_params");
+        }
+
+        return await runAgentSession(
+          {
+            ...base,
+            requestId,
+            prompt: p.prompt as string | undefined,
+            mode: p.mode as "agent" | "plan" | "ask" | undefined,
+            ...(scopes ? { scopes } : {}),
+            commandPolicy: p.policy as "ask" | "allow_approved" | "automatic" | undefined,
+            thinkingLevel: p.thinking as import("@earendil-works/pi-ai").ModelThinkingLevel | undefined,
+            consent: p.consent === true,
+            approveToolCallId: p.approve as string | undefined,
+            alwaysAllowToolCallId: p["always-allow"] as string | undefined,
+            denyToolCallId: p.deny as string | undefined,
+            denyNote: p["deny-note"] as string | undefined,
+            approvePlan: p["approve-plan"] === true,
+            pauseOnApproval: true,
+          },
+          { dockerWorker },
+        );
+      } catch (error) {
+        if (error instanceof AgentError) {
+          throw new OpError(error.message, error.status === 400 ? "bad_params" : "refused");
+        }
+        if (error instanceof CodingError) {
+          throw new OpError(error.message, "refused");
+        }
+        throw error;
+      }
+    },
+    render: (r) => {
+      const value = r as Record<string, unknown>;
+      if (value.deleted === true) return `Deleted coding agent session ${String(value.session)}.`;
+      if (value.action === "diff" || value.action === "discard") {
+        const diff = value.diff as { hasChanges: boolean; diff: string; files: { path: string }[] };
+        if (!diff.hasChanges) return value.action === "discard" ? "Worktree changes discarded." : "No changes in the isolated copy.";
+        return stripVTControlCharacters(diff.diff);
+      }
+      if (value.status === "needs_approval") {
+        const pending = (value.pendingApprovals as { toolCallId: string; command: string; reason: string }[]) ?? [];
+        const lines = ["Command approval required:"];
+        for (const item of pending) {
+          lines.push(`  [${item.toolCallId}] ${item.command} — ${item.reason}`);
+        }
+        lines.push("Re-run with --approve <id>, --always-allow <id>, or --deny <id>.");
+        return stripVTControlCharacters(lines.join("\n"));
+      }
+      if (value.status === "plan_proposed") {
+        const plan = value.plan as { title: string; summary: string; steps: string[] };
+        const lines = [`Plan proposed: ${plan.title}`, plan.summary, ...plan.steps.map((step, i) => `${i + 1}. ${step}`), "Re-run with --approve-plan to execute."];
+        return stripVTControlCharacters(lines.join("\n"));
+      }
+      if (value.status === "unanswered") {
+        return stripVTControlCharacters(`Request ${String(value.requestId)} unanswered: ${String(value.reason ?? "unknown")}`);
+      }
+      return stripVTControlCharacters(String(value.text ?? ""));
+    },
+    exitCode: (r) => {
+      const value = r as { status?: string };
+      return value.status === "unanswered" ? 1 : 0;
+    },
+  },
+  {
     name: "code_status",
     cliName: "code status",
     summary: "Inspect saved request status, model context, and recorded usage without a model call",
