@@ -85,7 +85,7 @@
   .knowledge-view .answer-inspector { padding: 12px 16px; }
   .knowledge-view .answer-main > form.knowledge-composer { position: relative; margin-top: 10px; }
 }
-@media (max-width: 860px) {
+@media (max-width: 799.98px) {
   #nav .knowledge-navigation { display: none; }
   [data-knowledge-drawer] { display: inline-flex; }
   .knowledge-drawer .knowledge-navigation { padding: 8px 0 0; }

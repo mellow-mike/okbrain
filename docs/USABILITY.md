@@ -22,10 +22,10 @@ A task label is 1 to 16 letters, digits, hyphens, or underscores. Use codes such
 
 ## Before the session
 
-1. Create a new, empty brain for each participant. In **Settings → Brain folders → Add a brain folder**, choose **Create a new brain folder**. An empty brain is the starting point for the first task, and it keeps one participant's notes away from the next.
+1. Create a new, empty brain for each participant. If **Setup** opens, choose **Close setup** first. In **Settings → Brain folders → Add a brain folder**, choose **Create a new brain folder**. An empty brain is the starting point for the first task, and it keeps one participant's notes away from the next.
 2. Decide the variant and note it on the observation sheet: standard, keyboard-only, or narrow.
    - **Keyboard-only.** Put the pointer away. Tab moves between controls, Enter activates them, and `/` moves to the workspace search.
-   - **Narrow.** Use the web app in a browser window 375 px wide. Use the navigation button in the workspace rail to reveal the available views.
+   - **Narrow.** Use the web app in a browser window 375 px wide. Choose **Open navigation** in the top bar to open the sidebar with the available views.
 3. The session works offline. Capture, import, search, browse, and review need no provider. Skip Ask unless a local model is already configured.
 4. Download [`docs/usability/chatgpt-export/conversations.json`](usability/chatgpt-export/conversations.json) to the participant's device for the import task. It is an invented export of five short conversations and contains no real data.
 5. Read the consent wording aloud and wait for a clear yes.

@@ -1069,7 +1069,12 @@ over the registry, trusted like the CLI but defended like a network surface:
   bytes, checks the write policy, and binds confirmation to the bytes,
   provider, and active brain. Additional source routes accept file and folder
   selections, and account, provider key, and coding routes keep sensitive
-  settings out of generic operation discovery.
+  settings out of generic operation discovery. The owner-only setup routes
+  (`GET` and `POST /api/setup`, `GET /api/setup/folders`) report readiness
+  and save setup's choices, and `/api/github/account`, `/api/github/repositories`,
+  and `/api/github/branches` keep the per-user GitHub token server-side.
+  They need the local app token from the app's own origin, and a read-only
+  brain cannot change them.
 - **Brain scoping:** a request may name a configured mount with the
   `x-okb-brain` header (or `?brain=` for SSE); the request then runs against
   that bundle with its read-only policy, so the GUI's brain switcher never
@@ -1102,6 +1107,32 @@ workspace folders, open external links in the system browser, and save app
 downloads through a native panel. The team listener serves the Work interface
 with a project-scoped token.
 
+One shell (`shell.js`, `shell.css`, `icons.js`) surrounds every view. The
+sidebar starts with the **Knowledge | Work** switch, lists the workspace's
+main views, and keeps the rest under **More**. It can be hidden, and below
+800 px it is a drawer opened from the top bar. A right pane docks at 360 px
+(resizable from 280 to 640) from 1200 px, overlays the view from 800 px, and
+is a full-screen sheet below that. The command palette (`Ctrl+K`, `⌘K`), a
+popover over the page rather than a dialog, searches notes and lists views,
+settings sections, and actions, and the
+keyboard shortcuts sheet (`Ctrl+/`, `⌘/`) opens in the pane. Icons come
+from one SVG helper. The page loads only the startup scripts. A loader
+injects Work, the graph library, sources, accounts, the settings-only
+modules, the focused map, computation, and setup the first time a route
+needs them, and a failed load shows **Couldn’t load this view** with
+**Try again**. The team workspace keeps loading its own scripts.
+
+**Setup** (`#setup`, `setup.js`, `core/setup.ts`) has five steps: the brain
+folder, an AI model, the per-user GitHub token, a first Work project, and a
+summary. It opens when the app starts on no particular page and the brain is
+missing or setup was left part-way, and from **Settings → Overview → Run
+setup again**. Progress is saved in `config.json` (`setup.step`,
+`setup.finished`), so setup resumes after a restart. Step 1 saves the chosen
+folder as `defaultBundle`. A browser reaches a folder other than the served
+one through a named mount and picks folders from an owner-only list of
+folder names. The Mac app uses its own folder panel and reopens the chosen
+folder, through a script message it accepts only from the local page.
+
 - **Knowledge** opens the brain and its capture, search, and review entry
   points. The workspace navigation opens Ask, Library, Sources, Search,
   Graph, Focused map, Review, Inbox, Add, and Claims. Ask includes saved
@@ -1125,13 +1156,14 @@ with a project-scoped token.
   output controls belong to the CLI adapter.
 
 Hash routes retain existing note, project, run, review, and usability deep
-links. On a narrow window the compact rail gives access to navigation and the work panels
-can be opened from the selected workspace. The active route sets the title and
-remains keyboard-reachable. The graph fills the available app area.
+links. On a narrow window the top bar names the view and opens the sidebar
+drawer, and the work panels can be opened from the selected workspace. The
+active route sets the title and remains keyboard-reachable. The graph fills
+the available app area.
 
 Rendered Markdown passes through the shared `render.js` and
 `safe-markdown.js`, which escape raw HTML, gate URLs, and route local note links.
-While a usability session records, the app status links back to its controls.
+While a usability session records, the sidebar status and the top bar link back to its controls.
 The app refreshes that state on focus. Lists label the kind of list and row
 position for local observation. Neither notes nor queries are copied to the
 usability store.
@@ -1139,8 +1171,9 @@ usability store.
 ### Look & feel (the design systems)
 
 The maintainer-supplied Figma Make export (R30) defines the live app’s
-workspace rail, compact panels, graphite surfaces, blue selection and focus,
-and context inspector. Inter and JetBrains Mono are served locally for the
+compact panels, graphite surfaces, blue selection and focus, and context
+inspector. The shared shell replaced its workspace rail with the sidebar's
+**Knowledge | Work** switch. Inter and JetBrains Mono are served locally for the
 interface. Notes retain Literata, with Recursive and system fallbacks
 available where specified. The app also offers a light theme. Use text or an
 icon with color for meaningful state, preserve keyboard focus as panels
@@ -1248,7 +1281,12 @@ CI and the release workflow pin the Bun version (a floating
 in `packaging/`; artifacts stay unsigned until org certificates exist (hook
 points documented in `packaging/README.md`).
 CI assembles the five standalone archives, both Mac app archives, and the
-VSIX using the same manifest checks as the release workflow. The release
+VSIX using the same manifest checks as the release workflow.
+On first launch the Mac app opens a brain left in the old
+`~/Library/Application Support/okbrain/Brain` folder, else `~/okbrain`, and
+then remembers the last folder it opened. Its File menu has **Open Brain
+Folder…** (`⌘O`), **Knowledge** (`⌘1`), **Work** (`⌘2`), **New Session**
+(`⌘N`), **New Project…**, and **Open in Browser** (`⌘B`). The release
 workflow binds the tag to `package.json` and verifies the assets before
 its publishing job runs.
 
@@ -1301,7 +1339,9 @@ okbrain/
 │   ├── cli.ts                   # generated from operations.ts (trusted)
 │   ├── api.ts                   # local HTTP for the GUI (trusted; brain scoping)
 │   ├── mcp/server.ts            # MCP server (untrusted-by-default; client actor)
-│   └── gui/                     # the app: index.html + app.js + style.css + fonts/
+│   └── gui/                     # the app: index.html + app.js + style.css + fonts/;
+│                                #   shell.js/.css (shell, palette, loader), icons.js,
+│                                #   setup.js/.css (#setup)
 ├── skills/                      # fat markdown procedures
 │   ├── RESOLVER.md              # thin router: intent → which skill
 │   ├── capture/SKILL.md
@@ -1380,6 +1420,25 @@ the agent handles it:
 Append-only record of decisions and resolved questions (newest first). Keep the
 sections above as current truth; this log says *why/when*.
 
+- 2026-12-04 — **The shared shell loads views on demand, and setup opens
+  only at a bare start.** Phase 2 puts every view inside one shell and loads
+  Work, the graph library, and the settings-only modules the first time a
+  route needs them. The startup set fits the 400 KB budget with `marked.js`
+  still eager, so notes and answers render without a second request. Setup
+  opens by itself only when the app starts with no page in the address and
+  the brain is missing or setup was left part-way: a deep link always wins,
+  a user with a brain who never started setup is not interrupted, and a
+  read-only brain never opens it. Progress lives in `config.json` because
+  the Mac app serves each launch on a new port, so page storage does not
+  carry over. The per-user GitHub token gets its own private SQLite file in
+  per-user application data. okbrain checks it with GitHub before saving,
+  never returns it, and reads it server-side when setup prepares a checkout,
+  so the browser never holds it. Project tokens are untouched. In a browser,
+  setup lists folder names through an owner-only route (no files, no hidden
+  folders, at most 500) inline in the step, because the plan keeps dialogs
+  for New project, consent, and destructive confirmations. The Mac app
+  accepts setup's script messages only from the local page's main frame and
+  reopens only an existing absolute folder at a setup step.
 - 2026-12-04 — **The agent core runs from the CLI first, and approvals wait
   inside the tool hook.** Phase 1 builds the agent with no interface. A
   pending approval is a record in the session's transcript, and the

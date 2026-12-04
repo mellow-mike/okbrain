@@ -31,16 +31,8 @@
   const runSessionName = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
   const runRequestId = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u;
   const entries = (text) => text.split(/[\n,]/).map((item) => item.trim()).filter(Boolean);
-  const workspaceIcons = {
-    plus: '<path d="M12 5v14M5 12h14"/>', folder: '<path d="M3 7h7l2 2h9v10H3z"/>',
-    repo: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M5 17h14M9 8h6"/>',
-    branch: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10m12-8a7 7 0 0 1-7 7H6"/>',
-    search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/>',
-    task: '<circle cx="12" cy="7" r="3"/><path d="M5 20v-2a7 7 0 0 1 14 0v2"/>',
-    pi: '<path d="m8 6-6 6 6 6m8-12 6 6-6 6M14 4l-4 16"/>',
-    check: '<path d="m5 12 4 4L19 6"/>', arrow: '<path d="m10 6 6 6-6 6"/>',
-  };
-  const workspaceIcon = (name) => '<svg class="work-icon" viewBox="0 0 24 24" aria-hidden="true">' + workspaceIcons[name] + '</svg>';
+  // The shared icon set (icons.js) loads before this file on the app and the team page.
+  const workspaceIcon = (name) => window.okbIcon(name, '', 'work-icon');
   const statuses = {
     running: 'Running', interrupted: 'Interrupted', done: 'Ready for review', unanswered: 'Unanswered',
     failed: 'Could not start', cancelled: 'Cancelled', accepted: 'Accepted', changes_requested: 'Changes requested',

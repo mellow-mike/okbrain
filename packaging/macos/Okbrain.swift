@@ -6,7 +6,7 @@ private struct SmokeFailure: Error {
 }
 
 @MainActor
-final class Okbrain: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+final class Okbrain: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
     private static let graphNodeKeys: Set<String> = [
         "id", "type", "title", "description", "tags", "resource", "bodyLen", "body",
         "status", "trust", "stale", "staleAfter", "generated", "verified", "sources",
@@ -16,7 +16,8 @@ final class Okbrain: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     private var web: WKWebView!
     private var process: Process?
     private var root: URL?
-    private var page = "home"
+    /// The page to open once the runtime is ready. Empty opens the app's start page, which shows setup when it is unfinished.
+    private var page = ""
     private var readyOutput = Data()
     private let smokeTest = ProcessInfo.processInfo.arguments.contains("--smoke-test")
     private var smokeDirectory: URL?
@@ -31,6 +32,8 @@ final class Okbrain: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
     func applicationDidFinishLaunching(_ notification: Notification) {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = smokeTest ? .nonPersistent() : .default()
+        // Setup asks for a native folder panel, and to reopen the app on the brain it created.
+        configuration.userContentController.add(self, name: "okbrain")
         web = WKWebView(frame: .zero, configuration: configuration)
         web.navigationDelegate = self
         web.uiDelegate = self
@@ -46,6 +49,7 @@ final class Okbrain: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         NSApp.activate(ignoringOtherApps: true)
 
         if smokeTest {
+            page = "home"
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             let folder = directory.appendingPathComponent("brain")
             smokeDirectory = directory
@@ -60,14 +64,22 @@ final class Okbrain: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
            FileManager.default.fileExists(atPath: path) {
             start(URL(fileURLWithPath: path, isDirectory: true))
         } else {
-            do {
-                let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                          appropriateFor: nil, create: true)
-                let folder = support.appendingPathComponent("okbrain/Brain", isDirectory: true)
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                start(folder)
-            } catch { show(error.localizedDescription) }
+            do { start(try firstBrain()) } catch { show(error.localizedDescription) }
         }
+    }
+
+    /// A first launch opens a brain left in the old Application Support folder, else `~/okbrain`.
+    private func firstBrain() throws -> URL {
+        let files = FileManager.default
+        if let support = try? files.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false) {
+            let old = support.appendingPathComponent("okbrain/Brain", isDirectory: true)
+            if let entries = try? files.contentsOfDirectory(atPath: old.path), entries.contains(where: { !$0.hasPrefix(".") }) {
+                return old
+            }
+        }
+        let folder = files.homeDirectoryForCurrentUser.appendingPathComponent("okbrain", isDirectory: true)
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -87,9 +99,10 @@ final class Okbrain: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         let file = NSMenuItem()
         file.submenu = NSMenu(title: "File")
         for (title, action, key) in [("Open Brain Folder…", #selector(openBrain), "o"),
-                                     ("Personal Brain", #selector(home), "1"),
-                                     ("Coding Workspace", #selector(coding), "2"),
-                                     ("Add Coding Project…", #selector(openProject), ""),
+                                     ("Knowledge", #selector(home), "1"),
+                                     ("Work", #selector(coding), "2"),
+                                     ("New Session", #selector(newSession), "n"),
+                                     ("New Project…", #selector(openProject), ""),
                                      ("Open in Browser", #selector(browser), "b")] {
             let item = file.submenu?.addItem(withTitle: title, action: action, keyEquivalent: key)
             item?.target = self
@@ -107,19 +120,26 @@ final class Okbrain: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         NSApp.mainMenu = menu
     }
 
-    @objc private func openBrain() {
+    @objc private func openBrain() { chooseBrain(then: nil) }
+
+    /// The native folder panel for a brain. `next` is the page to open in it, else the current page.
+    private func chooseBrain(then next: String?) {
         let panel = NSOpenPanel()
         panel.title = "Open a Brain Folder"
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.beginSheetModal(for: window) { [weak self] response in
-            if response == .OK, let folder = panel.url { self?.start(folder) }
+            guard let self, response == .OK, let folder = panel.url else { return }
+            if let next { self.page = next }
+            self.start(folder)
         }
     }
 
     @objc private func home() { navigate("home") }
     @objc private func coding() { navigate("coding") }
+    /// Work's start page, where a session begins.
+    @objc private func newSession() { navigate("coding") }
     @objc private func openProject() {
         let panel = NSOpenPanel()
         panel.title = "Choose a Coding Project Folder"
@@ -204,6 +224,29 @@ final class Okbrain: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         } catch {
             stop()
             show(error.localizedDescription)
+        }
+    }
+
+    /// Setup's two requests, accepted only from the local page's main frame:
+    /// `choose-brain` opens the folder panel, and `open-brain` reopens the app
+    /// on an existing folder at a setup step.
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        let origin = message.frameInfo.securityOrigin
+        guard message.frameInfo.isMainFrame, let root, origin.protocol == root.scheme, origin.host == root.host,
+              origin.port == root.port, let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
+        switch action {
+        case "choose-brain":
+            chooseBrain(then: "setup")
+        case "open-brain":
+            let next = body["page"] as? String ?? "setup"
+            var directory: ObjCBool = false
+            guard let path = body["path"] as? String, path.hasPrefix("/"),
+                  FileManager.default.fileExists(atPath: path, isDirectory: &directory), directory.boolValue,
+                  next.range(of: "^setup(/[1-5])?$", options: .regularExpression) != nil else { return }
+            page = next
+            start(URL(fileURLWithPath: path, isDirectory: true))
+        default:
+            return
         }
     }
 

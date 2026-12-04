@@ -4,7 +4,25 @@ An okbrain bundle is a directory of Markdown notes with Open Knowledge Format me
 
 ## Start on macOS or in a browser
 
-Open **okbrain.app** and choose **File → Open Brain Folder** if you have an existing bundle. **File → Open in Browser** opens the same brain in your browser. To start the local web server without the macOS app, run `okb serve --open` from the bundle directory. [Installation and packaging](../packaging/README.md)
+Open **okbrain.app**. On first launch it opens the brain in `~/okbrain` and creates the folder if needed. A brain kept in the app's earlier folder, `~/Library/Application Support/okbrain/Brain`, keeps opening. Choose **File → Open Brain Folder…** (`⌘O`) to open another bundle, and **File → Open in Browser** (`⌘B`) to open the same brain in your browser. **File → Knowledge** (`⌘1`) and **File → Work** (`⌘2`) switch workspaces. To start the local web server without the macOS app, run `okb serve --open` from the bundle directory. [Installation and packaging](../packaging/README.md)
+
+### Set up okbrain
+
+**Setup** opens when the app starts in a folder that is not yet a brain, or after you left setup part-way. Each of its five steps has **Back** and **Skip**. okbrain saves your place on this computer, so setup resumes after a restart.
+
+1. **Brain.** Keep the open folder, create a brain in `~/okbrain` or another empty folder, or open a brain folder you already have. The choice becomes the default brain, so the app and `okb` open the same folder. The Mac app shows the system folder panel. In a browser, okbrain lists the folders on this computer instead.
+2. **AI model.** Paste an API key for OpenAI, Anthropic, Gemini, or OpenRouter and choose **Check key**, sign in with your ChatGPT plan, or look for Ollama, LM Studio, or llama.cpp on its usual port. Notes and search work without a model.
+3. **GitHub**, optional. Paste a fine-grained token with the listed permissions. [Save a GitHub token](CODING.md#save-a-github-token)
+4. **Project**, optional. Pick one of your GitHub repositories and a branch, or a local folder, as the first Work project.
+5. **Ready.** Save a first note or start a coding task.
+
+To change these choices later, open **Settings → Overview** and choose **Run setup again**. A read-only brain cannot run setup.
+
+### Find your way around
+
+The sidebar switches between **Knowledge** and **Work** and lists the views you use most. **More** holds the rest: **Search**, **Graph**, **Focused map**, **Review**, **Inbox**, **Sources**, **Claims**, **Activity**, and **Accounts**. Press `Ctrl+K` (`⌘K` on a Mac) to search notes or jump to any view, setting, or action. Press `/` to search notes, and `Ctrl+/` (`⌘/`) for the list of keyboard shortcuts. **Hide sidebar** gives the view the whole window. In a window narrower than 800 px, **Open navigation** in the top bar opens the sidebar as a drawer, and Esc closes it.
+
+### Use Knowledge
 
 Open **Knowledge**, enter a **Quick note**, select **Capture**, and open the saved note. To find it again, enter your query in **Search**. On a writable brain without an index, select **Build index and search**. The app builds the index and runs the query with your selected options. **Search** uses local keywords by default and highlights matches in result excerpts. You can also build the index from **Enable search and review** on the Knowledge home. **Library** opens notes before an index exists, including in a read-only brain.
 
@@ -26,7 +44,7 @@ Use **Add** to give a capture its own title and tags. Select **Choose Markdown f
 
 Open **Focused map** with a question, project, or note. Filter by source, date, or private drafts. On a writable brain without an index, choose **Build index and map** to run the map with the filters you selected. Each row explains the link direction and can move the map to the linked note.
 
-In a note's links panel, set **Neighborhood depth** and choose **Show links** to see which notes are within that many hops. In **Stats**, open **Path between two concepts** and set **Max path hops** to bound the shortest-path search.
+In a note's links panel, set **Neighborhood depth** and choose **Show links** to see which notes are within that many hops. In **Activity**, open **Path between two concepts** and set **Max path hops** to bound the shortest-path search.
 
 Use **Sources** to import conversations, bookmarks, Markdown, Notion exports, email, and calendar events. It also links to web capture, RSS, and AI settings. The import forms show which brain receives drafts. If you have multiple brains mounted, select a writable brain before importing.
 

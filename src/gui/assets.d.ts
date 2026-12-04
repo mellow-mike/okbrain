@@ -69,3 +69,15 @@ declare module "*.txt" {
   const text: string;
   export default text;
 }
+declare module "*/icons.js" {
+  const text: string;
+  export default text;
+}
+declare module "*/shell.js" {
+  const text: string;
+  export default text;
+}
+declare module "*/setup.js" {
+  const text: string;
+  export default text;
+}

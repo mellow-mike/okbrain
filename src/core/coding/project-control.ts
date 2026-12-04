@@ -35,6 +35,7 @@ import { excludedPath, selectRepositoryContext } from "./repository-context.ts";
 import { maxProfileTokens, validateCodingProjectProfile, type CodingProjectProfile } from "./project-profile.ts";
 import { launchProjectProviderCheck, launchProjectWorker, ProjectProviderCheckDisallowed, ProjectWorkerInterrupted } from "./project-worker.ts";
 import { checkProviderModel, type ProviderCheckOutcome } from "./provider-check.ts";
+import { githubAccount } from "../github-account.ts";
 import { measurePinnedViteRetrieval, requirePinnedViteRetrievalScope, RetrievalBenchmarkError, type BenchmarkReport } from "./retrieval-benchmark.ts";
 import type { CodingTaskProgress } from "./task-progress.ts";
 import type { TeamStartup } from "./team-listener.ts";
@@ -608,7 +609,7 @@ export class CodingProjectControl {
     if (!actor.owner) throw new ProjectControlError("GitHub checkout setup is available to the local okbrain operator.", 403);
     const writable = () => !this.#closing && canWrite();
     if (!writable()) throw new ProjectControlError("Open a writable brain to prepare a GitHub checkout.", 403);
-    const fields = benchmark ? ["approved", "commit"] : ["url", "branch", "login", "token", "approved"];
+    const fields = benchmark ? ["approved", "commit"] : ["url", "branch", "login", "token", "account", "approved"];
     if (body.approved !== true || Object.keys(body).some((key) => !fields.includes(key)))
       throw new ProjectControlError(benchmark ? "Confirm the pinned Vite revision before preparing a checkout."
         : "Confirm the GitHub repository and branch before preparing a checkout.");
@@ -619,7 +620,15 @@ export class CodingProjectControl {
     const cancel = new AbortController();
     const deadline = AbortSignal.timeout(50_000);
     const signal = AbortSignal.any([cancel.signal, deadline]);
-    const { url, branch, login, token } = body;
+    let { url, branch, login, token } = body;
+    if (!benchmark && body.account !== undefined) {
+      // The per-user token from setup or Settings → Connections. The browser never holds it.
+      if (body.account !== "saved" || login !== undefined || token !== undefined)
+        throw new ProjectControlError("Use the saved GitHub token, or enter a login and token, not both.");
+      const saved = githubAccount();
+      if (!saved) throw new ProjectControlError("Add a GitHub token in setup or Settings → Connections first.", 409);
+      ({ login, token } = saved);
+    }
     const input = benchmark ? { url: pinned.origin, tag: { name: pinned.tag, commit: pinned.commit } } : { url, branch, login, token };
     this.#checkoutInFlight = cancel;
     try {

@@ -3634,6 +3634,7 @@ export const operations: readonly Operation[] = [
         servedBrain: ctx.brain,
         port: p.desktop ? 0 : p.port as number | undefined,
         readonly: ctx.readonly === true,
+        desktop: p.desktop === true,
       });
       log.info(`serving ${ctx.bundle} at ${url} — Ctrl-C to stop`);
       log.info("clip from the browser: `okb bookmarklet`");

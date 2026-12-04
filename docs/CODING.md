@@ -10,9 +10,11 @@ Use the **Work** workspace in the Mac app or local web app to review source file
 4. Select a request from **Recent sessions**. The timeline shows progress, response, and recorded usage. Choose **New session** for a separate conversation or **Follow up** to stay in the current session with a new request ID. Resume an interrupted request with its saved input, or cancel it.
 5. Open the inspector’s **Changes**, **Checks**, or **Context** tab. Inspect the proposed diff before accepting. **Review changes** takes you to the review actions. Applying the patch and publishing it each have their own approval.
 
-The composer offers **Agent**, **Plan**, and **Ask**. Plan requests guidance and verification steps. Ask requests an answer grounded in paths and line ranges. Preview shows the extra instructions for these modes. Use `Cmd+Enter` or `Ctrl+Enter` in the task field to preview, then to send after approval. In Work, `Cmd+P` or `Ctrl+P` focuses the repository file filter.
+The composer offers **Agent**, **Plan**, and **Ask**. Plan requests guidance and verification steps. Ask requests an answer grounded in paths and line ranges. Preview shows the extra instructions for these modes. Use `Cmd+Enter` or `Ctrl+Enter` in the task field to preview, then to send after approval. In Work, `Cmd+P` or `Ctrl+P` focuses the repository file filter. `Cmd+/` or `Ctrl+/` lists the keyboard shortcuts. In the Mac app, **File → Work** (`⌘2`) and **File → New Session** (`⌘N`) open Work, and **File → New Project…** chooses a folder and fills it in under **Add a project**.
 
 If you are starting from a GitHub link, expand **Prepare GitHub checkout** under **Add a project**. Enter the GitHub.com HTTPS repository and exact branch, then approve preparing a shallow checkout in private app data. For a private repository, supply your GitHub login and a fine-grained token restricted to that repository with **Contents** read access. The checkout uses the token for its fetch and keeps only the worktree and import receipt. Repeating the selected repository and branch reopens the saved copy and preserves local edits. The form fills the workspace path so you can set its permitted directories, model, and credentials before choosing **Add project**. [Git fetch](https://git-scm.com/docs/git-fetch), [Git checkout](https://git-scm.com/docs/git-checkout), [GitHub checkout setup](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository)
+
+The form asks for a login and token for each checkout. Setup's **Project** step can instead prepare the checkout with your [saved GitHub token](#save-a-github-token), which the server reads itself so the browser never holds it.
 
 Managed checkout preparation requires Git on the computer running okbrain. It supports branches with up to 10,000 regular files, 16 MiB per file, and 256 MiB total. Register an existing local checkout for a branch that requires symlinks, submodules, or a larger worktree.
 
@@ -25,6 +27,17 @@ Choose **View saved request source** in the app or editor to review a selected r
 For explicit files and repository excerpts, you can let the model look up line numbers inside the current request’s approved source. Select the option before previewing, then review the selection and approve it. Each lookup reads at most 24 consecutive lines from a single saved file or excerpt. The provider may make an extra request to turn the lookup results into an answer. Completed requests report usage from both turns. Open **Approved source lookups** in the selected request to see the ranges Pi returned and the counts of refused or incomplete calls. The run report and editor inspection include the same bounded receipt. A later request starts with its own choice.
 
 Use **Project settings** to rotate or remove an API key, inspect the audit log, or set transcript retention. Project audit events include the action, actor, timestamp, and session or request ID when applicable. The audit log remains after transcript deletion.
+
+### Save a GitHub token
+
+okbrain keeps one fine-grained personal access token per user. Setup's **Project** step uses it to list your repositories and branches and to clone the one you pick. Save it in setup's **GitHub** step or in **Settings → Connections → GitHub**:
+
+1. Open [New fine-grained token](https://github.com/settings/personal-access-tokens/new) on GitHub.
+2. Under **Repository access**, choose **Only select repositories** and pick the ones you want to work on.
+3. Under **Permissions**, set **Contents** and **Pull requests** to read and write. GitHub adds **Metadata** read itself. **Issues** read is optional and fills the issue list. **Workflows** read and write is needed only for changes under `.github/workflows`.
+4. Generate the token, paste it into okbrain, and choose **Check and save**.
+
+okbrain checks the token with GitHub, then keeps it with its login in per-user application data (`github/account.sqlite`, with owner-only permissions on macOS and Linux). It never shows the token again or sends it to the browser, and the coding agent and its shell never receive it. A project's own GitHub connection keeps its own tokens. Choose **Remove token** to delete the saved one.
 
 ### Record review feedback
 
@@ -50,7 +63,7 @@ Load a preset from the project request form. Local operators can also use **okbr
 
 ### Open a standalone session
 
-In the Mac or local web app, open **Work → Standalone sessions** to open an existing `okb code` session or start a new one without registering a project. The same session name opens the same private transcript from either surface. An existing session keeps its workspace, provider, and model. Standalone requests run on the local operator’s computer. Registered projects provide team access, audit and review records, and worker isolation.
+In the Mac or local web app, choose **Quick sessions** in the Work sidebar. The **Standalone sessions** page opens an existing `okb code` session or start a new one without registering a project. The same session name opens the same private transcript from either surface. An existing session keeps its workspace, provider, and model. Standalone requests run on the local operator’s computer. Registered projects provide team access, audit and review records, and worker isolation.
 
 Choose a workspace and enter a task. In the source selector, choose explicit
 files, tracked repository excerpts, **Repository map**, or **Orchestrated
@@ -242,7 +255,7 @@ The app-prepared public checkout completed source previews for all 36 trial comb
 
 ### Review independent packages
 
-In the Coding workspace, choose **Independent package review** for a task spanning two or three separate directories that you name yourself. To let okbrain find the directories from the task, use an [orchestrated plan](#split-a-task-across-packages). Enter a search query and optional excerpt budget for each directory. **Preview source** shows each package separately. Approve the shared task and selected text before sending.
+In Work, choose **Independent package review** for a task spanning two or three separate directories that you name yourself. To let okbrain find the directories from the task, use an [orchestrated plan](#split-a-task-across-packages). Enter a search query and optional excerpt budget for each directory. **Preview source** shows each package separately. Approve the shared task and selected text before sending.
 
 Each Pi Durable child conversation receives the task and only its own package's selected excerpts. It starts without the parent session history and has no workspace tools. The run shows a bounded summary, source references, stable request ID, and recorded usage for each package. Review the combined result and record your decision. A resumed review uses the saved source selection and recovers any unfinished package conversations. Aborting the run cancels its outstanding package reviews.
 
@@ -506,7 +519,7 @@ If local compaction was interrupted, reopen the saved run and choose **Compact c
 
 On a writable mount, the local owner can branch from the latest saved answer in an idle project session after accepting that ordinary run. This gives you a separate conversation for comparing an alternative while retaining the original result and review.
 
-1. Open the accepted result in **Recent sessions** and choose **Preview alternative branch**. In VS Code or Cursor, choose **Preview alternative branch in okbrain** to open that exact run in the local Coding workspace.
+1. Open the accepted result in **Recent sessions** and choose **Preview alternative branch**. In VS Code or Cursor, choose **Preview alternative branch in okbrain** to open that exact run in Work in the local app.
 2. Check the provider and model and read **Inherited context**. The preview shows the visible text that can accompany the next provider request, including instructions, prior tasks and approved source, answers, and tool calls and results. When the app indicates provider-managed reasoning or signatures, those records can accompany the visible history. Check **Create a separate session with this inherited context**, then choose **Create alternative branch**. Creation takes place locally without a provider request.
 3. Choose **Use branch session**, enter a new task, and choose **Preview source**. Review the new scoped selection and **Context already in this branch**, then approve sending both with the task. Every new send requires a fresh source preview and approval bound to the current branch context. Later work in the parent stays in its own conversation.
 4. Select the finished alternative in **Recent sessions** and choose **Compare with original**. The Mac and web apps show the saved answers, tasks, source references, request usage, and review decisions together. The same action opens a read-only comparison in VS Code and Cursor. Authorized project members can compare and review. The comparison reads the exact original answer that the branch started from and uses the saved transcript, so it works without a model call or access to the checkout.
@@ -591,7 +604,7 @@ The audit records separate patch-approval and application events. Repeating the 
 
 ## Review a project on GitHub
 
-Open the project in **Coding**, then open **GitHub → Connection settings** and choose **Detect GitHub remotes**. Select the repository already configured in the project's Git checkout and save the connection. The current integration supports GitHub.com. To read a private repository, use a fine-grained personal access token restricted to that repository with **Issues** and **Pull requests** read permissions. The token stays in the project's local application data. Disconnecting removes the saved binding and credential. [Create a fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token)
+Open the project in **Work**, then open **GitHub → Connection settings** and choose **Detect GitHub remotes**. Select the repository already configured in the project's Git checkout and save the connection. The current integration supports GitHub.com. To read a private repository, use a fine-grained personal access token restricted to that repository with **Issues** and **Pull requests** read permissions. The token stays in the project's local application data. Disconnecting removes the saved binding and credential. [Create a fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token)
 
 Choose **Refresh GitHub activity** to load recent open issues and pull requests. The app sends the token and repository requests to GitHub. The activity view displays titles and URLs. Refresh stops if the configured Git remote now points at a different repository.
 

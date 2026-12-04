@@ -144,6 +144,40 @@ async function smokeAdvancedOperations(page: Page) {
   assert.ok(!bookmark?.includes(server.token));
 }
 
+/** Open a sidebar link. Below 800 px the sidebar is a drawer, and the less used links sit under More. */
+async function navTo(view: Page, name: string) {
+  const navigation = view.getByRole("navigation", { name: "okbrain" });
+  const link = navigation.getByRole("link", { name, exact: true });
+  if (!await link.isVisible()) await showSidebar(view);
+  if (!await link.isVisible()) {
+    const more = navigation.getByRole("button", { name: "More", exact: true });
+    if (await more.getAttribute("aria-expanded") !== "true") await more.click();
+  }
+  // The app routes on the hashchange after the click returns. Wait for it, or it closes the drawer and More under the next step.
+  const moves = await link.getAttribute("href") !== await view.evaluate(() => location.hash);
+  const routed = await routeCount(view);
+  await link.click();
+  if (moves) await view.waitForFunction((seen) => (window as unknown as { okbSmokeRoutes: number }).okbSmokeRoutes > seen, routed);
+}
+
+/** Hash changes the app has routed since the page loaded. The listener runs after the app's own. */
+function routeCount(view: Page) {
+  return view.evaluate(() => {
+    const smoke = window as unknown as { okbSmokeRoutes?: number };
+    if (smoke.okbSmokeRoutes === undefined) {
+      smoke.okbSmokeRoutes = 0;
+      addEventListener("hashchange", () => { smoke.okbSmokeRoutes = (smoke.okbSmokeRoutes ?? 0) + 1; });
+    }
+    return smoke.okbSmokeRoutes;
+  });
+}
+
+/** Below 800 px the sidebar is a drawer: open it to reach the brain menu. */
+async function showSidebar(view: Page) {
+  const drawer = view.getByRole("button", { name: "Open navigation", exact: true });
+  if (await drawer.isVisible() && await drawer.getAttribute("aria-expanded") !== "true") await drawer.click();
+}
+
 try {
   browser = await chromium.launch({ executablePath: process.env.OKB_SMOKE_CHROMIUM || undefined });
   const page = await browser.newPage({ viewport: { width: 375, height: 700 }, reducedMotion: "reduce", locale: "en-US" });
@@ -162,17 +196,51 @@ try {
   });
 
   await page.goto(server.url);
+  // A folder with no brain opens setup. Closing it leads Home, and Home stays put on reload.
+  await page.getByRole("heading", { name: "Where should your notes live?", exact: true }).waitFor();
+  assert.equal(new URL(page.url()).hash, "#setup/1");
+  await page.getByRole("link", { name: "Close setup", exact: true }).click();
   const nav = page.getByRole("navigation", { name: "okbrain" });
   const enable = page.getByRole("button", { name: "Enable search and review" });
   await enable.waitFor();
-  // At phone width the links are one row, so the bar leaves most of the screen to the view.
-  assert.ok((await nav.boundingBox())!.height < 210);
+  await page.reload();
+  await enable.waitFor();
+  // At phone width the sidebar is a closed drawer, so the view has the whole screen.
+  assert.equal(await nav.isVisible(), false);
+  await page.getByRole("button", { name: "Open navigation", exact: true }).waitFor();
   assert.equal(await page.title(), "Home · okbrain");
+  // The palette is a popover combobox, never a dialog. The notes search comes first, then pages.
+  await page.keyboard.press("Control+k");
+  const palette = page.getByRole("combobox", { name: "Search notes, pages, and commands", exact: true });
+  await palette.waitFor();
+  assert.equal(await page.locator("dialog[open]").count(), 0);
+  await page.keyboard.type("library");
+  await page.getByRole("option", { name: "Search notes for “library”", exact: true }).waitFor();
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await page.getByRole("option", { name: "Library", exact: true }).getAttribute("aria-selected"), "true");
+  await page.keyboard.press("Enter");
+  await page.waitForURL((url) => url.hash === "#browse");
+  assert.equal(await palette.isVisible(), false);
+  // The shortcuts sheet opens in the pane, a full-screen sheet at this width.
+  await page.keyboard.press("Control+/");
+  const sheet = page.getByRole("complementary", { name: "Keyboard shortcuts", exact: true });
+  await sheet.getByText("Search and commands", { exact: true }).waitFor();
+  await sheet.getByRole("button", { name: "Back", exact: true }).click();
+  await sheet.waitFor({ state: "hidden" });
+  // Back on Home in a fresh page (the bare address would reopen setup: this folder is not a brain yet).
+  await page.evaluate(() => { location.hash = "#home"; });
+  await page.reload();
+  await enable.waitFor();
   await page.getByRole("heading", { name: "Start with a template" }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Create starter guide" }).isDisabled(), true);
   await page.keyboard.press("Tab");
   assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Skip to content");
   await page.keyboard.press("Enter");
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "view");
+  // Choosing the page already showing changes no route, but still closes the drawer.
+  await showSidebar(page);
+  await nav.getByRole("link", { name: "Home", exact: true }).click();
+  assert.equal(await page.locator("body.drawer-open").count(), 0);
   assert.equal(await page.evaluate(() => document.activeElement?.id), "view");
 
   await page.getByRole("textbox", { name: "Quick note" }).focus();
@@ -265,7 +333,7 @@ try {
     await readonlySearch.getByText(/This read-only brain has no local search index\./).waitFor();
     assert.equal(await readonlySearch.locator("#brain").inputValue(), readonlyBrain);
     assert.equal(await readonlySearch.getByRole("button", { name: "Build index and search", exact: true }).count(), 0);
-    await readonlySearch.getByRole("navigation", { name: "okbrain" }).getByRole("link", { name: "Focused map" }).click();
+    await navTo(readonlySearch, "Focused map");
     await readonlySearch.getByRole("heading", { name: "Focused map", exact: true }).waitFor();
     await readonlySearch.getByText(/This read-only brain has no local search index\./).waitFor();
     assert.equal(await readonlySearch.getByRole("button", { name: /Build .*map/ }).count(), 0);
@@ -309,7 +377,7 @@ try {
     const unmounted = await changeMount({ action: "remove", previous: readonlyBrain });
     assert.ok(unmounted.ok, await unmounted.text());
   }
-  await nav.getByRole("link", { name: "Ask", exact: true }).click();
+  await navTo(page, "Ask");
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin });
   const copyAskLabel = "Copy answer with citations";
   const copyAsk = page.getByRole("button", { name: copyAskLabel, exact: true });
@@ -398,7 +466,7 @@ try {
     assert.equal(modelFixtureCalls, modelCallsAfterAnswer);
   } finally { await page.unroute(askDraftRoute); }
 
-  await nav.getByRole("link", { name: "Ask", exact: true }).click();
+  await navTo(page, "Ask");
   await page.getByRole("button", { name: "Conversations", exact: true }).click();
   const threadDrawer = page.getByRole("dialog", { name: "Conversations", exact: true });
   await threadDrawer.getByRole("searchbox", { name: "Filter conversations", exact: true }).fill("orchid");
@@ -425,12 +493,12 @@ try {
     return { x, width };
   }));
   assert.equal(knowledgeColumns.length, 3);
-  assert.equal(knowledgeColumns[0]!.width, 252);
+  assert.equal(knowledgeColumns[0]!.width, 260);
   assert.ok(knowledgeColumns[1]!.width >= 480 && knowledgeColumns[2]!.width >= 310);
   assert.ok(knowledgeColumns.every((panel, index) => index === 0 || panel.x > knowledgeColumns[index - 1]!.x));
   await page.setViewportSize({ width: 375, height: 700 });
 
-  await nav.getByRole("link", { name: "Review", exact: true }).click();
+  await navTo(page, "Review");
   await page.getByRole("button", { name: /Reviewed/ }).first().waitFor();
   // A checkbox keeps its place beside the first line of its label when the words wrap at this width.
   assert.equal(await page.locator("#rgarnish").evaluate((box) => {
@@ -453,13 +521,13 @@ try {
   await page.keyboard.press("/");
   assert.equal(await page.evaluate(() => document.activeElement?.id), "qs-in");
 
-  await nav.getByRole("link", { name: "Add", exact: true }).click();
+  await navTo(page, "Add");
   await page.locator("#cap-text").fill("Source notes about a pressed violet.");
   await page.locator("#cap-title").fill("Violet field notes");
   await page.locator("#capf").getByRole("button", { name: "Capture", exact: true }).click();
   await page.locator("#cap-out").getByRole("link", { name: "open", exact: true }).click();
   await page.getByRole("heading", { name: "Violet field notes", exact: true }).waitFor();
-  await nav.getByRole("link", { name: "Add", exact: true }).click();
+  await navTo(page, "Add");
   await page.getByText("Highlights and tags", { exact: true }).click();
   await page.locator("#clipf").getByLabel("Quote", { exact: true }).waitFor();
   const markdownFolder = join(root, "garden-library");
@@ -481,7 +549,7 @@ try {
   assert.equal(await importedCard.evaluate((link) => link === document.activeElement), true);
   await page.keyboard.press("Enter");
   await page.locator(".concept-head").getByRole("heading", { name: "Garden card", exact: true }).waitFor();
-  await nav.getByRole("link", { name: "Add", exact: true }).click();
+  await navTo(page, "Add");
   await directImporter.click();
   await page.locator("#imp-path").fill(markdown);
   await page.locator("#impf").getByRole("button", { name: "Import", exact: true }).click();
@@ -538,7 +606,7 @@ try {
   const privateMarkdown = await privateCard.text();
   assert.match(privateMarkdown, /For the spring beds\./);
 
-  await nav.getByRole("link", { name: "Add", exact: true }).click();
+  await navTo(page, "Add");
   await chooseMarkdown.click();
   await chooseFolder.setInputFiles(markdownFolder);
   await previewFiles.click();
@@ -550,7 +618,7 @@ try {
   assert.equal(await privateCard.text(), privateMarkdown);
   assert.equal(await directCard.text(), directMarkdown);
 
-  await nav.getByRole("link", { name: "Accounts", exact: true }).click();
+  await navTo(page, "Accounts");
   await page.getByText("No connected account is selected.").waitFor();
   await page.getByRole("link", { name: "Ask with ChatGPT", exact: true }).click();
   await page.getByText("Connect an eligible account to continue.").waitFor();
@@ -640,7 +708,7 @@ try {
     await page.unroute(askDraftRoute);
     await rm(planNote, { force: true });
   }
-  await nav.getByRole("link", { name: "Settings", exact: true }).click();
+  await navTo(page, "Settings");
   await page.getByRole("heading", { name: "This server", exact: true }).waitFor();
   assert.equal(await page.locator("#cache-settings, #brain-mount-settings, #advanced-operations").count(), 0);
   await smokeAdvancedOperations(page);
@@ -664,11 +732,11 @@ try {
     const indexed = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/op/index");
     await page.getByRole("button", { name: "Re-index", exact: true }).click();
     assert.equal((await indexed).status(), 200);
-    await nav.getByRole("link", { name: "Search", exact: true }).click();
+    await navTo(page, "Search");
     await page.getByRole("searchbox", { name: "Search notes", exact: true }).fill("orchid");
     await page.getByRole("searchbox", { name: "Search notes", exact: true }).press("Enter");
     await page.locator("#sout mark", { hasText: "orchid" }).first().waitFor();
-    await nav.getByRole("link", { name: "Settings", exact: true }).click();
+    await navTo(page, "Settings");
     await openSettingsSection(page, "Search and cache");
     await cacheSettings.getByText("Change cache backend", { exact: true }).click();
     await cacheSettings.getByRole("button", { name: "Use SQLite", exact: true }).click();
@@ -685,7 +753,7 @@ try {
   assert.equal(await page.getByRole("button", { name: "Turn on local counts" }).isVisible(), false);
   await page.evaluate((id) => { location.hash = "#concept/" + encodeURIComponent(id); }, answerSource);
   await page.getByText("1 open · 0 Ask citations").waitFor();
-  await nav.getByRole("link", { name: "Settings", exact: true }).click();
+  await navTo(page, "Settings");
   await openSettingsSection(page, "Privacy and usage");
   await page.getByRole("button", { name: "Turn off and clear counts" }).click();
   await page.getByText("Local counts are off.", { exact: true }).waitFor();
@@ -854,7 +922,7 @@ try {
   await page.getByRole("button", { name: "Create starter guide" }).click();
   await page.getByRole("heading", { name: "Projects and decisions starter guide", exact: true }).waitFor();
   assert.match(await Bun.file(join(root, "field-notes", "start-here.md")).text(), /starter_template: projects/);
-  await nav.getByRole("link", { name: "Settings", exact: true }).click();
+  await navTo(page, "Settings");
 
   await openSettingsSection(page, "Git sync");
   const privateSync = page.getByRole("region", { name: "Git sync", exact: true });
@@ -1107,6 +1175,7 @@ try {
   await restoredCard.getByRole("button", { name: "Remove mount", exact: true }).click();
   await mounts.getByText("Mount removed. Its files are still in the folder.", { exact: true }).waitFor();
   assert.match(await Bun.file(join(restoredPath, "restored-note.md")).text(), /Restored source/);
+  await showSidebar(page);
   await page.locator("#brain").selectOption("field-notes");
   await page.waitForFunction(() => document.querySelector("[data-settings-brain]")?.textContent === "field-notes");
 
@@ -1144,12 +1213,12 @@ try {
   await writeFile(join(bundle, "graph-waypoint.md"), "---\ntype: note\ntitle: Graph waypoint\n---\nSee [Graph destination](/graph-destination.md).\n");
   await writeFile(join(bundle, "graph-destination.md"), "---\ntype: note\ntitle: Graph destination\n---\nThe end of the path.\n");
   assert.equal((await fetch(new URL("api/op/index", server.url), { method: "POST", headers: { "x-okb-token": server.token } })).status, 200);
-  await nav.getByRole("link", { name: "Search", exact: true }).click();
+  await navTo(page, "Search");
   await page.getByRole("searchbox", { name: "Search notes", exact: true }).fill("hellebore");
   await page.getByRole("searchbox", { name: "Search notes", exact: true }).press("Enter");
   await page.getByRole("link", { name: "Watched field note", exact: true }).waitFor();
 
-  await nav.getByRole("link", { name: "Graph", exact: true }).click();
+  await navTo(page, "Graph");
   // Under the top bar the graph and its detail panel end at the bottom of the window, with the hint in sight.
   const hint = page.locator("#gdetail").getByText("Select a node to see its details.", { exact: true });
   await hint.waitFor();
@@ -1179,7 +1248,7 @@ try {
     { id: "tagged-title", type: "conversation", title: "Field title with " + exactTag, tags: [] },
     { id: "tagged-reference", type: "reference", title: "Field reference", tags: [exactTag] },
   ].map(({ id, ...frontmatter }) => writeFile(join(bundle, id + ".md"), serialize({ frontmatter, body: "Local tag test.\n" }))));
-  await nav.getByRole("link", { name: "Sources", exact: true }).click();
+  await navTo(page, "Sources");
   await page.getByRole("link", { name: "Browse conversation drafts", exact: true }).click();
   const browseTag = page.getByRole("combobox", { name: "Tag", exact: true });
   const browseType = page.getByRole("combobox", { name: "Type", exact: true });
@@ -1223,7 +1292,7 @@ try {
   assert.ok(tagBounds && tagBounds.x + tagBounds.width <= 375);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
 
-  await nav.getByRole("link", { name: "Stats", exact: true }).click();
+  await navTo(page, "Activity");
   await page.getByLabel("From concept ID", { exact: true }).fill("external");
   await page.getByLabel("To concept ID", { exact: true }).fill("graph-destination");
   const hops = page.getByLabel("Max path hops", { exact: true });
@@ -1235,7 +1304,7 @@ try {
   await findPath.click();
   await page.locator("#p-out").getByRole("link", { name: "Graph destination", exact: true }).waitFor();
 
-  await nav.getByRole("link", { name: "Settings", exact: true }).click();
+  await navTo(page, "Settings");
   await openSettingsSection(page, "Advanced operations");
   await page.getByText("Enrichment (guardrailed web pass)", { exact: true }).click();
   const enrichment = page.locator("#enrf");
@@ -1445,7 +1514,7 @@ try {
     feedRequests.push(route.request().postDataJSON());
     await route.fulfill({ json: { result: [{ url: feedUrl, feed: "Sample feed", added: [], deduped: 0 }] } });
   });
-  await nav.getByRole("link", { name: "Add", exact: true }).click();
+  await navTo(page, "Add");
   const savedFeeds = page.locator("#rss-settings");
   const feedUrls = savedFeeds.getByLabel("Feed URLs (one per line)");
   await savedFeeds.getByText("Manage saved feeds", { exact: true }).click();
@@ -1453,8 +1522,8 @@ try {
   await savedFeeds.getByRole("button", { name: "Save feed URLs" }).click();
   await savedFeeds.getByText("Feed URLs saved.", { exact: true }).waitFor();
   assert.deepEqual(feedRequests, []);
-  await nav.getByRole("link", { name: "Home", exact: true }).click();
-  await nav.getByRole("link", { name: "Add", exact: true }).click();
+  await navTo(page, "Home");
+  await navTo(page, "Add");
   await savedFeeds.getByText("Manage saved feeds", { exact: true }).click();
   await savedFeeds.locator("textarea:enabled").waitFor();
   assert.equal(await feedUrls.inputValue(), feedUrl);
@@ -1464,7 +1533,7 @@ try {
   await page.getByText("Sample feed: 0 added, 0 known", { exact: true }).waitFor();
   assert.deepEqual(feedRequests, [{ limit: 2 }]);
 
-  await nav.getByRole("link", { name: "Sources", exact: true }).click();
+  await navTo(page, "Sources");
   const driveConnection = page.locator("#source-connections > details").filter({ has: page.getByText("Google Drive", { exact: true }) });
   await driveConnection.locator("summary").first().click();
   await driveConnection.getByLabel("OAuth access token", { exact: true }).fill(driveToken);
@@ -1602,7 +1671,7 @@ try {
       excerpt: "Visit the seed bank" },
   ];
   for (const source of localSourceFiles) {
-    await nav.getByRole("link", { name: "Sources", exact: true }).click();
+    await navTo(page, "Sources");
     await page.getByRole("combobox", { name: /File format/ }).selectOption(source.format);
     await page.getByLabel("Export files", { exact: true }).setInputFiles({ name: source.name, mimeType: source.mime, buffer: Buffer.from(source.text) });
     await page.getByRole("button", { name: "Preview files", exact: true }).click();
@@ -1645,7 +1714,7 @@ try {
   await page.getByText("process:okbrain-csv-aggregate-v1", { exact: true }).waitFor();
   assert.match(await Bun.file(join(bundle, "attested-computations", "reviewed-csv-revenue.md")).text(), /receipt_digest:/);
 
-  await nav.getByRole("link", { name: "Coding", exact: true }).click();
+  await navTo(page, "Work");
   await page.getByText("Add a project", { exact: true }).waitFor();
   {
     const apiPath = "/api/coding/github-checkouts";
@@ -2396,11 +2465,11 @@ try {
   });
   try {
     await workLayout.goto(new URL("#coding/" + project.id, server.url).toString());
-    const workRail = workLayout.getByRole("navigation", { name: "Workspaces" });
+    const workSwitch = workLayout.getByRole("group", { name: "Workspace", exact: true });
     const repository = workLayout.getByRole("complementary", { name: "Repository and sessions", exact: true });
     const inspector = workLayout.getByRole("complementary", { name: "Request inspector", exact: true });
-    await workRail.getByRole("link", { name: "Work", exact: true }).waitFor();
-    assert.equal(await workRail.getByRole("link", { name: "Work", exact: true }).getAttribute("aria-current"), "true");
+    await workSwitch.getByRole("link", { name: "Work", exact: true }).waitFor();
+    assert.equal(await workSwitch.getByRole("link", { name: "Work", exact: true }).getAttribute("aria-current"), "true");
     await repository.getByRole("button", { name: "Attach browser.ts", exact: true }).click();
     assert.equal(await workLayout.locator(".coding-composer select[name=source]").inputValue(), "files");
     assert.equal(await repository.getByRole("button", { name: "Remove browser.ts", exact: true }).getAttribute("aria-pressed"), "true");
@@ -2429,7 +2498,7 @@ try {
       assert.equal(await workLayout.evaluate(() => document.documentElement.scrollWidth), width);
     }
     assert.equal(await workLayout.getByRole("navigation", { name: "okbrain", exact: true }).isVisible(), false);
-    const navigation = workRail.getByRole("button", { name: "Expand navigation", exact: true });
+    const navigation = workLayout.getByRole("button", { name: "Open navigation", exact: true });
     await navigation.press("Enter");
     await workLayout.getByRole("navigation", { name: "okbrain", exact: true }).waitFor();
     await workLayout.keyboard.press("Escape");
@@ -3966,15 +4035,16 @@ try {
     await page.evaluate(() => { location.hash = "#settings/usability"; });
     const card = page.locator("#usability-session");
     await card.getByText("Not recording.", { exact: true }).waitFor();
-    // Each view names the tab, and on a phone the row of links scrolls to keep the current one in sight.
+    // Each view names the tab, and on a phone the top bar names it while the sidebar is a closed drawer.
     assert.equal(await page.title(), "Settings · okbrain");
-    const current = await nav.getByRole("link", { name: "Settings", exact: true }).boundingBox();
-    assert.ok(current && current.x >= 0 && current.x + current.width <= 375);
-    assert.equal(await nav.getByRole("link", { name: "Settings", exact: true }).getAttribute("aria-current"), "page");
+    assert.equal(await page.locator("#topbar-title").textContent(), "Settings");
+    // The closed drawer is hidden from role queries, so read the link itself.
+    assert.equal(await page.locator('#nav a[href="#settings"]').getAttribute("aria-current"), "page");
     assert.equal(await card.getByRole("button", { name: "Stop session", exact: true }).isVisible(), false);
     assert.equal(await card.getByRole("button", { name: "Export JSON", exact: true }).isVisible(), false);
     assert.match(await card.innerText(), /Never recorded\. Note text, titles, IDs, paths, or tags\. Search and question text\. Answers\. Error messages\./);
-    const indicator = nav.getByRole("link", { name: "Recording usability session", exact: true });
+    // The sidebar footer links to the recording; at this width the top bar repeats the link.
+    const indicator = page.getByRole("link", { name: "Recording usability session", exact: true });
     assert.equal(await indicator.count(), 0);
 
     await pressOn(card.getByRole("button", { name: "Start session", exact: true }));

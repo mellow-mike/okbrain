@@ -178,7 +178,7 @@ async function gitHubRequest(
   } catch {
     throw new GitHubError(body ? "GitHub did not confirm creation. Recover the pull request before retrying." : "GitHub could not be reached. Try refreshing again.", 502);
   }
-  if (response.status === 401) throw new GitHubError("GitHub rejected the saved access token.", 502);
+  if (response.status === 401) throw new GitHubError("GitHub rejected the access token. Check that it has not expired or been revoked.", 502);
   if (response.status === 404 && target === "issue")
     throw new GitHubError("GitHub could not find this issue. Check the issue number and repository read permission.", 404);
   if (response.status === 404) throw new GitHubError("GitHub could not find this repository. For a private repository, check the token's repository and permissions.", 502);
@@ -324,6 +324,50 @@ export async function githubCreatePull(repository: string, input: GitHubPullDraf
     throw new GitHubError("GitHub returned a different pull request. Recover the approved result before retrying.", 502);
   verifyPullHead(row, expectedHead);
   return pullReceipt(row, apiRequestId);
+}
+
+/** The account a token belongs to, read with one fixed-origin request. */
+export async function githubViewer(token: string, transport: GitHubFetch): Promise<{ login: string }> {
+  const row = asRecord(await getGitHub("/user", token, transport));
+  if (typeof row.login !== "string" || !/^[a-z0-9](?:[a-z0-9-]{0,38})$/iu.test(row.login))
+    throw new GitHubError("GitHub returned an unreadable account.", 502);
+  return { login: row.login };
+}
+
+export interface GitHubRepositoryChoice {
+  repository: string;
+  private: boolean;
+  defaultBranch: string;
+  pushedAt?: string;
+}
+
+/** The repositories a token can reach, most recently pushed first, at most 100. */
+export async function githubRepositories(token: string, transport: GitHubFetch): Promise<GitHubRepositoryChoice[]> {
+  const data = await getGitHub("/user/repos?per_page=100&sort=pushed&direction=desc", token, transport);
+  if (!Array.isArray(data)) throw new GitHubError("GitHub returned an unreadable repository list.", 502);
+  return data.flatMap((item) => {
+    const row = asRecord(item);
+    const repository = typeof row.full_name === "string" ? repositorySlug(row.full_name) : undefined;
+    if (!repository || typeof row.default_branch !== "string") return [];
+    try { githubBranch(row.default_branch); } catch { return []; }
+    return [{
+      repository, private: row.private === true, defaultBranch: row.default_branch,
+      ...(typeof row.pushed_at === "string" && /^[\dT:.+Z-]{1,32}$/.test(row.pushed_at) ? { pushedAt: row.pushed_at } : {}),
+    }];
+  });
+}
+
+/** Branch names of one repository the token can read, at most 100. */
+export async function githubBranches(repository: string, token: string, transport: GitHubFetch): Promise<string[]> {
+  const slug = repositorySlug(repository);
+  if (!slug) throw new GitHubError("Choose a GitHub repository as owner/name.");
+  const data = await getGitHub(`/repos/${slug}/branches?per_page=100`, token, transport);
+  if (!Array.isArray(data)) throw new GitHubError("GitHub returned an unreadable branch list.", 502);
+  return data.flatMap((item) => {
+    const name = asRecord(item).name;
+    if (typeof name !== "string") return [];
+    try { return [githubBranch(name)]; } catch { return []; }
+  });
 }
 
 function activities(repository: string, value: unknown, kind: "issues" | "pull"): GitHubItem[] {

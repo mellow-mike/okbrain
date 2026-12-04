@@ -112,6 +112,8 @@ export interface OkbConfig {
    * bundle path; the object form adds access policy and retrieval preferences.
    */
   brains?: Record<string, string | { path: string; readonly?: boolean; retrievalProfile?: string; ai?: BrainAiDefaults; [key: string]: unknown }>;
+  /** Progress through the app's setup flow, so it resumes after a restart. */
+  setup?: { step?: number; finished?: boolean };
   /** Unknown keys are preserved on rewrite (permissive, like the OKF reader). */
   [key: string]: unknown;
 }

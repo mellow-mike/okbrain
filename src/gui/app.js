@@ -161,19 +161,21 @@ function renderBody(el, md, baseId) {
 
 // ---- theme ---------------------------------------------------------------
 
-// Okb.theme restored the saved choice before first paint (index.html); the
-// toggle floods the new theme out from the button. The label and canvas
-// colours (a mounted graph) follow the attribute, so they change inside the
-// flood rather than after it.
+// Okb.theme restored the saved choice before first paint (index.html). The
+// toggle changes the theme at once. The button and canvas colours (a mounted
+// graph) follow the attribute, whoever changes it.
 var themeBtn = document.getElementById('theme');
 var activeGraph = null;
 function themeChanged() {
-  themeBtn.textContent = Okb.theme.get() === 'dark' ? '☼ light' : '☾ dark';
+  var dark = Okb.theme.get() === 'dark';
+  themeBtn.innerHTML = okbIcon(dark ? 'sun' : 'moon');
+  themeBtn.setAttribute('aria-label', dark ? 'Use light theme' : 'Use dark theme');
+  themeBtn.title = dark ? 'Use light theme' : 'Use dark theme';
   activeGraph?.repaint();
 }
 themeChanged();
 new MutationObserver(themeChanged).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-themeBtn.addEventListener('click', function () { Okb.theme.toggle(themeBtn); });
+themeBtn.addEventListener('click', function () { okbShell.toggleTheme(); });
 
 // ---- shell: status, brains, quick search ------------------------------------
 
@@ -260,48 +262,62 @@ document.getElementById('qs').addEventListener('submit', function (e) {
   var q = document.getElementById('qs-in').value.trim();
   if (q) location.hash = '#search/' + encodeURIComponent(q);
 });
-var workspaceMenu = document.getElementById('workspace-menu');
-function setWorkspaceMenu(open) {
-  document.body.classList.toggle('navigation-expanded', open);
-  workspaceMenu.setAttribute('aria-expanded', String(open));
-  workspaceMenu.setAttribute('aria-label', open ? 'Collapse navigation' : 'Expand navigation');
-}
-workspaceMenu.addEventListener('click', function () {
-  var open = workspaceMenu.getAttribute('aria-expanded') !== 'true';
-  setWorkspaceMenu(open);
-  if (open) (document.querySelector('#workspace-links .active') || document.querySelector('#workspace-links a')).focus();
-});
-document.addEventListener('keydown', function (e) {
-  var tag = (document.activeElement && document.activeElement.tagName) || '';
-  if (e.key === 'Escape' && workspaceMenu.getAttribute('aria-expanded') === 'true' && !document.querySelector('dialog[open]')) {
-    setWorkspaceMenu(false);
-    workspaceMenu.focus();
-  }
-  if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(tag) && !document.activeElement?.isContentEditable && !document.querySelector('dialog[open]')) {
-    e.preventDefault();
-    var qs = document.getElementById('qs-in');
-    if (!qs.getClientRects().length) setWorkspaceMenu(true);
-    qs.focus();
-    qs.select();
-  }
-});
 
 // ---- router -------------------------------------------------------------
 
+// Work, the graph, source connections, accounts, the focused map, and setup
+// load their scripts the first time their route opens (okbLoad in shell.js).
 var routes = {
-  coding: (arg, seq) => window.okbCoding.mount(view, arg, () => stale(seq), STATUS?.readonly === true),
+  coding: (arg, seq) => needs('work', seq, () => window.okbCoding.mount(view, arg, () => stale(seq), STATUS?.readonly === true)),
   home: renderHome, browse: renderBrowse, concept: renderConcept, edit: renderEdit,
-  editor: renderEdit, graph: renderGraph, search: renderSearch, ask: renderAsk,
-  accounts: renderAccounts, 'ask-plan': renderPlanAsk, map: renderFocusedMap,
-  add: renderAdd, sources: renderSources, review: renderReview, inbox: renderInbox, 'inbox-file': renderInboxFiling, claims: renderClaims,
+  editor: renderEdit, graph: (arg, seq) => needs('graph', seq, () => renderGraph(arg, seq)), search: renderSearch, ask: renderAsk,
+  accounts: (arg, seq) => needs('accounts', seq, () => renderAccounts(arg, seq)),
+  'ask-plan': (arg, seq) => needs('accounts', seq, () => renderPlanAsk(arg, seq)),
+  map: (arg, seq) => needs('map', seq, () => renderFocusedMap(arg, seq)),
+  add: renderAdd, sources: (arg, seq) => needs('sources', seq, () => renderSources(arg, seq)),
+  review: renderReview, inbox: renderInbox, 'inbox-file': renderInboxFiling, claims: renderClaims,
   stats: renderStats, settings: renderSettings,
+  setup: (arg, seq) => needs('setup', seq, () => window.okbSetup.mount(view, arg, () => stale(seq))),
 };
+
+/**
+ * Run `render` once `module` has loaded. The first visit shows a short
+ * loading line; a failed load shows why, with Try again.
+ */
+function needs(module, seq, render) {
+  if (okbLoad.loaded(module)) return render();
+  view.innerHTML = '<p class="view-loading" role="status">Loading…</p>';
+  return okbLoad(module).then(function () {
+    if (!stale(seq)) return render();
+  }, function (error) {
+    if (stale(seq)) return;
+    view.innerHTML = '<div class="view-load-failed"><h2>Couldn’t load this view</h2>' + errorBox(error) +
+      '<button type="button" class="primary">Try again</button></div>';
+    view.querySelector('.view-load-failed button').addEventListener('click', function () { route(); });
+  });
+}
+
+/** Mount part of a view once `module` has loaded, with a retry in place if it fails. */
+function mountWhenLoaded(module, el, seq, mount) {
+  if (okbLoad.loaded(module)) return mount();
+  Okb.working(el, 'loading');
+  okbLoad(module).then(function () {
+    if (!stale(seq) && el.isConnected) mount();
+  }, function (error) {
+    if (stale(seq) || !el.isConnected) return;
+    el.innerHTML = errorBox(error) + '<button type="button" class="small">Try again</button>';
+    el.querySelector('button').addEventListener('click', function () { mountWhenLoaded(module, el, seq, mount); });
+  });
+}
+
+function mapHref(id) { return '#map/' + encodeURIComponent(id); }
 
 // The tab and window title for each route. The reader replaces it with the note's own title.
 var VIEW_TITLES = {
   home: 'Home', browse: 'Library', concept: 'Note', edit: 'Edit concept', editor: 'New concept', graph: 'Graph', search: 'Search',
   ask: 'Ask', 'ask-plan': 'Ask with ChatGPT', accounts: 'Accounts', map: 'Focused map', add: 'Add', sources: 'Sources',
-  review: 'Review', inbox: 'Inbox', 'inbox-file': 'File inbox note', claims: 'Claims', coding: 'Coding', stats: 'Stats', settings: 'Settings',
+  review: 'Review', inbox: 'Inbox', 'inbox-file': 'File inbox note', claims: 'Claims', coding: 'Work', stats: 'Activity', settings: 'Settings',
+  setup: 'Set up okbrain',
 };
 
 var DIR_MARK = { out: '→', in: '←', both: '↔' };
@@ -315,15 +331,6 @@ function setHtml(id, html) {
   var el = document.getElementById(id);
   if (el) el.innerHTML = html;
 }
-
-// Title carry: the concept link clicked in a card or table row morphs into
-// the reader's title during the page turn.
-var carry = null;
-view.addEventListener('click', function (e) {
-  var a = e.target.closest('a[href^="#concept/"]');
-  var row = a && a.closest('.card, tr');
-  carry = row && row.querySelector('.title a, td > a:first-child');
-});
 
 // How the reader was reached, for an opt-in usability session: which kind of
 // list a note link was followed from (`data-via` on the list) and the note's
@@ -349,8 +356,8 @@ function openParams(id) {
   return params;
 }
 
-// Each route is a page turn (Okb.go): the render runs inside one view
-// transition, which captures the new view once the render has settled.
+// Each route renders at once. #view fades in over at most 150 ms in CSS
+// (none under reduced motion), so input is never held.
 function route() {
   activeAsk?.abort();
   activeAsk = null;
@@ -367,41 +374,17 @@ function route() {
   if (!Object.hasOwn(routes, name)) name = 'home';
   var fn = routes[name];
   var seq = ++gen;
-  var shared = name === 'concept' && carry && carry.getAttribute('href') === location.hash ? carry : null;
-  carry = null;
   if (arrival && arrival.href !== location.hash) arrival = null;
-  return Okb.go(function () {
-    activeGraph?.destroy();
-    activeGraph = null;
-    setWorkspaceMenu(false);
-    document.body.dataset.workspace = name === 'coding' ? 'work' : 'knowledge';
-    var workspace = name === 'coding' ? 'work' : name === 'settings' || name === 'accounts' ? 'settings' : name === 'stats' ? 'activity' : 'knowledge';
-    document.querySelectorAll('.workspace-rail [data-workspace]').forEach(function (item) {
-      if (item.dataset.workspace === workspace) item.setAttribute('aria-current', 'true');
-      else item.removeAttribute('aria-current');
-    });
-    document.querySelectorAll('#nav .links > a').forEach(function (a) { // not the wordmark's link
-      var target = a.getAttribute('data-nav') || a.getAttribute('href').slice(1);
-      var active = target === name || (name === 'editor' && target === 'edit') || (name === 'ask-plan' && target === 'ask') ||
-        (name === 'inbox-file' && target === 'inbox');
-      a.classList.toggle('active', active);
-      if (active) {
-        a.setAttribute('aria-current', 'page');
-        // On a phone the links are one scrolling row. Bring the current one to
-        // its middle by moving the row itself: scrollIntoView would also move
-        // where the next Tab starts, past the skip link.
-        var row = a.parentElement;
-        if (row.scrollWidth > row.clientWidth)
-          row.scrollLeft += a.getBoundingClientRect().left - row.getBoundingClientRect().left - (row.clientWidth - a.offsetWidth) / 2;
-      } else a.removeAttribute('aria-current');
-    });
-    document.title = VIEW_TITLES[name] ? VIEW_TITLES[name] + ' · okbrain' : 'okbrain';
-    view.className = name === 'graph' ? 'bare' : name === 'coding' ? 'workspace-view'
-      : ['ask', 'ask-plan', 'browse'].includes(name) ? 'knowledge-view' : '';
-    view.scrollTop = 0;
-    window.okbKnowledge.mountSidebar(name, () => !stale(seq));
-    return fn(arg, seq);
-  }, shared);
+  activeGraph?.destroy();
+  activeGraph = null;
+  okbShell.setRoute(name, arg);
+  document.title = VIEW_TITLES[name] ? VIEW_TITLES[name] + ' · okbrain' : 'okbrain';
+  view.className = name === 'graph' ? 'bare' : name === 'coding' ? 'workspace-view'
+    : ['ask', 'ask-plan', 'browse'].includes(name) ? 'knowledge-view' : name === 'setup' ? 'setup-view' : '';
+  view.dataset.turn = view.dataset.turn === 'a' ? 'b' : 'a';
+  view.scrollTop = 0;
+  window.okbKnowledge.mountSidebar(name, () => !stale(seq));
+  return Promise.resolve(fn(arg, seq));
 }
 window.addEventListener('hashchange', route);
 document.querySelector('.skip-link').addEventListener('click', function (event) {
@@ -912,9 +895,11 @@ async function renderConcept(id, seq, was) {
       }
     });
   }
-  if (isComputation) window.okbComputation.mount(document.getElementById('c-computation'), {
-    id: id, frontmatter: fm, readonly: STATUS?.readonly === true, api: api,
-    detached: function () { return stale(seq); }, reload: function () { renderConcept(id, seq, s.trust); },
+  if (isComputation) mountWhenLoaded('computation', document.getElementById('c-computation'), seq, function () {
+    window.okbComputation.mount(document.getElementById('c-computation'), {
+      id: id, frontmatter: fm, readonly: STATUS?.readonly === true, api: api,
+      detached: function () { return stale(seq); }, reload: function () { renderConcept(id, seq, s.trust); },
+    });
   });
   if (was && was !== s.trust) Okb.stamp(view.querySelector('.concept-head .badge.trust-' + s.trust));
 
@@ -3673,6 +3658,77 @@ function mountMaintenanceSchedule(panel, readonly, seq) {
   syncControls();
 }
 
+// The per-user GitHub token (Settings → Connections and setup step 3). The
+// server checks it with GitHub before saving, keeps it in per-user data, and
+// never sends it back; the coding agent never receives it.
+var GITHUB_TOKEN_PAGE = 'https://github.com/settings/personal-access-tokens/new';
+// The permissions to set on that page. Settings and setup show the same list.
+var GITHUB_TOKEN_PERMISSIONS = '<dl class="token-permissions">' +
+  '<dt>Contents</dt><dd>Read and write</dd><dt>Pull requests</dt><dd>Read and write</dd><dt>Metadata</dt><dd>Read (GitHub adds it)</dd>' +
+  '<dt>Issues</dt><dd>Read (optional, for the issue list)</dd><dt>Workflows</dt><dd>Read and write (only for .github/workflows)</dd></dl>';
+function mountGitHubAccount(el, options) {
+  var readonly = options.readonly === true;
+  var detached = options.detached || function () { return false; };
+  el.innerHTML = '<p class="muted">One fine-grained personal access token lists your repositories and clones the one you choose for a Work project. ' +
+    'okbrain keeps it in your user data on this computer and never shows it again. The coding agent never receives it.</p>' +
+    '<div data-github-state role="status">Checking for a saved token…</div>';
+  var state = el.querySelector('[data-github-state]');
+  async function send(body) {
+    var res = await fetch('/api/github/account', { method: 'POST', headers: headers({ 'content-type': 'application/json' }), body: JSON.stringify(body) });
+    var data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    return data.result;
+  }
+  function form(account) {
+    state.innerHTML =
+      (account?.saved ? '<p>Connected as <strong>' + esc(account.login) + '</strong>.</p>' : '<p>No GitHub token is saved.</p>') +
+      (readonly ? '<p class="notice">Open a writable brain to change the GitHub token.</p>' :
+      '<details class="github-token-help"' + (account?.saved ? '' : ' open') + '><summary>How to create a token</summary><ol>' +
+      '<li>Open <a href="' + GITHUB_TOKEN_PAGE + '" target="_blank" rel="noopener noreferrer">New fine-grained token</a> on GitHub.</li>' +
+      '<li>Under <strong>Repository access</strong>, choose <strong>Only select repositories</strong> and pick the ones you want to work on.</li>' +
+      '<li>Under <strong>Permissions</strong>, set:' + GITHUB_TOKEN_PERMISSIONS + '</li><li>Generate the token and paste it here.</li></ol></details>' +
+      '<form class="row" data-github-form><label class="field" style="flex:1"><span>' + (account?.saved ? 'Replace the token' : 'Fine-grained token') + '</span>' +
+      '<input type="password" name="token" autocomplete="off" spellcheck="false" maxlength="512" required placeholder="github_pat_…"></label>' +
+      '<button type="submit" class="primary">Check and save</button>' +
+      (account?.saved ? '<button type="button" class="danger" data-github-remove>Remove token</button>' : '') + '</form>' +
+      '<p data-github-result role="status"></p>');
+    var tokenForm = state.querySelector('[data-github-form]');
+    var result = state.querySelector('[data-github-result]');
+    tokenForm?.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      var buttons = tokenForm.querySelectorAll('button');
+      buttons.forEach(function (button) { button.disabled = true; });
+      Okb.working(result, 'checking with GitHub');
+      try {
+        var saved = await send({ token: tokenForm.elements.token.value });
+        if (detached() || !el.isConnected) return;
+        form(saved);
+        state.querySelector('[data-github-result]').textContent = 'Saved. GitHub lists ' + saved.repositories + ' repositor' + (saved.repositories === 1 ? 'y' : 'ies') + ' for this token.';
+        options.onChange?.(saved);
+      } catch (error) {
+        if (detached() || !el.isConnected) return;
+        result.innerHTML = errorBox(error);
+        buttons.forEach(function (button) { button.disabled = false; });
+      }
+    });
+    state.querySelector('[data-github-remove]')?.addEventListener('click', async function () {
+      if (!confirm('Remove the saved GitHub token from this computer? Projects with their own token keep it.')) return;
+      try {
+        var removed = await send({ action: 'remove' });
+        if (detached() || !el.isConnected) return;
+        form(removed);
+        state.querySelector('[data-github-result]').textContent = 'The GitHub token was removed.';
+        options.onChange?.(removed);
+      } catch (error) { if (!detached()) result.innerHTML = errorBox(error); }
+    });
+  }
+  get('/api/github/account').then(function (body) {
+    if (!detached() && el.isConnected) form(body.result);
+  }, function (error) {
+    if (!detached() && el.isConnected) state.innerHTML = errorBox(error);
+  });
+}
+
 var SETTINGS_SECTIONS = {
   overview: { label: 'Overview', heading: 'This server', description: 'Active brain, local service and cache status.' },
   brains: { label: 'Brain folders', heading: 'Brain setup', description: 'Manage mounted folders, write attribution and portable Markdown conventions.' },
@@ -3681,7 +3737,7 @@ var SETTINGS_SECTIONS = {
   search: { label: 'Search and cache', heading: 'Search and cache', description: 'Choose where search data lives, update embeddings and watch for external changes.' },
   maintenance: { label: 'Maintenance', heading: 'Maintenance', description: 'Check or rebuild the index, run jobs and schedule recurring maintenance.' },
   exports: { label: 'Exports', heading: 'Exports', description: 'Save a graph viewer, graph data or portable Markdown.' },
-  connections: { label: 'Connections', heading: 'Connections', description: 'Configure MCP access or install the web clip bookmarklet.' },
+  connections: { label: 'Connections', heading: 'Connections', description: 'Configure MCP access, install the web clip bookmarklet, or save a GitHub token.' },
   privacy: { label: 'Privacy and usage', heading: 'Privacy and usage', description: 'Manage local counts and opt-in usability recording.' },
   advanced: { label: 'Advanced operations', heading: 'Advanced tools', description: 'Run command options or a bounded web enrichment pass.' },
 };
@@ -3705,7 +3761,9 @@ async function renderSettings(section, seq) {
         (st.hasIndex ? 'index ✓' : 'no index') + ' · ' + (st.hasVectors ? 'vectors ✓' : 'no vectors')) + '</dd>' +
       '<dt>Retrieval profile</dt><dd>' + esc(st.retrievalProfile || 'balanced') + '</dd>' +
       '<dt>Actor</dt><dd>' + esc(st.actor || '?') + '</dd>' +
-      '<dt>Port</dt><dd>' + esc(st.port || '?') + ' (127.0.0.1 only)</dd></dl></section>',
+      '<dt>Port</dt><dd>' + esc(st.port || '?') + ' (127.0.0.1 only)</dd></dl>' +
+      '<div class="row">' + (st.readonly ? '' : '<a class="link-button" href="#setup" data-icon="check">Run setup again</a>') +
+      '<a class="link-button" href="#stats" data-icon="activity">Activity</a></div></section>',
     brains:
       '<section id="brain-mount-settings" class="stack"></section>' +
       (st.readonly ? '' : '<div class="row"><button id="set-default-brain" type="button"' + (st.isDefaultBundle ? ' disabled' : '') +
@@ -3839,7 +3897,8 @@ async function renderSettings(section, seq) {
       '<p class="muted">Paste this configuration into a local MCP client so it can launch okbrain over stdio.</p>' +
       (st.readonly ? '' : '<label class="row"><input type="checkbox" data-trusted-stdio> Allow this trusted client to write to the selected brain</label>') +
       '<pre>' + esc(mcpJson(false)) + '</pre><div class="row"><button type="button">Copy stdio configuration</button></div><p role="status"></p></div></details>' +
-      '<h3>Bookmarklet</h3><div id="bm-out"></div>',
+      '<h3>Bookmarklet</h3><div id="bm-out"></div>' +
+      '<h3 id="github-account-title">GitHub</h3><section id="github-account" class="stack" aria-labelledby="github-account-title"></section>',
     privacy:
       (st.readonly ? '' : '<section id="note-usage-settings" class="stack"><h3>Local note usage</h3>' +
         '<p class="muted">Count opens and verified Ask citations for this brain on this device. The last 30 days of counts appear on notes.</p>' +
@@ -3909,6 +3968,7 @@ async function renderSettings(section, seq) {
   }
   if (section === 'usability') document.getElementById('usability-title').focus();
   else document.getElementById('settings-heading').focus({ preventScroll: true });
+  okbIcon.decorate(view);
 
   var show = setHtml;
   var readonly = Boolean(st.readonly);
@@ -3919,7 +3979,9 @@ async function renderSettings(section, seq) {
       renderBrainMounts(document.getElementById('brain-mount-settings'), readonly, seq);
       break;
     case 'ai':
-      renderProviderKeys(document.getElementById('provider-keys'), readonly);
+      mountWhenLoaded('accounts', document.getElementById('provider-keys'), seq, function () {
+        renderProviderKeys(document.getElementById('provider-keys'), readonly);
+      });
       break;
     case 'sync':
       if (!readonly) mountGitSync(document.getElementById('sync-settings'), seq);
@@ -3933,7 +3995,10 @@ async function renderSettings(section, seq) {
       break;
     case 'connections':
       showBookmarklet();
-      window.okbMcpSettings.mount(document.getElementById('mcp-settings'), { readonly: readonly, requestHeaders: headers });
+      mountWhenLoaded('settings', document.getElementById('mcp-settings'), seq, function () {
+        window.okbMcpSettings.mount(document.getElementById('mcp-settings'), { readonly: readonly, requestHeaders: headers });
+      });
+      mountGitHubAccount(document.getElementById('github-account'), { readonly: readonly, detached: () => stale(seq) });
       break;
     case 'privacy':
       if (!readonly) {
@@ -3942,8 +4007,10 @@ async function renderSettings(section, seq) {
       }
       break;
     case 'advanced':
-      window.okbAdvancedSettings?.mount(document.getElementById('advanced-operations'), {
-        api, headers, readonly: readonly, saveFile, readAnswerEvents, detached: () => stale(seq),
+      mountWhenLoaded('settings', document.getElementById('advanced-operations'), seq, function () {
+        window.okbAdvancedSettings.mount(document.getElementById('advanced-operations'), {
+          api, headers, readonly: readonly, saveFile, readAnswerEvents, detached: () => stale(seq),
+        });
       });
       break;
   }
@@ -4167,7 +4234,48 @@ async function renderSettings(section, seq) {
   });
 }
 
+// ---- command palette -------------------------------------------------------
+
+// The palette (shell.js) lists the shell's actions and the sidebar's pages.
+// This adds the writes, each Settings section, and a keyword search of notes.
+okbShell.palette.provide({
+  items: function () {
+    var items = Object.keys(SETTINGS_SECTIONS).map(function (id) {
+      var section = SETTINGS_SECTIONS[id];
+      return { group: 'Go to', label: 'Settings: ' + section.label, href: '#settings/' + id, icon: 'settings', keywords: section.description };
+    });
+    if (STATUS?.readonly !== true) items.unshift(
+      { group: 'Actions', label: 'New note', href: '#edit', icon: 'plus', keywords: 'create concept write' },
+      { group: 'Actions', label: 'Run setup again', href: '#setup', icon: 'check', keywords: 'setup brain provider key github project' });
+    return items;
+  },
+  search: async function (query, signal) {
+    var all = { group: 'Notes', label: 'Search notes for “' + query + '”', href: '#search/' + encodeURIComponent(query), icon: 'search' };
+    if (!STATUS?.hasIndex) return [all];
+    var res = await fetch('/api/op/search', { method: 'POST', signal: signal, headers: headers({ 'content-type': 'application/json' }),
+      body: JSON.stringify({ query: query, 'keyword-only': true, limit: 8 }) });
+    var body = await res.json();
+    if (!res.ok) return [all];
+    return body.result.map(function (hit) {
+      return { group: 'Notes', label: hit.title || hit.id, hint: hit.id, href: conceptHref(hit.id), icon: 'note' };
+    }).concat(all);
+  },
+});
+
 // ---- boot ----------------------------------------------------------------
 
-Okb.wordmark(document.querySelector('#nav .brand strong'));
-loadBrains().catch(function () {}).then(refreshStatus).then(route);
+// Setup opens by itself when the app starts on no particular page and the
+// brain is missing or setup was left part-way (GET /api/setup decides).
+async function boot() {
+  if (location.hash.length <= 1 && STATUS && !STATUS.readonly) {
+    try {
+      var setup = (await get('/api/setup')).result;
+      if (setup && setup.opensAtStart && location.hash.length <= 1) {
+        location.replace('#setup');
+        return;
+      }
+    } catch (e) { /* open Home as before */ }
+  }
+  return route();
+}
+loadBrains().catch(function () {}).then(refreshStatus).then(boot);

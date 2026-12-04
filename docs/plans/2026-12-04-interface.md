@@ -28,7 +28,7 @@ already has stays where it is, and step 1 can open it instead. Today the Mac
 app falls back to `~/Library/Application Support/okbrain/Brain`
 (`packaging/macos/Okbrain.swift` L66). The CLI uses `--bundle`, then
 `$OKB_BUNDLE`, then the `defaultBundle` setting, then the current directory
-(`src/core/config.ts` L160–175). Phase 2 moves the Mac app's first-launch
+(`src/core/config.ts` L160–175). Phase 2 moved the Mac app's first-launch
 fallback to `~/okbrain`. A brain that already exists in the old folder keeps
 opening.
 
@@ -1518,36 +1518,51 @@ need care:
 Glyphs such as ✓ and → in the current markup make Home download the 76.6 KB
 Recursive font as a fallback. Icons from the SVG helper avoid that download.
 
+**Built in phase 2.** `shell.js` holds the loader (`okbLoad`). The startup
+set is eight scripts, 346,880 B: `okb.js`, `icons.js`, `marked.js`,
+`safe-markdown.js`, `render.js`, `knowledge.js`, `shell.js`, and `app.js`.
+`marked.js` stayed eager, because the set fits the budget and a note renders
+without a second request. First use loads Work in 312,302 B, Graph 444,689
+B, Sources 17,173 B, Accounts 14,362 B, Settings-only 12,156 B, Focused map
+5,822 B, Computation 8,981 B, and Setup 44,969 B with its stylesheet.
+`mapHref` moved into `app.js`, so the route table builds map links without
+`focused-map.js`. The asset test reads the loader's list, checks that every
+file in it is served, and checks that no deferred file is in the page. Home
+still downloads the Recursive fallback for the text glyphs left in the views,
+which phases 3 to 5 replace.
+
 ## 10. Baselines
 
 Measured on 2026-12-04 at `e8c6f80` with the compiled `bin/okb` serving a copy
 of `bundles/example`, in Playwright's Chromium on Linux. Load figures are
 medians of seven cold loads of Knowledge Home. The sweep covers 31 screens at
-1440, 900, and 375 px. The throttled figure uses 4× CPU slowdown. The scripts
-stay out of this pull request. Phase 2 adds `scripts/measure-interface.ts`
-so every interface pull request reports the same figures.
+1440, 900, and 375 px. The throttled figure uses 4× CPU slowdown. The phase 0 scripts stayed out of
+that pull request. Phase 2 added `scripts/measure-interface.ts`, which
+measures the Lightweight budgets the same way and exits non-zero when one is
+missed, so every interface pull request reports the same figures. Its
+Phase 2 column below was measured on 2026-12-04 on the phase 2 branch.
 
 **Lightweight**
 
-| Budget | Baseline | Target |
-| --- | --- | --- |
-| Script requested before Knowledge Home is interactive | 1,123,723 B in 19 requests | ≤ 400,000 B |
-| Own interface JavaScript (`src/gui/*.js`) | 617,135 B | ≤ 740,562 B (+20%) |
-| Own interface CSS (`src/gui/*.css` and `tokens.css`) | 71,835 B | ≤ 86,202 B (+20%) |
-| Shared viz helpers in `src/core/viz/` (`okb.js`, `render.js`, `safe-markdown.js`, `graph-view.js`) | 28,377 B | Reported, not budgeted |
-| CSS served to Home | 86,335 B | Reported |
-| Fonts downloaded on Home | 272,868 B, including the Recursive fallback | Reported. Drop the fallback |
-| Time to interactive, Knowledge Home | 138 ms median (DOMContentLoaded 111 ms) | ≤ 500 ms |
-| Time to interactive, 4× CPU slowdown | 512 ms median | Reported, aiming under 500 ms |
-| Server ready after launch | 358 ms | Reported |
-| Longest main-thread task during load | 0 ms (no task over 50 ms) | ≤ 50 ms |
-| Route change inside a workspace | 453 ms median, 555 ms max at 1440 px. Input is swallowed during the transition | ≤ 150 ms, CSS only, input never blocked |
-| Typing in the composer while a run streams | Not measurable: no live stream today | No input delay or task over 50 ms during a 500-step faux run |
-| Thread update rate | Not applicable: Work polls every 1–1.2 s during a run | At most every 100 ms |
-| 500-step thread scroll | Not measurable | No frame over 50 ms during a scripted scroll |
-| `setInterval` in `src/gui` | 0 | 0 |
-| Requests and long tasks while idle for 15 s, Home and Work | 0 and 0 | 0 and 0 |
-| Polling loops while work is active | 7 `setTimeout` loops: Work runs (`coding.js` L2546, `coding-standalone.js` L256 and L808), map import (`coding.js` L2832), evaluation (`coding-evaluation.js` L557), maintenance jobs (`app.js` L2858), and a 15 s refresh of an open Settings panel (`app.js` L3612). The ChatGPT sign-in also waits in a 1 s loop (`accounts.js` L138) | Work, import, and evaluation move to the one stream. The others are reviewed in phase 5 |
+| Budget | Baseline | Phase 2 | Target |
+| --- | --- | --- | --- |
+| Script requested before Knowledge Home is interactive | 1,123,723 B in 19 requests | 346,880 B in 8 requests | ≤ 400,000 B |
+| Own interface JavaScript (`src/gui/*.js`) | 617,135 B | 694,849 B | ≤ 740,562 B (+20%) |
+| Own interface CSS (`src/gui/*.css` and `tokens.css`) | 71,835 B | 83,865 B | ≤ 86,202 B (+20%) |
+| Shared viz helpers in `src/core/viz/` (`okb.js`, `render.js`, `safe-markdown.js`, `graph-view.js`) | 28,377 B | 28,377 B | Reported, not budgeted |
+| CSS served to Home | 86,335 B | 92,468 B | Reported |
+| Fonts downloaded on Home | 272,868 B, including the Recursive fallback | 272,868 B, still with the fallback | Reported. Drop the fallback |
+| Time to interactive, Knowledge Home | 138 ms median (DOMContentLoaded 111 ms) | 101 ms median (DOMContentLoaded 74 ms) | ≤ 500 ms |
+| Time to interactive, 4× CPU slowdown | 512 ms median | 410 ms median | Reported, aiming under 500 ms |
+| Server ready after launch | 358 ms | 347 ms | Reported |
+| Longest main-thread task during load | 0 ms (no task over 50 ms) | 0 ms | ≤ 50 ms |
+| Route change inside a workspace | 453 ms median, 555 ms max at 1440 px. Input is swallowed during the transition | 28 ms median, 40 ms max, no task over 50 ms. No view transition, so input is never blocked | ≤ 150 ms, CSS only, input never blocked |
+| Typing in the composer while a run streams | Not measurable: no live stream today | Not measurable until the thread streams in phase 3 | No input delay or task over 50 ms during a 500-step faux run |
+| Thread update rate | Not applicable: Work polls every 1–1.2 s during a run | Not applicable until phase 3 | At most every 100 ms |
+| 500-step thread scroll | Not measurable | Not measurable until phase 3 | No frame over 50 ms during a scripted scroll |
+| `setInterval` in `src/gui` | 0 | 0 | 0 |
+| Requests and long tasks while idle for 15 s, Home and Work | 0 and 0 | 0 and 0 | 0 and 0 |
+| Polling loops while work is active | 7 `setTimeout` loops: Work runs (`coding.js` L2546, `coding-standalone.js` L256 and L808), map import (`coding.js` L2832), evaluation (`coding-evaluation.js` L557), maintenance jobs (`app.js` L2858), and a 15 s refresh of an open Settings panel (`app.js` L3612). The ChatGPT sign-in also waits in a 1 s loop (`accounts.js` L138) | Unchanged. Setup’s ChatGPT sign-in waits in the same 1 s loop as `accounts.js` | Work, import, and evaluation move to the one stream. The others are reviewed in phase 5 |
 
 **Clean**
 
@@ -1567,6 +1582,14 @@ so every interface pull request reports the same figures.
 | Controls without an accessible name | 0 on all 31 screens at 3 widths | 0 |
 | Targets under 24 px | Up to 15 per screen (Sources at 1440 px) | 0, and 44 px on touch |
 | Horizontal overflow at 375 px | 0 | 0 |
+
+Phase 2 changed the shell, not the views, so phase 5 re-measures these rules
+on every screen. In the shell, the sidebar shows four Knowledge links or two
+Work links, with the rest under **More**. The rail and its inline SVGs are
+gone, and the shell's icons come from `icons.js`. The palette is a popover
+and setup's folder list is inline, so phase 2 adds no dialog. The 96
+screenshots of the changed screens, at 1440, 900, and 375 px in both themes,
+show no control without an accessible name and no horizontal overflow.
 
 **Work view with one project** (the screen phase 3 replaces)
 

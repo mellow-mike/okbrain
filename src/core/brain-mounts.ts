@@ -21,7 +21,8 @@ function mountName(value: unknown): string {
   return value.trim();
 }
 
-function folderPath(value: unknown): string {
+/** An absolute local folder path, with `~` expanded. Refuses network and relative paths. */
+export function folderPath(value: unknown): string {
   if (typeof value !== "string" || value.length > 4096 || /[\x00-\x1f\x7f]/u.test(value))
     throw new ConfigError("Enter the absolute path of a local brain folder.");
   const path = value.trim();
@@ -42,7 +43,8 @@ function existingDirectory(path: string): string | undefined {
   }
 }
 
-function createIndex(path: string) {
+/** Write a new bundle's `index.md`. Refuses to replace one that exists. */
+export function createIndex(path: string) {
   const title = (basename(path) || "Brain").replace(/[\r\n]/g, " ");
   const index = serialize({
     frontmatter: { okf_version: OKF_VERSION },

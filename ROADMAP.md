@@ -30,9 +30,11 @@ budget baselines. Each phase is one pull request.
   `okb code agent` beside `code_run`, driven from the CLI with the faux
   provider, owner-only routes under `/api/coding/agent/`, and an owner-only
   event stream. Apply, publish, and the Automatic policy come later.
-- [ ] Phase 2: shared shell, workspace switch, palette, shortcuts sheet, icon
+- [x] Phase 2: shared shell, workspace switch, palette, shortcuts sheet, icon
   helper, breakpoints, and on-demand loading. Setup at `#setup` with an
-  owner-only `GET /api/setup`.
+  owner-only `GET /api/setup`, a per-user GitHub token in setup and
+  **Settings → Connections**, the Mac app's `~/okbrain` first launch and new
+  File menu, and `scripts/measure-interface.ts` for the budgets.
 - [ ] Phase 3: Work interface. Sidebar, thread, composer, inline approvals,
   Changes, Checks, Commands, Context, consent, More, and New project.
 - [ ] Phase 4: Knowledge interface. Five sidebar items, one Ask and Note
@@ -1020,6 +1022,14 @@ Capture anything not yet placed in a stage; promote into a stage when picked up.
 ## Progress Log
 
 Newest first. Each entry records changes and the next work.
+- 2026-12-04 — Built the shared shell: a sidebar with the Knowledge | Work
+  switch and More, a right pane, the command palette, the shortcuts sheet,
+  one icon helper, three breakpoints, and a loader that fetches Work, the
+  graph library, and settings-only modules on first use. Script before Home
+  is interactive fell from 1,123,723 B to 346,880 B, and route changes from
+  453 ms to 28 ms. Added setup at `#setup` with owner-only `/api/setup` and
+  GitHub token routes, the Mac app's `~/okbrain` default and File menu, and
+  `scripts/measure-interface.ts`. Next: the Work interface.
 - 2026-12-04 — Built the agent core: `okb code agent` runs Pi Durable's agent
   loop in a Git worktree on its own branch, with confined file tools, a
   command policy whose approvals survive a restart, a scrubbed shell, map

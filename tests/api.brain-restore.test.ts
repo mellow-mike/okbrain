@@ -5,6 +5,7 @@ import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { pinnedEvaluationCheckout } from "../src/core/coding/evaluation-rubric.ts";
+import { saveGitHubAccount } from "../src/core/github-account.ts";
 
 const ownerToken = "local-fixture-owner";
 const branch = "research-notes";
@@ -419,6 +420,28 @@ test("the local operator prepares a GitHub Coding checkout with transient auth a
     expect(await redirected.text()).not.toContain(token);
     expect(seen.length).toBeGreaterThan(0);
     expect(seen.every((row) => row.repository === "coding-redirect" && row.auth === basic(token))).toBe(true);
+    expect(await readdir(checkouts)).toEqual([]);
+
+    // Setup's per-user token: the server reads it, and the request never carries it.
+    const savedDraft = { url: github("coding-redirect"), branch, account: "saved", approved: true };
+    expect((await prepare(savedDraft)).status).toBe(409);
+    expect((await prepare({ ...savedDraft, login, token })).status).toBe(400);
+    expect((await prepare({ ...savedDraft, account: "project" })).status).toBe(400);
+    const environment = { XDG_DATA_HOME: process.env.XDG_DATA_HOME, LOCALAPPDATA: process.env.LOCALAPPDATA };
+    process.env.XDG_DATA_HOME = process.env.LOCALAPPDATA = join(root, "data");
+    try {
+      await saveGitHubAccount(token, async (url) => Response.json(url.pathname === "/user" ? { login } : []));
+    } finally {
+      for (const [name, value] of Object.entries(environment)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+    const beforeSaved = seen.length;
+    const savedRedirect = await prepare(savedDraft);
+    expect(savedRedirect.status).toBe(409);
+    expect(seen.length).toBeGreaterThan(beforeSaved);
+    expect(seen.slice(beforeSaved).every((row) => row.repository === "coding-redirect" && row.auth === basic(token))).toBe(true);
     expect(await readdir(checkouts)).toEqual([]);
 
     const beforeTag = seen.length;

@@ -107,7 +107,7 @@ button.work-file[aria-pressed="true"] { background: var(--workspace-selection); 
 .coding-run span:last-child { font-size: 12px; }
 .coding-audit { padding-left: var(--space-5); }
 .coding-audit li { padding-block: var(--space-1); }
-@media (max-width: 1120px) {
+@container work (max-width: 1068px) {
   .coding-workspace-grid { grid-template-columns: minmax(174px, 210px) minmax(0, 1fr); }
   .coding-workspace-grid > .coding-right { grid-column: 2; position: static; }
   .coding-standalone-grid > [data-standalone-history] { grid-column: 2; }
@@ -115,7 +115,7 @@ button.work-file[aria-pressed="true"] { background: var(--workspace-selection); 
   .work-drawer-controls { display: flex; }
   .standalone-drawer-control { display: inline-flex; }
 }
-@media (max-width: 740px) {
+@container work (max-width: 740px) {
   .coding-workspace-grid { grid-template-columns: minmax(0, 1fr); }
   .coding-workspace-grid > .coding-right, .coding-standalone-grid > [data-standalone-history] { grid-column: 1; }
   .coding-workspace-grid > .work-sidebar-slot { order: 1; position: static; }
@@ -135,6 +135,10 @@ button.work-file[aria-pressed="true"] { background: var(--workspace-selection); 
 .coding-facts dd { margin: 0; overflow-wrap: anywhere; }
 
 /* Work workspace */
+/* The Work view's columns follow the room around it (the shell's sidebar and
+   pane, or the team page), not the window. A query container also contains
+   layout, which is why only the Work view is one. */
+#view.workspace-view, #team-view { container: work / inline-size; }
 #view.workspace-view:has(.coding-focused), #team-view:has(.coding-focused) { min-height: 0; overflow: hidden; }
 .coding-team:has(.coding-focused) { height: 100dvh; }
 .coding-team:has(.coding-focused) #team-view { flex: 1; }
@@ -351,17 +355,17 @@ button.work-file[aria-pressed="true"] { background: var(--workspace-selection); 
 .work-check-status[data-outcome="passed"] { color: var(--ok); }
 .work-check-status[data-outcome="failed"] { color: var(--danger); }
 .work-check-form { margin-top: 10px; }
-@media (max-width: 1280px) {
+@container work (max-width: 1228px) {
   .work-grid { grid-template-columns: 225px minmax(0, 1fr) minmax(285px, 30%); }
   .work-composer-toolbar [data-composer-model] { min-width: 0; }
 }
-@media (max-width: 1120px) {
+@container work (max-width: 1068px) {
   .work-grid { grid-template-columns: 220px minmax(0, 1fr); }
   .work-grid > .coding-right { position: absolute; width: 0; height: 0; }
   .work-grid > .coding-right > .work-inspector { display: none; }
   .work-grid .workspace-drawer .work-inspector { height: calc(100% - 40px); }
 }
-@media (max-width: 740px) {
+@container work (max-width: 740px) {
   .work-grid { grid-template-columns: minmax(0, 1fr); }
   .work-grid > .work-sidebar-slot { position: absolute; width: 0; height: 0; }
   .work-grid > .work-sidebar-slot > .work-sidebar { display: none; }

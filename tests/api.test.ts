@@ -162,8 +162,11 @@ describe("request guards", () => {
   });
 
   test("the local GUI command form discovers every allowed CLI operation and parameter", async () => {
-    const page = await (await fetch(base)).text();
-    expect(page).toContain('src="/gui/advanced-settings.js"');
+    // Settings → Advanced operations loads the form on demand (shell.js lists it) from GUI_ASSETS.
+    expect(await (await fetch(base + "gui/shell.js")).text()).toContain("'/gui/advanced-settings.js'");
+    const form = await fetch(base + "gui/advanced-settings.js");
+    expect(form.status).toBe(200);
+    expect(await form.text()).toContain("okbAdvancedSettings");
     const response = await call("api/local/commands");
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
@@ -313,11 +316,19 @@ describe("request guards", () => {
   test("every asset the shell and stylesheet reference is served — fonts as woff2", async () => {
     const shell = await (await fetch(base)).text();
     const css = await (await fetch(base + "gui/style.css")).text();
+    const loader = await (await fetch(base + "gui/shell.js")).text();
+    const lazy = [...loader.matchAll(/'\/(gui\/[^']+\.(?:js|css))'/g)].map((m) => m[1]!);
     const refs = [
       ...[...shell.matchAll(/(?:href|src)="\/(gui\/[^"]+)"/g)].map((m) => m[1]!),
       ...[...css.matchAll(/url\("\/(gui\/[^"]+)"\)/g)].map((m) => m[1]!),
+      ...lazy,
     ];
     expect(refs).toContain("gui/tokens.css");
+    // Work, the graph library, settings-only modules, and setup load on first use, not with the page.
+    for (const file of ["gui/coding.js", "gui/cytoscape.js", "gui/graph-view.js", "gui/advanced-settings.js", "gui/setup.js", "gui/setup.css"]) {
+      expect(lazy).toContain(file);
+      expect(shell).not.toContain(`/${file}"`);
+    }
     const fonts = refs.filter((r) => r.endsWith(".woff2"));
     expect(fonts).toHaveLength(6);
     for (const ref of refs) expect((await fetch(base + ref)).status).toBe(200);
