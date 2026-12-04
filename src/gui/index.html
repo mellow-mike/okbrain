@@ -24,21 +24,30 @@
   </div>
 
   <div id="shell-brain-row" class="shell-brain-row">
-    <span id="nav-brain"></span>
+    <button id="shell-brain-btn" class="shell-brain-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="shell-brain-menu">
+      <span id="nav-brain">Personal brain</span>
+      <span data-okb-icon="chevron-down"></span>
+    </button>
     <select id="brain" title="brain mount" hidden></select>
   </div>
 
-  <form id="qs" class="qs" role="search">
-    <input id="qs-in" type="search" placeholder="Search ( / )" aria-label="search the brain">
-  </form>
-
   <div id="shell-knowledge-nav" class="shell-nav-list">
     <a href="#edit" data-nav="edit" class="shell-new-action"><span data-okb-icon="plus"></span><span>New note</span></a>
-    <a href="#home"><span data-okb-icon="home"></span><span>Home</span></a>
-    <a href="#ask"><span data-okb-icon="ask"></span><span>Ask</span></a>
-    <a href="#browse"><span data-okb-icon="library"></span><span>Library</span></a>
-    <a href="#add"><span data-okb-icon="add"></span><span>Add</span></a>
+    <a href="#home" data-nav="home"><span data-okb-icon="home"></span><span>Home</span></a>
+    <a href="#ask" data-nav="ask"><span data-okb-icon="ask"></span><span>Ask</span></a>
+    <a href="#browse" data-nav="browse"><span data-okb-icon="library"></span><span>Library</span></a>
+    <a href="#add" data-nav="add"><span data-okb-icon="add"></span><span>Add</span></a>
   </div>
+
+  <section id="shell-knowledge-recent" class="shell-knowledge-recent" aria-label="Recent conversations" hidden>
+    <div class="shell-recent-head">
+      <span class="shell-recent-label">Recent</span>
+    </div>
+    <div id="shell-recent-filter-wrap" class="shell-recent-filter" hidden>
+      <input id="shell-recent-filter" type="search" placeholder="Filter conversations" aria-label="Filter conversations">
+    </div>
+    <div id="shell-recent-list" class="shell-recent-list"></div>
+  </section>
 
   <div id="shell-work-nav" class="shell-nav-list" hidden>
     <a id="work-new-session-btn" href="#coding" data-nav="coding" class="shell-new-action"><span data-okb-icon="plus"></span><span>New session</span></a>
@@ -70,6 +79,10 @@
     <button id="shell-palette-btn" class="shell-bar-btn" type="button" aria-label="Command palette" title="Command palette (Cmd/Ctrl+K)" data-okb-icon="search"></button>
     <button id="shell-pane-toggle" class="shell-bar-btn" type="button" aria-label="Keyboard shortcuts" aria-controls="right-pane" aria-expanded="false" title="Keyboard shortcuts (Cmd/Ctrl+/)" data-okb-icon="panel-right"></button>
   </header>
+  <div id="shell-offline" class="shell-offline" role="status" hidden>
+    <span>Lost the connection to okbrain. Reconnecting…</span>
+    <button id="shell-offline-retry" type="button">Retry now</button>
+  </div>
   <main id="view" tabindex="-1"></main>
 </div>
 
@@ -83,6 +96,8 @@
   <div id="shell-pane-body" class="shell-pane-body"></div>
 </aside>
 
+<div id="shell-brain-menu" class="shell-popover shell-brain-menu" role="menu" aria-label="Brain folders" hidden></div>
+
 <div id="more-menu" class="shell-popover" role="menu" aria-label="More views" hidden>
   <a role="menuitem" href="#review">Review</a>
   <a role="menuitem" href="#inbox">Inbox</a>
@@ -94,7 +109,6 @@
   <a role="menuitem" href="#stats">Activity</a>
   <a role="menuitem" href="#accounts">Accounts</a>
   <a role="menuitem" href="#settings/exports">Export</a>
-  <a role="menuitem" href="#setup">Setup</a>
   <hr>
   <button role="menuitem" type="button" data-shell-action="palette"><span>Command palette</span><span class="shell-popover-hint">Cmd/Ctrl+K</span></button>
   <button role="menuitem" type="button" data-shell-action="shortcuts"><span>Keyboard shortcuts</span><span class="shell-popover-hint">Cmd/Ctrl+/</span></button>

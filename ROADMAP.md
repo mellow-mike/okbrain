@@ -47,8 +47,22 @@ budget baselines. Each phase is one pull request.
   lazy Work More right-pane views. Added owner saved-key fallback, defaulted
   project title/folders/model, `/api/coding/agent/{publish,checks,consent,compact,reset,cancel-queued}`,
   and unified SSE streaming removing Work/import/evaluation/standalone polling.
-- [ ] Phase 4: Knowledge interface. Five sidebar items, one Ask and Note
-  composer, the right pane, and a search index built after the first save.
+- [x] Phase 4: Knowledge interface. Five primary sidebar items (**New note**,
+  **Home**, **Ask**, **Library**, **Add**), brain switcher menu under the
+  workspace switch, sidebar **Recent** conversation list with filter, shared
+  **Ask | Note** composer (with model switcher including connected ChatGPT plan
+  models, retrieval options, no-key/read-only banners, and Home-to-Ask handoff),
+  empty and filled Knowledge Home (Review & Inbox cards, Recently changed,
+  conditional Health only when there is a problem), **Library** with inline
+  search (`/` from anywhere in Knowledge), **List | Graph | Focused map** view
+  switch, and **Type / Source / Privacy / Changed / Tag** filters, **Note**
+  reader with **Links and provenance** right pane and actions menu, **Ask** /
+  **Ask with ChatGPT** with **Citations** right pane and synced previous-exchange
+  toggle, unified **Add** + **Sources** screen (`#sources` scrolls to Sources),
+  offline status bar, lazy `src/gui/knowledge-views.js` route loading, and
+  automatic offline local search-index build after the first GUI save without
+  any provider call (preserving all 20 routes, 10 Settings sections, and
+  `data-via` / `data-rank` attributes).
 - [ ] Phase 5: keyboard, 375 px, theme, and reduced-motion pass. Delete unused
   code, re-measure the budgets, add Work usability tasks, and update guides.
 
@@ -1032,6 +1046,31 @@ Capture anything not yet placed in a stage; promote into a stage when picked up.
 ## Progress Log
 
 Newest first. Each entry records changes and the next work.
+- 2026-12-04 — Completed Phase 4 (Knowledge interface): upgraded the Knowledge
+  shell sidebar to the five primary items (**New note**, **Home**, **Ask**,
+  **Library**, **Add**), a brain switcher menu under the workspace switch, a
+  sidebar **Recent** conversations section with filter, an offline reconnect bar,
+  and `/` focusing the Library search box from anywhere in Knowledge. Built
+  `src/gui/knowledge.js` (eager Home, sidebar Recent, shared **Ask | Note**
+  composer with model switcher and ChatGPT plan handoff) plus on-demand
+  `src/gui/knowledge-views.js` (**Library** with **List | Graph | Focused map**
+  switch and **Type / Source / Privacy / Changed / Tag** filters, **Note**
+  reader with shell right pane **Links and provenance** and actions menu +
+  confirmation dialog, **Ask** / **Ask with ChatGPT** with shell right pane
+  **Citations** and synced previous-exchange toggle, and unified **Add** +
+  **Sources**). Auto-built the local keyword/graph search index after the first
+  GUI save (capture, write, new, clip, import, private uploads, starter) without
+  any provider calls, dropping "Enable search and review" from Home while
+  preserving CLI index invariants, all 20 routes, all 10 Settings sections, and
+  `data-via` / `data-rank` attributes. Added `list_concepts --detail`
+  `private`/`source` metadata and `tests/knowledge-phase4.test.ts`.
+  Verified with `bun run typecheck`, full `bun test` (857 pass, 9 skip, 0
+  fail), compiled `bin/okb` Chromium E2E, and `scripts/measure-interface.ts`
+  (Home startup scripts 337,634 B <= 400 KB, Home TTI 74 ms / 4x 230 ms, route
+  change 11 ms median, Home fonts 48,256 B Inter-Latin only, 0 overflows, 0
+  unnamed controls, 0 small targets, 0 page/5xx/external errors, <= 1 primary
+  button per screen). Next: Phase 5 (keyboard, 375 px, theme, reduced-motion,
+  dead code cleanup, and final budget pass).
 - 2026-12-04 — Completed Phase 3 (Work interface): built `src/gui/work.js`,
   `src/gui/work-more.js`, and `src/gui/work.css` on demand behind the Phase 2
   shell (keeping `coding-team.html` on `coding.js` without agent controls).

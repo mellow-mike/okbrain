@@ -154,102 +154,127 @@ function renderAccounts() {
 async function renderPlanAsk(arg, seq) {
   var sameView = answerViewCurrent(seq);
   var K = window.okbKnowledge;
-  view.innerHTML = '<div class="answer-workspace"><div class="knowledge-main answer-main">' +
-    K.conversationHeader('Ask with ChatGPT', '<a href="#accounts">Manage ChatGPT accounts</a>' +
-      '<a data-knowledge-provider-link href="#ask">Ask with your configured provider</a>') +
-    '<div id="plan-ask-setup" class="knowledge-plan-status" role="status">Checking account…</div>' +
-    '<div class="knowledge-conversation-scroll"><div class="knowledge-conversation">' + K.conversationEmpty() +
-    '<div data-knowledge-turns></div><div class="stack" id="plan-preview" aria-live="polite"></div>' +
-    '<div data-knowledge-live class="knowledge-exchange" hidden><div data-knowledge-question></div>' +
-    '<article class="knowledge-answer">' + K.answerHeading() + '<div class="stack" id="plan-answer" aria-live="polite"></div>' +
-    '<div data-knowledge-answer-footer></div><div id="plan-answer-copy" hidden></div></article></div></div></div>' +
-    '<form id="plan-question" class="knowledge-composer" hidden><textarea aria-label="Question" name="question" rows="2" maxlength="8000" ' +
-    'placeholder="Ask across your notes…" required></textarea>' + K.historyFields() + '<div class="row knowledge-composer-controls">' +
-    '<label class="field"><span>ChatGPT model</span><select name="model" required></select></label>' +
-    '<label><input type="checkbox" name="includePrivate"> Include private drafts in source search</label>' +
-    '<button class="primary right">Preview sources</button></div></form></div>' +
-    answerInspector('plan-citations') + '</div>';
-  var setup = document.getElementById('plan-ask-setup');
-  R.workspaceDrawer(view.querySelector('.answer-inspector'), view.querySelector('[data-answer-drawer]'));
-  var form = document.getElementById('plan-question');
-  var preview = document.getElementById('plan-preview');
-  var answer = document.getElementById('plan-answer');
-  var copy = document.getElementById('plan-answer-copy');
-  var citations = document.getElementById('plan-citations');
-  var conversation = K.mountConversation({ root: view.firstElementChild, mode: 'ask-plan', arg, current: sameView, sourcePanel: citations, form });
-  var account;
+  var handoff = K.consumePendingAsk ? K.consumePendingAsk() : null;
+  var account = null;
+  var selectedModel = handoff && handoff.planModel ? handoff.planModel : '';
   var generation = 0;
+
+  var previewEl = document.createElement('div');
+  previewEl.id = 'plan-preview';
+  previewEl.className = 'stack';
+  previewEl.setAttribute('aria-live', 'polite');
+
+  var ws = K.createAskWorkspace({
+    mode: 'ask-plan',
+    arg: arg,
+    current: sameView,
+    initialPlanModel: selectedModel,
+    onPlanModelChange: function (slug) { selectedModel = slug || ''; },
+    onSubmit: function (payload) { void runPreview(payload); },
+  });
+
+  ws.liveEl.before(previewEl);
+  ws.bannerEl.innerHTML = '<div class="k-banner" role="status"><span>Checking ChatGPT account…</span></div>';
+  ws.composer.form.inert = true;
+
+  ws.composer.form.addEventListener('input', function () {
+    generation++;
+    previewEl.replaceChildren();
+  });
+
   try {
     var status = await planApi('status');
     if (!sameView()) return;
     if (!status.connected || !status.sharing || !status.account) {
-      setup.textContent = 'Connect an eligible account to continue.';
+      ws.bannerEl.innerHTML = '<div class="k-banner" role="status"><span>Connect an eligible ChatGPT account to use your plan.</span>' +
+        '<span class="k-banner-links"><a class="link-button small" href="#accounts">Manage accounts</a>' +
+        '<a class="link-button small" href="#ask">Use API or local model</a></span></div>';
       return;
     }
     account = status.account;
     var models = await planApi('models', { account: account });
     if (!sameView()) return;
-    if (!models.length) { setup.textContent = 'No text models are available for this plan.'; return; }
-    setup.innerHTML = '<p>Plan account <strong>' + esc(status.email || account) + '</strong> · ' + esc(account) + '</p>';
-    form.elements.model.innerHTML = models.map(function (model) {
-      return '<option value="' + esc(model.slug) + '">' + esc(model.name) + '</option>';
-    }).join('');
-    form.hidden = false;
-  } catch (error) { if (sameView()) setup.innerHTML = errorBox(error); return; }
-  function clearAnswer() {
-    conversation.showHistory();
-    answer.replaceChildren();
-    citations.textContent = 'Sources appear here when an answer cites a note.';
-    copy.hidden = true;
-    copy.replaceChildren();
+    if (!models.length) {
+      ws.bannerEl.innerHTML = '<div class="k-banner" role="status"><span>No text models are available for this plan.</span>' +
+        '<a class="link-button small" href="#accounts">Manage accounts</a></div>';
+      return;
+    }
+    if (!selectedModel || !models.some(function (m) { return m.slug === selectedModel; })) {
+      selectedModel = models[0].slug;
+    }
+    ws.composer.setPlanModels(models, selectedModel);
+    ws.bannerEl.innerHTML = '<div class="k-banner"><span>ChatGPT plan · <strong>' + esc(status.email || account) + '</strong></span>' +
+      '<a class="link-button small" href="#accounts">Manage account</a></div>';
+    ws.composer.form.inert = false;
+  } catch (error) {
+    if (sameView()) ws.bannerEl.innerHTML = errorBox(error);
+    return;
   }
-  form.addEventListener('input', function () { generation++; preview.replaceChildren(); clearAnswer(); });
-  form.addEventListener('submit', async function (event) {
-    event.preventDefault();
-    if (!sameView() || !conversation.ready()) return;
-    var current = ++generation;
-    clearAnswer();
-    preview.textContent = 'Searching the local index…';
-    var fields = new FormData(form);
-    var question = String(fields.get('question')).trim();
-    var next = conversation.next();
+
+  async function runPreview(payload) {
+    if (!sameView() || !ws.isReady() || !account) return;
+    var attempt = ++generation;
+    var question = String(payload.question || '').trim();
+    if (!question) return;
+    previewEl.textContent = 'Searching the local index…';
+    var next = ws.nextConversationPayload();
+    var model = payload.planModel || selectedModel;
     try {
-      var result = await planApi('preview', { account: account, model: fields.get('model'),
-        question: question, includePrivate: fields.has('includePrivate'), ...(next ? { conversation: next } : {}) });
-      if (!sameView() || current !== generation) return;
-      if (!result.sources.length) { preview.textContent = 'No matching sources. Try another question or add notes.'; return; }
-      preview.innerHTML = '<h3>Sources to send</h3><p>OpenAI will receive your question and the excerpts below through ' +
-        esc(result.account) + ' using ' + esc(result.model) + '.</p>' +
+      var result = await planApi('preview', {
+        account: account,
+        model: model,
+        question: question,
+        includePrivate: Boolean(payload.includePrivate),
+        ...(next ? { conversation: next } : {}),
+      });
+      if (!sameView() || attempt !== generation) return;
+      if (!result.sources.length) {
+        previewEl.innerHTML = '<div class="k-state-box"><p>No matching sources. Try another question or add notes.</p>' +
+          '<a class="link-button" href="#add">Add notes</a></div>';
+        return;
+      }
+      previewEl.innerHTML =
+        '<section class="k-card stack"><h3>Sources to send</h3>' +
+        '<p>OpenAI will receive your question and the excerpts below through <strong>' + esc(result.account) + '</strong> using <code>' + esc(result.model) + '</code>.</p>' +
         (result.history ? '<details class="card"><summary>Previous exchange included</summary><pre>' +
           esc('You\n' + result.history.question + '\n\nAnswer\n' + result.history.answer) + '</pre></details>' : '') +
         result.sources.map(function (source) {
-          return '<details class="card"><summary>' + esc(source.title) +
-            (source.private ? ' (private)' : '') + '</summary><pre>' + esc(source.text) + '</pre><p>' +
-            conceptLink(source.id, 'Open note') + '</p></details>';
-        }).join('') + '<div><button class="primary" type="button">Send question and excerpts</button></div>';
-      var send = preview.querySelector('button');
-      send.addEventListener('click', async function () {
-        if (!sameView() || current !== generation) return;
-        send.disabled = true;
-        form.inert = true;
-        conversation.start(question);
-        copy.parentElement.querySelector('[data-knowledge-answer-footer]').replaceChildren();
-        answer.textContent = 'Waiting for ChatGPT…';
+          return '<details class="card"><summary>' + esc(source.title) + (source.private ? ' (private)' : '') +
+            '</summary><pre>' + esc(source.text) + '</pre><p>' + conceptLink(source.id, 'Open note') + '</p></details>';
+        }).join('') +
+        '<div class="row"><button type="button" data-plan-send>Send question and excerpts</button></div></section>';
+
+      var sendBtn = previewEl.querySelector('[data-plan-send]');
+      sendBtn.addEventListener('click', async function () {
+        if (!sameView() || attempt !== generation) return;
+        sendBtn.disabled = true;
+        ws.composer.form.inert = true;
+        var live = ws.startLive(question);
+        live.statusEl.textContent = 'Waiting for ChatGPT…';
         try {
           var response = await planApi('answer', { id: result.id });
-          if (!sameView() || current !== generation) return;
-          var body = document.createElement('div');
-          body.className = 'md';
-          K.renderAnswer(body, response, citations, sameView, view.querySelector('[data-answer-drawer]'));
-          answer.replaceChildren(body);
-          conversation.finish(question, response);
-          mountAnswerActions(copy, question, response,
-            function () { return sameView() && current === generation; });
-          form.elements.question.value = '';
+          if (!sameView() || attempt !== generation) return;
+          previewEl.replaceChildren();
+          ws.composer.clear();
+          ws.finishTurn(question, response);
         } catch (error) {
-          if (sameView() && current === generation) { conversation.fail(); answer.innerHTML = errorBox(error); send.disabled = false; }
-        } finally { form.inert = false; }
+          if (sameView() && attempt === generation) {
+            ws.failLive(error.message || 'Could not complete the ChatGPT plan request.', {
+              onRetry: function () { void runPreview(payload); },
+            });
+            sendBtn.disabled = false;
+          }
+        } finally {
+          ws.composer.form.inert = false;
+        }
       });
-    } catch (error) { if (sameView() && current === generation) preview.innerHTML = errorBox(error); }
-  });
+    } catch (error) {
+      if (sameView() && attempt === generation) previewEl.innerHTML = errorBox(error);
+    }
+  }
+
+  if (handoff && handoff.question) {
+    ws.composer.input.value = handoff.question;
+    if (!handoff.draftOnly) void runPreview(handoff);
+  }
 }

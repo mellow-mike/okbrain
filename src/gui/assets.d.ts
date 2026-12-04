@@ -56,6 +56,10 @@ declare module "*/knowledge.js" {
   const text: string;
   export default text;
 }
+declare module "*/knowledge-views.js" {
+  const text: string;
+  export default text;
+}
 declare module "*/computation.js" {
   const text: string;
   export default text;

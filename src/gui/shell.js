@@ -74,7 +74,12 @@
   var drawerReturnFocus = null;
   var runStopHandler = null;
   var workHooks = null;
+  var knowledgeHooks = null;
   var paneOnClose = null;
+  var paneRouteBound = false;
+  var paneRouteKey = '';
+  var brainMenuReturnFocus = null;
+  var offlineRetryHandler = null;
   var knowledgeMoreHtml = '';
   var SESSION_STATUS_LABELS = {
     working: 'Working',
@@ -157,6 +162,98 @@
     var showInSidebar = currentRoute === 'settings' && !isNarrow() && !document.body.classList.contains('sidebar-collapsed');
     if (showInSidebar) sidebarNav.setAttribute('aria-label', 'Settings sections');
     else sidebarNav.setAttribute('aria-label', 'Settings navigation');
+  }
+
+  /* ---- Brain switcher menu ------------------------------------------------ */
+  function closeBrainMenu(restoreFocus) {
+    var menu = getEl('shell-brain-menu');
+    var trigger = getEl('shell-brain-btn');
+    if (!menu || menu.hidden) return;
+    menu.hidden = true;
+    if (trigger) trigger.setAttribute('aria-expanded', 'false');
+    if (restoreFocus && brainMenuReturnFocus && brainMenuReturnFocus.isConnected) {
+      brainMenuReturnFocus.focus();
+    }
+    brainMenuReturnFocus = null;
+  }
+
+  function syncBrainMenu() {
+    var menu = getEl('shell-brain-menu');
+    var select = getEl('brain');
+    if (!menu || !select) return;
+    menu.replaceChildren();
+    var currentBrain = typeof window.BRAIN === 'string' ? window.BRAIN : '';
+    var activeName = (window.STATUS && (window.STATUS.brain || (window.basename ? window.basename(window.STATUS.bundle) : ''))) || 'Personal brain';
+    var options = Array.from(select.options || []);
+    if (options.length <= 1) {
+      var single = document.createElement('div');
+      single.className = 'shell-palette-group-title';
+      single.textContent = activeName + (window.STATUS && window.STATUS.readonly ? ' (read-only)' : '');
+      menu.appendChild(single);
+    } else {
+      options.forEach(function (opt) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.setAttribute('role', 'menuitemradio');
+        var selected = opt.value === currentBrain;
+        btn.setAttribute('aria-checked', String(selected));
+        if (opt.disabled) btn.disabled = true;
+        var label = opt.value ? opt.textContent : activeName;
+        var span = document.createElement('span');
+        span.textContent = label;
+        btn.appendChild(span);
+        if (selected) {
+          var mark = document.createElement('span');
+          mark.className = 'shell-popover-hint';
+          mark.innerHTML = icon('check');
+          btn.appendChild(mark);
+        }
+        btn.addEventListener('click', function () {
+          closeBrainMenu(false);
+          if (opt.value === currentBrain) return;
+          select.value = opt.value;
+          select.dispatchEvent(new Event('change'));
+        });
+        menu.appendChild(btn);
+      });
+    }
+    var hr = document.createElement('hr');
+    var manage = document.createElement('a');
+    manage.setAttribute('role', 'menuitem');
+    manage.href = '#settings/brains';
+    manage.textContent = 'Manage brain folders';
+    manage.addEventListener('click', function () { closeBrainMenu(false); });
+    menu.append(hr, manage);
+  }
+
+  function openBrainMenu() {
+    var menu = getEl('shell-brain-menu');
+    var trigger = getEl('shell-brain-btn');
+    if (!menu || !trigger) return;
+    if (!menu.hidden) {
+      closeBrainMenu(true);
+      return;
+    }
+    closeMore(false);
+    syncBrainMenu();
+    brainMenuReturnFocus = trigger;
+    menu.hidden = false;
+    trigger.setAttribute('aria-expanded', 'true');
+    var rect = trigger.getBoundingClientRect();
+    var menuW = Math.min(260, window.innerWidth - 16);
+    var left = Math.max(8, Math.min(rect.left, window.innerWidth - menuW - 8));
+    menu.style.left = left + 'px';
+    menu.style.top = Math.min(window.innerHeight - 120, rect.bottom + 4) + 'px';
+    menu.style.bottom = 'auto';
+    var first = menu.querySelector('button:not(:disabled), a');
+    if (first) first.focus();
+  }
+
+  function setOffline(isOffline, onRetry) {
+    var bar = getEl('shell-offline');
+    if (!bar) return;
+    offlineRetryHandler = typeof onRetry === 'function' ? onRetry : null;
+    bar.hidden = !isOffline;
   }
 
   /* ---- More popover menu -------------------------------------------------- */
@@ -247,6 +344,8 @@
     if (titleEl) titleEl.hidden = false;
     var onClose = paneOnClose;
     paneOnClose = null;
+    paneRouteBound = false;
+    paneRouteKey = '';
     document.body.classList.remove('pane-open');
     if (typeof onClose === 'function') onClose();
     var barBtn = getEl('shell-pane-toggle');
@@ -268,6 +367,8 @@
     }
     currentPaneId = spec.id || 'pane';
     paneOnClose = typeof spec.onClose === 'function' ? spec.onClose : null;
+    paneRouteBound = Boolean(spec.routeBound);
+    paneRouteKey = currentRoute;
     var prevCustom = document.getElementById('shell-pane-custom-head');
     if (prevCustom) prevCustom.remove();
     if (spec.headerEl) {
@@ -285,8 +386,10 @@
     var barBtn = getEl('shell-pane-toggle');
     if (barBtn) barBtn.setAttribute('aria-expanded', 'true');
     updateBackdrop();
-    var closeBtn = isNarrow() ? getEl('shell-pane-back') : getEl('shell-pane-close');
-    if (closeBtn) closeBtn.focus();
+    if (spec.focus !== false) {
+      var closeBtn = isNarrow() ? getEl('shell-pane-back') : getEl('shell-pane-close');
+      if (closeBtn) closeBtn.focus();
+    }
   }
 
   function renderShortcutsBody(container) {
@@ -635,8 +738,11 @@
     document.body.classList.toggle('setup-active', isSetup);
 
     closeMore(false);
-    var qsFocused = document.activeElement && document.activeElement.id === 'qs-in';
-    if (isNarrow() && document.body.classList.contains('drawer-open') && (!qsFocused || name === 'search')) setDrawerOpen(false);
+    closeBrainMenu(false);
+    if (paneRouteBound && paneRouteKey && paneRouteKey !== name) {
+      closePane(false);
+    }
+    if (isNarrow() && document.body.classList.contains('drawer-open')) setDrawerOpen(false);
 
     document.querySelectorAll('.workspace-switch [data-workspace]').forEach(function (link) {
       var active = !isSettings && ((isWork && link.dataset.workspace === 'work') || (!isWork && link.dataset.workspace === 'knowledge'));
@@ -645,16 +751,17 @@
     });
 
     var knowledgeNav = getEl('shell-knowledge-nav');
+    var knowledgeRecent = getEl('shell-knowledge-recent');
     var workNav = getEl('shell-work-nav');
     var settingsNav = getEl('shell-settings-nav');
     var brainRow = getEl('shell-brain-row');
-    var qsForm = getEl('qs');
     var switchRow = getEl('shell-switch-row');
-    if (knowledgeNav) knowledgeNav.hidden = isWork || isSettings;
+    var showKnowledge = !isWork && !isSettings && !isSetup;
+    if (knowledgeNav) knowledgeNav.hidden = !showKnowledge;
+    if (knowledgeRecent) knowledgeRecent.hidden = !showKnowledge || knowledgeRecent.dataset.empty === 'true';
     if (workNav) workNav.hidden = !isWork;
     if (settingsNav) settingsNav.hidden = !isSettings;
-    if (brainRow) brainRow.hidden = isWork;
-    if (qsForm) qsForm.hidden = isWork || isSettings;
+    if (brainRow) brainRow.hidden = isWork || isSettings;
     if (switchRow) switchRow.hidden = isSettings;
 
     var backLink = getEl('shell-settings-back');
@@ -680,6 +787,8 @@
       var active = target === name ||
         (name === 'editor' && target === 'edit') ||
         (name === 'ask-plan' && target === 'ask') ||
+        (name === 'sources' && target === 'add') ||
+        ((name === 'graph' || name === 'map') && target === 'browse') ||
         (name === 'inbox-file' && target === 'inbox');
       a.classList.toggle('active', active);
       if (active) a.setAttribute('aria-current', 'page');
@@ -786,9 +895,28 @@
       setDrawerOpen(!document.body.classList.contains('drawer-open'));
     });
 
+    var brainBtn = getEl('shell-brain-btn');
+    if (brainBtn) brainBtn.addEventListener('click', function (event) {
+      event.stopPropagation();
+      openBrainMenu();
+    });
+
+    var offlineRetry = getEl('shell-offline-retry');
+    if (offlineRetry) offlineRetry.addEventListener('click', function () {
+      if (typeof offlineRetryHandler === 'function') offlineRetryHandler();
+      else if (typeof window.refreshStatus === 'function') window.refreshStatus().then(function () { if (typeof window.route === 'function') window.route(); });
+    });
+    window.addEventListener('online', function () {
+      var bar = getEl('shell-offline');
+      if (bar && !bar.hidden && typeof window.refreshStatus === 'function') {
+        window.refreshStatus(true);
+      }
+    });
+
     var moreBtn = getEl('shell-more-btn');
     if (moreBtn) moreBtn.addEventListener('click', function (event) {
       event.stopPropagation();
+      closeBrainMenu(false);
       openMore();
     });
 
@@ -813,6 +941,7 @@
     var paneToggle = getEl('shell-pane-toggle');
     if (paneToggle) paneToggle.addEventListener('click', function () {
       if (document.body.dataset.workspace === 'work' && workHooks && workHooks.togglePane) workHooks.togglePane('changes');
+      else if (document.body.dataset.workspace === 'knowledge' && knowledgeHooks && typeof knowledgeHooks.togglePane === 'function' && knowledgeHooks.togglePane()) return;
       else toggleShortcuts();
     });
 
@@ -851,6 +980,11 @@
       if (menu && !menu.hidden && !menu.contains(event.target) && event.target !== trigger && !trigger.contains(event.target)) {
         closeMore(false);
       }
+      var brainMenu = getEl('shell-brain-menu');
+      var brainTrigger = getEl('shell-brain-btn');
+      if (brainMenu && !brainMenu.hidden && !brainMenu.contains(event.target) && event.target !== brainTrigger && !brainTrigger.contains(event.target)) {
+        closeBrainMenu(false);
+      }
     });
 
     window.addEventListener('resize', function () {
@@ -886,6 +1020,8 @@
 
       if (key === 'Escape') {
         if (paletteState.open) { event.preventDefault(); closePalette(true); return; }
+        var brainMenu = getEl('shell-brain-menu');
+        if (brainMenu && !brainMenu.hidden) { event.preventDefault(); closeBrainMenu(true); return; }
         var menu = getEl('more-menu');
         if (menu && !menu.hidden) { event.preventDefault(); closeMore(true); return; }
         if (document.body.classList.contains('drawer-open')) { event.preventDefault(); setDrawerOpen(false); return; }
@@ -930,13 +1066,15 @@
           }
           return;
         }
-        var qs = getEl('qs-in');
-        if (qs && !document.body.classList.contains('setup-active')) {
+        if (!document.body.classList.contains('setup-active')) {
           event.preventDefault();
-          if (isNarrow() && !document.body.classList.contains('drawer-open')) setDrawerOpen(true);
-          else if (document.body.classList.contains('sidebar-collapsed')) setSidebarCollapsed(false);
-          qs.focus();
-          qs.select();
+          if (knowledgeHooks && typeof knowledgeHooks.focusSearch === 'function') {
+            knowledgeHooks.focusSearch();
+          } else {
+            var sq = getEl('b-q') || getEl('sq');
+            if (sq) { sq.focus(); sq.select(); }
+            else location.hash = '#browse';
+          }
         }
       }
     });
@@ -948,6 +1086,9 @@
     updateThemeButton: updateThemeButton,
     setRunStopHandler: function (fn) { runStopHandler = fn; },
     setWorkHooks: function (hooks) { workHooks = hooks; },
+    setKnowledgeHooks: function (hooks) { knowledgeHooks = hooks; },
+    syncBrainMenu: syncBrainMenu,
+    setOffline: setOffline,
     pane: {
       open: openPane,
       close: function () { closePane(true); },

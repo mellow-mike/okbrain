@@ -5,6 +5,10 @@
   'use strict';
 
   var GROUPS = {
+    'knowledge-views': {
+      scripts: ['/gui/knowledge-views.js'],
+      ready: function () { return Boolean(window.okbKnowledgeViews); },
+    },
     markdown: {
       scripts: ['/gui/marked.js'],
       ready: function () { return Boolean(window.marked && window.marked.Marked); },

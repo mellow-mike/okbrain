@@ -28,11 +28,23 @@ body.app.sidebar-collapsed .shell-bar-expand {display:inline-flex;}
 .workspace-switch a[aria-current="true"] {color:var(--accent);background:var(--workspace-selection);font-weight:600;}
 .shell-icon-btn {display:inline-flex;align-items:center;justify-content:center;min-width:var(--control-h);min-height:var(--control-h);width:var(--control-h);height:var(--control-h);padding:0;border:1px solid transparent;border-radius:var(--radius-sm);background:transparent;color:var(--ink-2);flex:none;}
 .shell-icon-btn:hover {background:var(--chip-bg);color:var(--ink);border-color:var(--line);}
-.shell-brain-row {display:flex;align-items:center;gap:var(--space-2);min-width:0;padding:0 var(--space-1);}
-.shell-brain-row #nav-brain {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--muted);}
-.shell-brain-row select#brain {width:100%;min-height:var(--control-h);margin:0;font-size:13px;}
-.shell-sidebar .qs {padding:0;}
-.shell-sidebar .qs input {width:100%;min-height:var(--control-h);font-size:13px;}
+.shell-brain-row {display:flex;align-items:center;min-width:0;}
+.shell-brain-btn {display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);width:100%;min-height:var(--control-h);padding:var(--space-1) var(--space-2);border:1px solid transparent;border-radius:var(--radius-sm);background:transparent;color:var(--ink);font-size:13px;font-weight:500;text-align:left;}
+.shell-brain-btn:hover {background:var(--chip-bg);border-color:var(--line);}
+.shell-brain-btn #nav-brain {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.shell-knowledge-recent {display:flex;flex-direction:column;gap:var(--space-1);margin-top:var(--space-2);padding-top:var(--space-2);border-top:1px solid var(--line);min-height:0;flex:1 1 auto;overflow:hidden;}
+.shell-knowledge-recent[hidden] {display:none;}
+.shell-recent-head {display:flex;align-items:center;justify-content:space-between;padding:0 var(--space-2);}
+.shell-recent-label {font-size:12px;font-weight:600;color:var(--muted);}
+.shell-recent-filter input {width:100%;min-height:28px;padding:var(--space-1) var(--space-2);font-size:12px;}
+.shell-recent-list {display:flex;flex-direction:column;gap:var(--space-half);overflow-y:auto;min-height:0;}
+.shell-recent-item {display:block;min-height:28px;padding:var(--space-1) var(--space-2);border-radius:var(--radius-sm);font-size:13px;color:var(--ink-2);text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.shell-recent-item:hover {background:var(--chip-bg);color:var(--ink);}
+.shell-recent-item[aria-current="page"] {background:var(--workspace-selection);color:var(--accent);font-weight:600;}
+.shell-recent-empty {padding:var(--space-1) var(--space-2);font-size:12px;color:var(--muted);}
+.shell-offline {display:flex;align-items:center;justify-content:space-between;gap:var(--space-3);padding:var(--space-2) var(--space-4);border-bottom:1px solid var(--line);background:var(--plane);font-size:13px;color:var(--ink-2);flex:none;}
+.shell-offline[hidden] {display:none;}
+.shell-offline button {min-height:28px;padding:0 var(--space-3);}
 .shell-nav-list {display:flex;flex-direction:column;gap:var(--space-half);}
 #nav.shell-sidebar .shell-nav-list a,
 #nav.shell-sidebar .shell-settings-nav a {position:relative;display:flex;align-items:center;gap:var(--space-2);min-height:var(--control-h);padding:var(--space-1) var(--space-2);border-radius:var(--radius-sm);font-size:13px;font-weight:500;color:var(--ink-2);text-decoration:none;}
@@ -101,5 +113,5 @@ body.app.sidebar-collapsed .shell-bar-expand {display:inline-flex;}
  #right-pane.shell-pane {position:fixed;inset:0;width:100%;z-index:35;border-left:0;}
  .shell-pane-back {display:inline-flex;}
  #view {padding:var(--space-4);}}
-@media (pointer:coarse) {.shell-bar-btn, .shell-icon-btn, .workspace-switch a, #nav.shell-sidebar .shell-nav-list a, #nav.shell-sidebar .shell-settings-nav a, .shell-foot-actions a, .shell-foot-actions button, .shell-popover a, .shell-popover button, .shell-palette-option {min-height:44px;}}
+@media (pointer:coarse) {.shell-bar-btn, .shell-icon-btn, .shell-brain-btn, .shell-recent-item, .workspace-switch a, #nav.shell-sidebar .shell-nav-list a, #nav.shell-sidebar .shell-settings-nav a, .shell-foot-actions a, .shell-foot-actions button, .shell-popover a, .shell-popover button, .shell-palette-option {min-height:44px;}}
 @media (prefers-reduced-motion:reduce) {#view.route-entering {animation:none;}}
