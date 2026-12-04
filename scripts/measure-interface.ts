@@ -208,7 +208,7 @@ async function auditScreen(page: Page, width: number) {
 
     for (const el of controls) {
       const rect = el.getBoundingClientRect();
-      const inShellOrSetup = Boolean(el.closest("#nav, .shell-bar, #right-pane, #shell-palette, #more-menu, .setup-page"));
+      const inShellOrSetup = Boolean(el.closest("#nav, .shell-bar, #right-pane, #shell-palette, #more-menu, .setup-page, .work-root, .work-dialog, .work-popover"));
       if (rect.width < 24 || rect.height < 24) {
         smallTargets += 1;
         if (inShellOrSetup) { shellSmallTargets += 1; shellSmallDetails.push(`${el.tagName.toLowerCase()}#${el.id}.${el.className}(${Math.round(rect.width)}x${Math.round(rect.height)})`); }
@@ -252,6 +252,12 @@ async function auditScreen(page: Page, width: number) {
       shellSmallDetails,
       primaryButtons,
       domNodes: document.querySelectorAll("*").length,
+      buttonsTotal: document.querySelectorAll("button").length,
+      buttonsVisible: Array.from(document.querySelectorAll("button")).filter(isVisible).length,
+      inputsTotal: document.querySelectorAll("input, textarea, select").length,
+      inputsVisible: Array.from(document.querySelectorAll("input, textarea, select")).filter(isVisible).length,
+      detailsCount: document.querySelectorAll("details").length,
+      headingsVisible: Array.from(document.querySelectorAll("h1, h2, h3, h4, summary")).filter(isVisible).length,
     };
   }, width);
 }
@@ -428,10 +434,100 @@ async function main() {
           if (audit.shellSmallTargets > maxShellSmallTargets) maxShellSmallTargets = audit.shellSmallTargets;
           if (audit.shellSmallTargets > 0) sweepFailures.push(`small shell/setup target on ${screen.name} (${theme} ${width}px): ${audit.shellSmallDetails.join(", ")}`);
 
-          if (screenshotsDir && ["home", "setup", "palette", "shortcuts", "settings-overview", "settings-connections"].includes(screen.name)) {
+          if (screenshotsDir && ["home", "setup", "coding", "coding-project", "palette", "shortcuts", "settings-overview", "settings-connections"].includes(screen.name)) {
             await page.screenshot({ path: join(screenshotsDir, `${screen.name}-${theme}-${width}.png`) });
           }
           if (screen.cleanup) await screen.cleanup();
+        }
+      }
+    }
+
+    // Phase 3: register a temporary local Git repo as a Work project and audit Work with one project
+    const demoRepo = join(tempRoot, "demo-work-repo");
+    mkdirSync(join(demoRepo, "src"), { recursive: true });
+    Bun.spawnSync(["git", "init", "-b", "main"], { cwd: demoRepo });
+    Bun.spawnSync(["git", "config", "user.name", "Measure"], { cwd: demoRepo });
+    Bun.spawnSync(["git", "config", "user.email", "measure@example.com"], { cwd: demoRepo });
+    await Bun.write(join(demoRepo, "src", "date.ts"), "export function parseDate(s: string) { return new Date(s); }\n");
+    Bun.spawnSync(["git", "add", "."], { cwd: demoRepo });
+    Bun.spawnSync(["git", "commit", "-m", "Initial commit"], { cwd: demoRepo });
+
+    const workProjectMetrics: Record<number, { renderMs: number; domNodes: number; buttonsTotal: number; buttonsVisible: number; inputsTotal: number; inputsVisible: number; detailsCount: number; primaryButtons: number; headingsVisible: number }> = {};
+    const projectCreated = await page.evaluate(async (workspace) => {
+      const token = (window as unknown as { OKB_TOKEN?: string }).OKB_TOKEN || "";
+      const res = await fetch("/api/coding/projects", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-okb-token": token },
+        body: JSON.stringify({ workspace }),
+      });
+      return res.ok;
+    }, demoRepo);
+    if (!projectCreated) sweepFailures.push("failed to register temporary Work project via default POST /api/coding/projects");
+
+    // Work keyboard pass: / focuses #work-session-filter
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.evaluate(() => { location.hash = "#coding"; });
+    await page.locator(".work-centered-title").waitFor();
+    await page.keyboard.press("/");
+    const workFilterFocused = await page.evaluate(() => document.activeElement?.id === "work-session-filter");
+    if (!workFilterFocused) sweepFailures.push("pressing / in Work did not focus #work-session-filter");
+
+    // Work idle check (3s after settle -> 0 requests, 0 long tasks)
+    let workIdleRequests = 0;
+    const countWorkReq = () => { workIdleRequests += 1; };
+    await page.waitForTimeout(300);
+    await page.evaluate(() => { (window as unknown as { __idleLongTasks: number }).__idleLongTasks = 0; });
+    page.on("request", countWorkReq);
+    await page.waitForTimeout(3000);
+    page.off("request", countWorkReq);
+    const workIdleLongTasks = await page.evaluate(() => (window as unknown as { __idleLongTasks: number }).__idleLongTasks);
+    if (workIdleRequests > 0) sweepFailures.push(`Work had ${workIdleRequests} requests while idle`);
+    if (workIdleLongTasks > 0) sweepFailures.push(`Work had ${workIdleLongTasks} long tasks while idle`);
+
+    for (const theme of themes) {
+      await page.evaluate((t) => {
+        document.documentElement.setAttribute("data-theme", t);
+        try { localStorage.setItem("okb-gui-theme", t); } catch {}
+      }, theme);
+      for (const width of widths) {
+        const height = width === 375 ? 700 : width === 900 ? 760 : 900;
+        await page.setViewportSize({ width, height });
+        await page.evaluate(() => { location.hash = "#home"; });
+        await page.waitForTimeout(100);
+        const startRender = performance.now();
+        await page.evaluate(() => { location.hash = "#coding"; });
+        await page.locator(".work-centered-title").waitFor();
+        const renderMs = Math.round(performance.now() - startRender);
+        await page.waitForTimeout(80);
+        const audit = await auditScreen(page, width);
+        if (theme === "dark") {
+          workProjectMetrics[width] = {
+            renderMs,
+            domNodes: audit.domNodes,
+            buttonsTotal: audit.buttonsTotal,
+            buttonsVisible: audit.buttonsVisible,
+            inputsTotal: audit.inputsTotal,
+            inputsVisible: audit.inputsVisible,
+            detailsCount: audit.detailsCount,
+            primaryButtons: audit.primaryButtons,
+            headingsVisible: audit.headingsVisible,
+          };
+        }
+        if (audit.overflow) {
+          totalOverflows += 1;
+          sweepFailures.push(`overflow on coding-project (${theme} ${width}px): scrollWidth=${audit.scrollWidth}`);
+        }
+        if (audit.unnamed.length) {
+          totalUnnamed += audit.unnamed.length;
+          sweepFailures.push(`unnamed controls on coding-project (${theme} ${width}px): ${audit.unnamed.join(", ")}`);
+        }
+        if (audit.primaryButtons > 1) {
+          sweepFailures.push(`coding-project (${theme} ${width}px) has ${audit.primaryButtons} visible primary buttons (target <= 1)`);
+        }
+        if (audit.shellSmallTargets > maxShellSmallTargets) maxShellSmallTargets = audit.shellSmallTargets;
+        if (audit.shellSmallTargets > 0) sweepFailures.push(`small Work target on coding-project (${theme} ${width}px): ${audit.shellSmallDetails.join(", ")}`);
+        if (screenshotsDir) {
+          await page.screenshot({ path: join(screenshotsDir, `coding-project-${theme}-${width}.png`) });
         }
       }
     }
@@ -464,6 +560,7 @@ async function main() {
         idleRequests,
         idleLongTasks,
       },
+      workProject: workProjectMetrics,
       checks: {
         keyboardShortcutsTitle: shortcutsVisible,
         slashFocusesSearch: searchFocused,
@@ -499,6 +596,12 @@ async function main() {
       console.log(`| Controls without accessible name | ${report.checks.totalUnnamed} | 0 |`);
       console.log(`| Shell/Setup targets < 24 px | ${report.checks.maxShellSmallTargets} | 0 |`);
       console.log(`| Page errors / 5xx / external requests | ${allPageErrors.length} / ${allServerErrors.length} / ${allExternal.length} | 0 / 0 / 0 |`);
+      const wp1440 = workProjectMetrics[1440];
+      if (wp1440) {
+        console.log(`| Work (1 project, 1440 px) render / DOM | ${wp1440.renderMs} ms / ${wp1440.domNodes} nodes | < 98 ms / < 856 nodes |`);
+        console.log(`| Work (1 project, 1440 px) buttons / inputs / details | ${wp1440.buttonsTotal} (${wp1440.buttonsVisible} vis) / ${wp1440.inputsTotal} (${wp1440.inputsVisible} vis) / ${wp1440.detailsCount} | << 73 / 83 / 23 |`);
+        console.log(`| Work (1 project, 1440 px) visible primary buttons | ${wp1440.primaryButtons} | <= 1 |`);
+      }
       if (sweepFailures.length) {
         console.error("\nSweep failures:");
         for (const f of sweepFailures) console.error(" - " + f);

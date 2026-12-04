@@ -25,6 +25,15 @@ export function browserImportOptions(input: Record<string, unknown>): Pick<Impor
 /** Browser polling and cancellation for the same leased imports the CLI uses. */
 export class RepositoryImports {
   #imports = new Map<string, ActiveImport>();
+  #onChange?: (key: string, view: ImportView) => void;
+
+  constructor(onChange?: (key: string, view: ImportView) => void) {
+    this.#onChange = onChange;
+  }
+
+  #notify(key: string, view: ImportView) {
+    this.#onChange?.(key, { ...view });
+  }
 
   view(key: string): ImportView { return this.#imports.get(key)?.view ?? { status: "idle" }; }
 
@@ -34,20 +43,24 @@ export class RepositoryImports {
     const cancel = new AbortController();
     const view: ImportView = { status: "running" };
     const done = importRepository({
-      ...options, signal: cancel.signal, progress: (progress) => { view.progress = progress; },
+      ...options, signal: cancel.signal, progress: (progress) => { view.progress = progress; this.#notify(key, view); },
     }, location).then((report) => {
       view.status = "completed";
       view.report = report;
       try { completed?.(); }
       catch (error) { log.warn("repository import audit was not recorded", { error: error instanceof Error ? error.message : "unknown" }); }
+      this.#notify(key, view);
     }, (error: unknown) => {
       view.status = cancel.signal.aborted ? "cancelled" : "failed";
-      if (view.status === "cancelled") return;
-      view.error = error instanceof AtlasError ? error.message : "The repository import stopped before it finished. Try again.";
-      if (!(error instanceof AtlasError)) log.warn("repository import failed", { error: error instanceof Error ? error.message : "unknown" });
+      if (view.status !== "cancelled") {
+        view.error = error instanceof AtlasError ? error.message : "The repository import stopped before it finished. Try again.";
+        if (!(error instanceof AtlasError)) log.warn("repository import failed", { error: error instanceof Error ? error.message : "unknown" });
+      }
+      this.#notify(key, view);
     });
     this.#imports.delete(key);
     this.#imports.set(key, { view, cancel, done });
+    this.#notify(key, view);
     for (const [previous, entry] of this.#imports) {
       if (this.#imports.size <= 64) break;
       if (previous !== key && entry.view.status !== "running" && entry.view.status !== "cancelling") this.#imports.delete(previous);
@@ -60,6 +73,7 @@ export class RepositoryImports {
     if (state?.view.status === "running") {
       state.view.status = "cancelling";
       state.cancel.abort();
+      this.#notify(key, state.view);
     }
     return this.view(key);
   }

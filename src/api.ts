@@ -106,6 +106,9 @@ import guiShellJs from "./gui/shell.js" with { type: "text" };
 import guiShellCss from "./gui/shell.css" with { type: "text" };
 import guiSetupJs from "./gui/setup.js" with { type: "text" };
 import guiSetupCss from "./gui/setup.css" with { type: "text" };
+import guiWorkJs from "./gui/work.js" with { type: "text" };
+import guiWorkMoreJs from "./gui/work-more.js" with { type: "text" };
+import guiWorkCss from "./gui/work.css" with { type: "text" };
 
 // Bun's wildcard HTML declaration describes its HTML loader. The explicit
 // text loader used here returns the original asset even in compiled builds.
@@ -154,6 +157,9 @@ const GUI_ASSETS: Record<string, readonly [string | Blob, string]> = {
   "/gui/shell.css": [guiShellCss, CSS],
   "/gui/setup.js": [guiSetupJs, JS],
   "/gui/setup.css": [guiSetupCss, CSS],
+  "/gui/work.js": [guiWorkJs, JS],
+  "/gui/work-more.js": [guiWorkMoreJs, JS],
+  "/gui/work.css": [guiWorkCss, CSS],
   ...Object.fromEntries(fontAssets),
 };
 
@@ -949,9 +955,15 @@ async function runJsonOp(
  * closes. A reconnect attaches again and starts from a fresh snapshot. No
  * heartbeat: the connection is local and the server disables its idle timeout.
  */
-function agentEvents(attachment: AgentAttachment, request: Request, cors: Hdrs): Response {
+function agentEvents(
+  attachment: AgentAttachment | null,
+  request: Request,
+  cors: Hdrs,
+  subscribeExtra?: (send: (event: string, data: unknown) => void) => () => void,
+): Response {
   const enc = new TextEncoder();
   let open = true;
+  let unsubscribeExtra: (() => void) | undefined;
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       const send = (event: string, data: unknown): void => {
@@ -962,17 +974,26 @@ function agentEvents(attachment: AgentAttachment, request: Request, cors: Hdrs):
       const finish = async (): Promise<void> => {
         if (!open) return;
         open = false;
-        await attachment.stop();
+        unsubscribeExtra?.();
+        unsubscribeExtra = undefined;
+        if (attachment) await attachment.stop();
         try { controller.close(); } catch { /* The client already left. */ }
       };
-      send("snapshot", attachment.snapshot);
-      attachment.start(send);
+      if (attachment) {
+        send("snapshot", attachment.snapshot);
+        attachment.start(send);
+        void attachment.closed.then(() => { send("end", {}); return finish(); });
+      } else {
+        send("ready", {});
+      }
+      if (subscribeExtra) unsubscribeExtra = subscribeExtra(send);
       request.signal.addEventListener("abort", () => void finish(), { once: true });
-      void attachment.closed.then(() => { send("end", {}); return finish(); });
     },
     cancel() {
       open = false;
-      void attachment.stop();
+      unsubscribeExtra?.();
+      unsubscribeExtra = undefined;
+      if (attachment) void attachment.stop();
     },
   });
   return new Response(stream, {
@@ -1281,13 +1302,31 @@ async function codingRequest(req: Request, url: URL, opts: ServeState, cors: Hdr
     const standalone = path === "/standalone" || path.startsWith("/standalone/");
     if (standalone && (!opts.standalone || !owner || !tokenMatches(req.headers.get("x-okb-token"), opts.token)))
       return json(403, { error: "Standalone sessions are available to the local operator." }, headers);
+    if (standalone && req.method === "GET" && path === "/standalone/events") {
+      return agentEvents(null, req, headers, (send) => opts.standalone!.subscribe((ev, data) => send(ev, data)));
+    }
+    if (path === "/stream" && req.method === "GET") {
+      const projectId = url.searchParams.get("project") ?? "";
+      if (!/^[a-f0-9-]{36}$/u.test(projectId)) return json(400, { error: "Choose a coding project." }, headers);
+      await opts.coding!().dispatch("GET", "/projects/" + projectId + "/runs", {}, owner, bearer, true, () => false);
+      return agentEvents(null, req, headers, (send) => opts.coding!().subscribe(projectId, (ev, data) => send("project_" + ev, data)));
+    }
     // Agent runs belong to the local owner: project tokens, the team listener, and MCP never reach them.
     const agent = path === "/agent" || path.startsWith("/agent/");
     if (agent && (!opts.agent || !owner || !tokenMatches(req.headers.get("x-okb-token"), opts.token)))
       return json(403, { error: "Agent sessions are available to the local operator." }, headers);
     if (agent && req.method === "GET") {
       const query = Object.fromEntries(url.searchParams);
-      if (path === "/agent/events") return agentEvents(await opts.agent!.attach(query), req, headers);
+      if (path === "/agent/events") {
+        const projectId = typeof query.project === "string" && /^[a-f0-9-]{36}$/u.test(query.project) ? query.project : null;
+        const subscribeProject = projectId && opts.coding
+          ? (send: (event: string, data: unknown) => void) => opts.coding!().subscribe(projectId, (ev, data) => send("project_" + ev, data))
+          : undefined;
+        if (!query.workspace && !query.session && subscribeProject) {
+          return agentEvents(null, req, headers, subscribeProject);
+        }
+        return agentEvents(await opts.agent!.attach(query), req, headers, subscribeProject);
+      }
       return json(200, { result: await opts.agent!.dispatch("GET", path.slice("/agent".length), query, () => false) }, headers);
     }
     // Coding state is separate from bundles. When the browser chose a brain
@@ -1600,7 +1639,6 @@ export function createApiServer(opts: ApiOptions): ApiServer {
   const mcp = new ManagedMcpHttp();
   const watches = new Map<string | null, BundleWatcher>();
   const standalone = new StandaloneCodingControl(opts.standaloneCoding);
-  const agent = new AgentControl(opts.agentCoding);
   const { bundle, readonly = false } = opts;
   const maintenanceAllowed = (target: MaintenanceTarget): boolean => {
     if (readonly || !mountIsAvailable(target.path)) return false;
@@ -1633,6 +1671,13 @@ export function createApiServer(opts: ApiOptions): ApiServer {
     if (!opts.servedBrain) return true;
     try { return !resolveBrain(opts.servedBrain).readonly; } catch { return false; }
   } });
+  const hasCatalog = () => Boolean(controller) || existsSync(codingProjectCatalogPath(opts.coding?.stateDir));
+  const agent = new AgentControl({
+    ...opts.agentCoding,
+    githubFetch: opts.agentCoding?.githubFetch ?? opts.coding?.githubFetch,
+    listProjects: () => hasCatalog() ? coding().ownerProjects() : [],
+    projectGitHubTokens: (workspace) => hasCatalog() ? coding().projectGitHubTokens(workspace) : null,
+  });
   const team = new CodingTeamListener({
     get: () => controller ? controller.getTeamStartup() : readCodingTeamStartup(opts.coding?.stateDir),
     save: (value) => coding().saveTeamStartup(value),
@@ -1648,7 +1693,7 @@ export function createApiServer(opts: ApiOptions): ApiServer {
         if (path === "/api/plan/answer") listener.timeout(req, 150);
         if (path === "/api/ask/stream") listener.timeout(req, 0);
         if (path.startsWith("/api/coding/")) listener.timeout(req, 65);
-        if (path === "/api/coding/agent/events") listener.timeout(req, 0);
+        if (path === "/api/coding/agent/events" || path === "/api/coding/stream" || path === "/api/coding/standalone/events") listener.timeout(req, 0);
         if (path === "/api/op/sync" || path === "/api/op/sync_recovery") listener.timeout(req, 260);
         if (path === "/api/brains" && req.method === "POST") listener.timeout(req, 150);
         if (path === "/api/setup" && req.method === "POST") listener.timeout(req, 150);

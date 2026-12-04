@@ -40,6 +40,30 @@ export interface AgentConsent {
   policy: CommandPolicy;
 }
 
+export interface AgentApplyReceipt {
+  diffHash: string;
+  appliedAt: string;
+  files: Array<{ path: string; before: string | null; after: string; mode: string }>;
+}
+
+export interface AgentPullRequestRecord {
+  approval: string;
+  diffHash: string;
+  repository: string;
+  base: string;
+  head: string;
+  title: string;
+  baseSha: string;
+  baseTree: string;
+  commitSha: string | null;
+  pullId: number | null;
+  pullNumber: number | null;
+  draft: boolean;
+  url: string | null;
+  approvedAt: string;
+  createdAt: string | null;
+}
+
 export interface AgentSessionRecord {
   name: string;
   title: string;
@@ -133,6 +157,15 @@ const schema = `
     request TEXT, request_digest TEXT
   ) WITHOUT ROWID;
   CREATE UNIQUE INDEX IF NOT EXISTS sessions_by_request ON sessions(request) WHERE request IS NOT NULL;
+  CREATE TABLE IF NOT EXISTS apply_receipts(
+    session TEXT PRIMARY KEY, diff_hash TEXT NOT NULL, applied_at TEXT NOT NULL, files TEXT NOT NULL
+  ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS pull_requests(
+    session TEXT PRIMARY KEY, approval TEXT NOT NULL, diff_hash TEXT NOT NULL, repository TEXT NOT NULL,
+    base TEXT NOT NULL, head TEXT NOT NULL, title TEXT NOT NULL, base_sha TEXT NOT NULL, base_tree TEXT NOT NULL,
+    commit_sha TEXT, pull_id INTEGER, pull_number INTEGER, draft INTEGER NOT NULL DEFAULT 0, url TEXT,
+    approved_at TEXT NOT NULL, created_at TEXT
+  ) WITHOUT ROWID;
 `;
 
 type Row = Record<string, string | number | null>;
@@ -269,8 +302,73 @@ export class ProjectStore {
     });
   }
 
+  applyReceipt(name: string): AgentApplyReceipt | null {
+    return this.#use(false, (database) => {
+      const row = this.#get(database, "SELECT diff_hash, applied_at, files FROM apply_receipts WHERE session = ?", name);
+      if (!row) return null;
+      return {
+        diffHash: String(row.diff_hash),
+        appliedAt: String(row.applied_at),
+        files: JSON.parse(String(row.files)) as AgentApplyReceipt["files"],
+      };
+    });
+  }
+
+  recordApplyReceipt(name: string, receipt: AgentApplyReceipt): void {
+    this.#use(true, (database) => {
+      this.#run(database, `INSERT INTO apply_receipts(session, diff_hash, applied_at, files)
+        VALUES (?, ?, ?, ?) ON CONFLICT(session) DO UPDATE SET
+          diff_hash = excluded.diff_hash, applied_at = excluded.applied_at, files = excluded.files`,
+      name, receipt.diffHash, receipt.appliedAt, JSON.stringify(receipt.files));
+    });
+  }
+
+  pullRequest(name: string): AgentPullRequestRecord | null {
+    return this.#use(false, (database) => {
+      const row = this.#get(database, "SELECT * FROM pull_requests WHERE session = ?", name);
+      if (!row) return null;
+      return {
+        approval: String(row.approval),
+        diffHash: String(row.diff_hash),
+        repository: String(row.repository),
+        base: String(row.base),
+        head: String(row.head),
+        title: String(row.title),
+        baseSha: String(row.base_sha),
+        baseTree: String(row.base_tree),
+        commitSha: row.commit_sha === null ? null : String(row.commit_sha),
+        pullId: row.pull_id === null ? null : Number(row.pull_id),
+        pullNumber: row.pull_number === null ? null : Number(row.pull_number),
+        draft: Boolean(row.draft),
+        url: row.url === null ? null : String(row.url),
+        approvedAt: String(row.approved_at),
+        createdAt: row.created_at === null ? null : String(row.created_at),
+      };
+    });
+  }
+
+  recordPullRequest(name: string, record: AgentPullRequestRecord): void {
+    this.#use(true, (database) => {
+      this.#run(database, `INSERT INTO pull_requests(
+          session, approval, diff_hash, repository, base, head, title, base_sha, base_tree,
+          commit_sha, pull_id, pull_number, draft, url, approved_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(session) DO UPDATE SET
+          approval = excluded.approval, diff_hash = excluded.diff_hash, repository = excluded.repository,
+          base = excluded.base, head = excluded.head, title = excluded.title, base_sha = excluded.base_sha,
+          base_tree = excluded.base_tree, commit_sha = excluded.commit_sha, pull_id = excluded.pull_id,
+          pull_number = excluded.pull_number, draft = excluded.draft, url = excluded.url,
+          approved_at = excluded.approved_at, created_at = excluded.created_at`,
+      name, record.approval, record.diffHash, record.repository, record.base, record.head, record.title,
+      record.baseSha, record.baseTree, record.commitSha, record.pullId, record.pullNumber,
+      record.draft ? 1 : 0, record.url, record.approvedAt, record.createdAt);
+    });
+  }
+
   removeSession(name: string): void {
     this.#use(true, (database) => {
+      this.#run(database, "DELETE FROM apply_receipts WHERE session = ?", name);
+      this.#run(database, "DELETE FROM pull_requests WHERE session = ?", name);
       this.#run(database, "DELETE FROM sessions WHERE name = ?", name);
     });
   }

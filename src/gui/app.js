@@ -282,7 +282,7 @@ function lazyRoute(groups, label, run) {
 
 var routes = {
   coding: lazyRoute('work', 'Work', function (arg, seq) {
-    return window.okbCoding.mount(view, arg, function () { return stale(seq); }, STATUS?.readonly === true);
+    return window.okbWork.mount(view, arg, function () { return stale(seq); }, STATUS?.readonly === true);
   }),
   home: renderHome, browse: renderBrowse,
   concept: renderConcept,
@@ -362,10 +362,12 @@ function route() {
   var h = location.hash.slice(1) || 'home';
   var slash = h.indexOf('/');
   var filteredBrowse = h.startsWith('browse?');
-  var name = filteredBrowse ? 'browse' : slash < 0 ? h : h.slice(0, slash);
+  var codingQuery = h.startsWith('coding?');
+  var name = filteredBrowse ? 'browse' : codingQuery ? 'coding' : slash < 0 ? h : h.slice(0, slash);
   var arg = null;
   try {
     if (filteredBrowse) arg = new URLSearchParams(h.slice('browse?'.length));
+    else if (codingQuery) arg = h.slice('coding'.length);
     else if (slash >= 0) arg = decodeURIComponent(h.slice(slash + 1));
   }
   catch (error) { name = 'home'; }
@@ -377,6 +379,7 @@ function route() {
   if (arrival && arrival.href !== location.hash) arrival = null;
   activeGraph?.destroy();
   activeGraph = null;
+  if (name !== 'coding' && window.okbWork) window.okbWork.unmount();
   document.title = VIEW_TITLES[name] ? VIEW_TITLES[name] + ' · okbrain' : 'okbrain';
   view.className = name === 'graph' ? 'bare' : name === 'coding' ? 'workspace-view'
     : ['ask', 'ask-plan', 'browse'].includes(name) ? 'knowledge-view' : '';
