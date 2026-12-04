@@ -25,10 +25,11 @@ budget baselines. Each phase is one pull request.
   panel, draw the wireframes, and measure the baselines. The maintainer chose
   `~/okbrain` for new brains and a fine-grained GitHub token until a client
   ID exists.
-- [ ] Phase 1: agent core with no interface. Worktree manager, confined
-  environment, command policy, scrubbed shell, map tools, and recovery. An
-  owner-only agent command beside `code_run`, driven from the CLI with the
-  faux provider, and an owner-only event stream.
+- [x] Phase 1: agent core with no interface. Worktree manager, confined
+  environment, command policy, scrubbed shell, map tools, and recovery.
+  `okb code agent` beside `code_run`, driven from the CLI with the faux
+  provider, owner-only routes under `/api/coding/agent/`, and an owner-only
+  event stream. Apply, publish, and the Automatic policy come later.
 - [ ] Phase 2: shared shell, workspace switch, palette, shortcuts sheet, icon
   helper, breakpoints, and on-demand loading. Setup at `#setup` with an
   owner-only `GET /api/setup`.
@@ -1019,6 +1020,14 @@ Capture anything not yet placed in a stage; promote into a stage when picked up.
 ## Progress Log
 
 Newest first. Each entry records changes and the next work.
+- 2026-12-04 — Built the agent core: `okb code agent` runs Pi Durable's agent
+  loop in a Git worktree on its own branch, with confined file tools, a
+  command policy whose approvals survive a restart, a scrubbed shell, map
+  tools, and recovery that never repeats an interrupted change. Added
+  owner-only `/api/coding/agent/` routes and an event stream. Tests cover
+  refused paths, kept files, unapproved and publishing commands, the shell's
+  environment, a kill during a command, and team and MCP callers. Next: the
+  shared shell and setup.
 - 2026-12-04 — Recorded the decision that Work runs Pi's agent loop in an
   isolated copy, rewrote the coding rules, and added the interface plan with
   the audit, wireframes, and measured baselines. The maintainer chose
