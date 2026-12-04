@@ -6,7 +6,7 @@ An okbrain bundle is a directory of Markdown notes with Open Knowledge Format me
 
 Open **okbrain.app**. On a brand-new launch without an existing brain, okbrain defaults to `~/okbrain` and opens **Setup** (`#setup`), where you can create `~/okbrain` or open an existing folder, optionally connect an AI provider or local model, optionally save a per-user fine-grained GitHub token, and optionally add a first coding project. Existing brains saved in the app or in the legacy Application Support folder continue opening where they live. Use **File → Open Brain Folder…** to switch folders, **File → Knowledge** (`⌘1`) and **File → Work** (`⌘2`) to switch workspaces, **File → Open in Browser** (`⌘B`) to open the same brain in a browser, or **Settings → Overview → Run setup again** to revisit Setup. To start the local web server without the macOS app, run `okb serve --open` from the bundle directory. Press `Cmd/Ctrl+K` anywhere for the command palette, `Cmd/Ctrl+/` for the keyboard shortcuts sheet, or `/` to focus search; use **More** at the bottom of the sidebar for secondary views. [Installation and packaging](../packaging/README.md)
 
-Open **Knowledge**, enter a **Quick note**, select **Capture**, and open the saved note. To find it again, enter your query in **Search**. On a writable brain without an index, select **Build index and search**. The app builds the index and runs the query with your selected options. **Search** uses local keywords by default and highlights matches in result excerpts. You can also build the index from **Enable search and review** on the Knowledge home. **Library** opens notes before an index exists, including in a read-only brain.
+Open **Knowledge** to see **Home**, **Ask**, **Library**, **Add**, and **New note** in the sidebar, with your brain switcher menu at the top and **Recent** conversations below. On an empty brain, write a first note in the **Ask | Note** composer and select **Save** (or import existing notes). In a writable brain, the first saved note or imported draft builds the local keyword and graph index automatically without making any AI provider calls; explicit index controls remain in **Settings → Search and cache**. Press `/` anywhere in Knowledge to jump to the **Library** search box (filter live by **Type**, **Source**, **Privacy**, **Changed**, and **Tag**, or press Enter for full-text **Search**). **Library** also switches cleanly between **List**, **Graph**, and **Focused map**, and opens notes before an index exists, including in a read-only brain.
 
 Open **Review** to see suggested notes and the reasons they surfaced. Overdue claims link directly to the outcome controls.
 
@@ -14,7 +14,7 @@ In **Search**, set **Maximum results** and choose your retrieval profile before 
 
 In **Library**, choose **Tag** to show notes with that exact tag. Combine it with a type or text filter. Selecting a tag on a note opens the filtered list. If you open a note from that list, use Back to return to the same tag and type.
 
-In an open note, expand **View Markdown source** to inspect or copy its saved Markdown and YAML, including on a read-only brain. To remove a note’s resource URL, open **Edit**, clear **Resource (URI)**, and save. Its source citations stay in the **Sources** field. Provenance entries for notes in the bundle open those notes from the reader or graph. The offline graph links to notes included in the export.
+In an open note, select **Edit** to edit it, **Links** to open the **Links and provenance** right pane (outgoing links, backlinks, sources, review status, privacy, and neighborhood depth under **Details**), or `…` for **Open in graph**, **Focused map**, **Review now**, **Suggest links**, **Copy link**, **Move to Inbox**, **View Markdown source**, **Deprecate**, and **Delete…**. To remove a note’s resource URL, open **Edit**, clear **Resource (URI)**, and save. Its source citations stay in the **Sources** field. Provenance entries for notes in the bundle open those notes from the reader or graph. The offline graph links to notes included in the export.
 
 Open **Inbox** and choose **File note** on an unread capture. Enter a new concept ID such as `projects/garden-notes`, preview the destination, then confirm. Filing preserves the note and its provenance in the chosen folder and removes the inbox tag. A forwarding note at the old address lets existing links reach the filed note. Links to old heading anchors land on the forwarding note, and the graph shows the forward as a separate link. Keep private notes within `db_only/`. If interrupted after copying, preview the same destination and confirm to finish an unchanged filing.
 
@@ -22,7 +22,7 @@ The terminal equivalent is `okb inbox file <inbox-id> <destination-id>`. Run it 
 
 In **Review**, you can change the queue size and the number of days to snooze notes. To ask your configured model to relate queue items to recent notes, opt in, select a retrieval profile, and choose **Update queue**. The model receives IDs, titles, and descriptions for public notes. Private drafts still appear in the local queue. Review skips the model call in the lean profile or when either the queue or recent context has no public notes. Marking a note reviewed updates the local queue and the note's review metadata.
 
-Use **Add** to give a capture its own title and tags. Select **Choose Markdown files** to open **Sources** with Markdown selected. To import from a path on the computer running okbrain, expand **Import directly from a server path**. Set the destination and default note type, then open imported notes from the results.
+Use **Add** to paste text or a web link into one box (links automatically switch to **Clip**), upload Markdown files or folders directly, or open **Bookmarklet**, **Pull RSS feeds**, and **Import from server path**. The **Sources** section right below (`#sources` jumps straight to it) hosts **Conversation exports**, **Bookmarks and Markdown**, **Notion export**, **Live sources** (Google Drive, Slack, Linear), **Email and calendar**, and import history.
 
 Open **Focused map** with a question, project, or note. Filter by source, date, or private drafts. On a writable brain without an index, choose **Build index and map** to run the map with the filters you selected. Each row explains the link direction and can move the map to the linked note.
 
@@ -95,20 +95,21 @@ If you also edit notes in another app, open **Settings → Search and cache → 
 
 ## Ask and revisit conversations
 
-In **Knowledge → Ask**, use **Spaces** to switch brains and **Conversations**
-to reopen or filter saved threads. On a phone, use the **Conversations**
-button to open the drawer. Choose **New conversation** to start a separate
-thread, then enter a question or edit one of the suggested questions.
-**Ask** uses the configured provider. Choose **Ask with ChatGPT** to use an
-eligible ChatGPT plan and preview sources before sending.
+In **Knowledge → Ask** (or directly from the **Ask | Note** composer on Home),
+use the brain switcher under **Knowledge | Work** to change brains and
+**Recent** in the sidebar to reopen or filter saved threads. Switch between
+your configured API/local provider and any connected **ChatGPT plan** model
+from the composer's model menu (choosing a ChatGPT plan model opens
+**Ask with ChatGPT** with the explicit source preview before sending).
 
 The local app saves completed exchanges for writable brains in per-user
-application data. When following up, open **Previous exchange** and select
-**Include this exchange in the follow-up** only if you want the exact shown
-excerpt to accompany the question. Each new turn retrieves sources again.
-Choose **Inspect citations** to see the verified source references for an
-answer. **Conversation options** lets you rename or delete a saved thread.
-Notes saved separately as private drafts remain in the bundle.
+application data. When following up, select **Include previous exchange** above
+the composer (or toggle it in the **Citations** right pane) and inspect the
+exact previewed excerpt before sending. Each new turn retrieves sources again.
+Select **Citations** or any inline `[1]` badge to open the **Citations** right
+pane with excerpts and **Open note** links, use **Copy** or **Save as note**
+beneath an answer, and open `…` in the header to start a new conversation,
+rename it, or delete it.
 
 ## Ask questions with your ChatGPT plan
 

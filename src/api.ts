@@ -98,6 +98,7 @@ import codingTeamHtmlAsset from "./gui/coding-team.html" with { type: "text" };
 import guiAccountsJs from "./gui/accounts.js" with { type: "text" };
 import guiFocusedMapJs from "./gui/focused-map.js" with { type: "text" };
 import guiKnowledgeJs from "./gui/knowledge.js" with { type: "text" };
+import guiKnowledgeViewsJs from "./gui/knowledge-views.js" with { type: "text" };
 import guiKnowledgeCss from "./gui/knowledge.css" with { type: "text" };
 import indexHtmlAsset from "./gui/index.html" with { type: "text" };
 import guiStyleCss from "./gui/style.css" with { type: "text" };
@@ -144,6 +145,7 @@ const GUI_ASSETS: Record<string, readonly [string | Blob, string]> = {
   "/gui/accounts.js": [guiAccountsJs, JS],
   "/gui/focused-map.js": [guiFocusedMapJs, JS],
   "/gui/knowledge.js": [guiKnowledgeJs, JS],
+  "/gui/knowledge-views.js": [guiKnowledgeViewsJs, JS],
   "/gui/knowledge.css": [guiKnowledgeCss, CSS],
   "/gui/style.css": [`${hostedFontCss}\n${guiStyleCss}`, CSS],
   "/gui/tokens.css": [tokensCss, CSS],

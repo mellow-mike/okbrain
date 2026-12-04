@@ -313,6 +313,7 @@ describe("request guards", () => {
       ["gui/shell.css", "text/css", "workspace-switch"],
       ["gui/setup.js", "application/javascript", "okbSetup"],
       ["gui/setup.css", "text/css", "setup-frame"],
+      ["gui/knowledge-views.js", "application/javascript", "okbKnowledgeViews"],
     ];
     for (const [path, type, needle] of cases) {
       const r = await fetch(base + path);

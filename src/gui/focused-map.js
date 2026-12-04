@@ -9,11 +9,13 @@ function renderFocusedMap(id, seq) {
   var hash = location.hash;
   var needsIndex = STATUS?.hasIndex === false;
   if (needsIndex && STATUS.readonly) {
-    view.innerHTML = '<div class="stack"><h2>Focused map</h2><p class="notice">This read-only brain has no local search index. ' +
+    var swRo = window.okbKnowledge && window.okbKnowledge.librarySwitchHtml ? window.okbKnowledge.librarySwitchHtml('map') : '';
+    view.innerHTML = '<div class="k-page k-library"><header class="k-page-head"><h2>Library</h2></header>' + swRo + '<p class="notice">This read-only brain has no local search index. ' +
       (id ? conceptLink(id, 'Open the note') : '<a href="#browse">Browse its notes</a>') + '.</p></div>';
     return;
   }
-  view.innerHTML = '<div class="stack wide"><h2>Focused map</h2>' +
+  var sw = window.okbKnowledge && window.okbKnowledge.librarySwitchHtml ? window.okbKnowledge.librarySwitchHtml('map') : '';
+  view.innerHTML = '<div class="k-page k-library"><header class="k-page-head"><h2>Library</h2></header>' + sw + '<div class="stack">' +
     '<p>Start with a question, project name, or note. The map shows direct links around the strongest local matches.</p>' +
     '<form id="map-form" class="stack"><label class="field"><span>' + (id ? 'Focus note' : 'Question or project') + '</span>' +
     (id ? '<input name="id" value="' + esc(id) + '" readonly><a href="#map">Start with search</a>' :
@@ -23,7 +25,7 @@ function renderFocusedMap(id, seq) {
     '<label class="field"><span>Updated since</span><input name="since" type="date"></label>' +
     '<label><input type="checkbox" name="private"' + (id && id.startsWith('db_only/') ? ' checked' : '') + '> Include private drafts</label></div>' +
     '<div><button class="primary">' + (needsIndex ? 'Build index and map' : 'Build map') + '</button></div></form>' +
-    '<div role="status" id="map-status"></div><div class="stack" id="map-result" data-via="map" tabindex="-1"></div></div>';
+    '<div role="status" id="map-status"></div><div class="stack" id="map-result" data-via="map" tabindex="-1"></div></div></div>';
   var form = document.getElementById('map-form');
   var submit = form.querySelector('button');
   var result = document.getElementById('map-result');

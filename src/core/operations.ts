@@ -453,6 +453,43 @@ interface ConceptRow extends ConceptSignals {
   title: string;
   description: string;
   tags: string[];
+  private: boolean;
+  source: string | null;
+}
+
+function conceptSourceLabel(id: string, fm: Record<string, unknown>, tags: string[]): string | null {
+  const lowerId = id.toLowerCase();
+  if (lowerId.startsWith("db_only/conversations/chatgpt/")) return "ChatGPT export";
+  if (lowerId.startsWith("db_only/conversations/claude/")) return "Claude export";
+  const sources = Array.isArray(fm.sources) ? fm.sources : fm.sources ? [fm.sources] : [];
+  for (const entry of sources) {
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    const resource = typeof rec.resource === "string" ? rec.resource : "";
+    const entryId = typeof rec.id === "string" ? rec.id : "";
+    if (resource === "chatgpt-export:conversation") return "ChatGPT export";
+    if (resource === "claude-export:conversation") return "Claude export";
+    if (entryId === "notion" || resource === "file-export:notion") return "Notion";
+    if (entryId === "drive") return "Google Drive";
+    if (entryId === "slack") return "Slack";
+    if (entryId === "linear") return "Linear";
+    if (resource === "file-export:email") return "Email";
+    if (resource === "file-export:calendar") return "Calendar";
+    if (resource === "file-export:markdown") return "Markdown import";
+  }
+  if (tags.includes("rss")) return "RSS feed";
+  if (tags.includes("bookmark")) return "Bookmarks";
+  if (tags.includes("notion")) return "Notion";
+  if (tags.includes("drive")) return "Google Drive";
+  if (tags.includes("slack")) return "Slack";
+  if (tags.includes("linear")) return "Linear";
+  if (tags.includes("email")) return "Email";
+  if (tags.includes("calendar")) return "Calendar";
+  if (tags.includes("imported") && tags.includes("markdown")) return "Markdown import";
+  const res = fmString(fm.resource);
+  const type = fmString(fm.type).toLowerCase();
+  if (lowerId.startsWith("references/") || tags.includes("clip") || (type === "reference" && /^https?:\/\//iu.test(res))) return "web clip";
+  return null;
 }
 
 type Dir = "out" | "in" | "both";
@@ -472,16 +509,23 @@ interface PathHop {
 
 const DIR_MARK: Record<Dir, string> = { out: "→", in: "←", both: "↔" };
 
+/** Refresh written concepts in an existing index, or build the local keyword/graph index on first GUI save (no provider calls). */
+async function ensureOrUpdateIndex(ctx: OpContext, ids: string[]): Promise<void> {
+  await withIndexWrite(ctx.bundle, async () => {
+    if (!(await ctx.hasIndex())) {
+      if (ctx.surface !== "gui" || ctx.readonly) return;
+      await buildIndex(ctx.bundle, await ctx.engine(true));
+      return;
+    }
+    const engine = await ctx.engine();
+    for (const id of ids) await updateIndexFor(ctx.bundle, id, engine);
+  });
+}
+
 /** Incrementally refresh written concepts in the derived caches — where they exist. */
 async function reindex(ctx: OpContext, ids: string[], refreshVectors = true): Promise<void> {
   if (ids.length === 0) return;
-  await afterMarkdownWrite(async () => {
-    await withIndexWrite(ctx.bundle, async () => {
-      if (!(await ctx.hasIndex())) return;
-      const engine = await ctx.engine();
-      for (const id of ids) await updateIndexFor(ctx.bundle, id, engine);
-    });
-  });
+  await afterMarkdownWrite(() => ensureOrUpdateIndex(ctx, ids));
   if (!refreshVectors) return;
   try {
     if (!(await ctx.hasVectors())) return;
@@ -845,9 +889,7 @@ async function computationWrite<T extends { id: string }>(ctx: OpContext, action
   const result = await localComputation(action);
   // The portable receipt is committed. Refresh local metadata without an embedding request.
   try {
-    await withIndexWrite(ctx.bundle, async () => {
-      if (await ctx.hasIndex()) await updateIndexFor(ctx.bundle, result.id, await ctx.engine());
-    });
+    await ensureOrUpdateIndex(ctx, [result.id]);
   } catch { log.warn("The computation was saved, but the local index needs to be rebuilt."); }
   return result;
 }
@@ -905,11 +947,7 @@ const importedDrafts = ({ imported }: { imported: readonly unknown[] }): Usabili
 async function refreshPrivateImportIndex(ctx: OpContext, ids: string[]): Promise<void> {
   if (ids.length === 0) return;
   try {
-    await withIndexWrite(ctx.bundle, async () => {
-      if (!(await ctx.hasIndex())) return;
-      const engine = await ctx.engine();
-      for (const id of ids) await updateIndexFor(ctx.bundle, id, engine);
-    });
+    await ensureOrUpdateIndex(ctx, ids);
   } catch {
     log.warn("Private drafts were saved. Rebuild search to refresh the keyword and graph index.");
   }
@@ -1959,12 +1997,15 @@ export const operations: readonly Operation[] = [
       const rows: ConceptRow[] = [];
       for (const id of ids) {
         const fm = (await readConceptPermissive(ctx.bundle, id)).doc.frontmatter;
+        const tags = fmTags(fm.tags);
         const row: ConceptRow = {
           id,
           type: fmString(fm.type),
           title: fmString(fm.title),
           description: fmString(fm.description),
-          tags: fmTags(fm.tags),
+          tags,
+          private: isPrivateConcept(id, fm),
+          source: conceptSourceLabel(id, fm, tags),
           ...signalsOf(fm),
         };
         if (p.type !== undefined && row.type !== p.type) continue;
@@ -3155,6 +3196,10 @@ export const operations: readonly Operation[] = [
             const engine = await ctx.engine();
             await updateIndexFor(ctx.bundle, result.destination, engine);
             await updateIndexFor(ctx.bundle, result.id, engine);
+          } else if (ctx.surface === "gui" && !ctx.readonly) {
+            await afterMarkdownWrite(async () => {
+              await buildIndex(ctx.bundle, await ctx.engine(true));
+            });
           }
           if (await ctx.hasVectors()) await (await ctx.vectors()).remove(result.id);
           return result;
@@ -3574,9 +3619,7 @@ export const operations: readonly Operation[] = [
       const guide = starter ? await createBrainStarter(ctx.bundle, starter) : undefined;
       if (guide && !guide.created)
         throw new OpError("Start with an empty brain folder that has no notes or conflicting files.", "bad_params");
-      if (guide) await afterMarkdownWrite(() => withIndexWrite(ctx.bundle, async () => {
-        if (await ctx.hasIndex()) await updateIndexFor(ctx.bundle, guide.id, await ctx.engine());
-      }));
+      if (guide) await afterMarkdownWrite(() => ensureOrUpdateIndex(ctx, [guide.id]));
       const starterOnly = guide && p["no-default-bundle"] === true && Object.keys(p).length === 2;
       const path = starterOnly ? null : saveConfig(cfg);
       // A brain starts life conformant: seed the root index.md (okf_version)

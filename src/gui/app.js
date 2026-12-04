@@ -24,19 +24,36 @@ function headers(extra) {
   return Object.assign(h, extra || {});
 }
 
+var WRITE_INDEX_OPS = { capture: 1, write_concept: 1, new_concept: 1, clip: 1, import: 1, rss: 1, inbox_file: 1, claim_new: 1, claim_resolve: 1, review_done: 1, init: 1 };
+
 async function api(op, params) {
-  var res = await fetch('/api/op/' + op, {
-    method: 'POST',
-    headers: headers({ 'content-type': 'application/json' }),
-    body: JSON.stringify(params || {}),
-  });
+  var res;
+  try {
+    res = await fetch('/api/op/' + op, {
+      method: 'POST',
+      headers: headers({ 'content-type': 'application/json' }),
+      body: JSON.stringify(params || {}),
+    });
+  } catch (err) {
+    if (window.okbShell) window.okbShell.setOffline(true);
+    throw err;
+  }
+  if (window.okbShell) window.okbShell.setOffline(false);
   var body = await res.json();
   if (!res.ok) throw new Error(body.error || res.statusText);
+  if (WRITE_INDEX_OPS[op] && STATUS && !STATUS.hasIndex && !STATUS.readonly) void refreshStatus(true);
   return body.result;
 }
 
 async function get(path, scoped) {
-  var res = await fetch(path, { headers: scoped === false ? { 'x-okb-token': TOKEN } : headers(), cache: 'no-store' });
+  var res;
+  try {
+    res = await fetch(path, { headers: scoped === false ? { 'x-okb-token': TOKEN } : headers(), cache: 'no-store' });
+  } catch (err) {
+    if (window.okbShell) window.okbShell.setOffline(true);
+    throw err;
+  }
+  if (window.okbShell) window.okbShell.setOffline(false);
   var body = await res.json();
   if (!res.ok) {
     var error = new Error(body.error || res.statusText);
@@ -155,6 +172,7 @@ function flashChanged(el, before) {
 }
 
 /** Render a markdown body into `el` with internal links routed to the reader. */
+window.renderBody = renderBody;
 function renderBody(el, md, baseId) {
   el.innerHTML = R.renderMarkdown(md);
   R.wireLinks(el, { baseId: baseId, hrefFor: conceptHref });
@@ -196,7 +214,9 @@ function cacheState(built, word, name) {
 }
 
 function paintStatus() {
-  document.getElementById('nav-brain').textContent = STATUS.brain || basename(STATUS.bundle);
+  var labelEl = document.getElementById('nav-brain');
+  if (labelEl) labelEl.textContent = STATUS.brain || basename(STATUS.bundle);
+  if (window.okbShell && window.okbShell.syncBrainMenu) window.okbShell.syncBrainMenu();
   document.getElementById('nav-status').innerHTML =
     (STATUS.usabilityRecording ? '<div><a class="recording" href="#settings/usability"><span class="dot rec"></span>Recording usability session</a></div>' : '') +
     '<div>' + cacheState(STATUS.hasIndex, 'index', 'Search index') + cacheState(STATUS.hasVectors, 'vectors', 'Vector index') + '</div>' +
@@ -245,7 +265,8 @@ async function loadBrains() {
       return '<option value="' + esc(b.name) + '"' + (b.name === BRAIN ? ' selected' : '') + (b.exists ? '' : ' disabled') + '>' +
         esc(b.name) + (b.readonly ? ' (read-only)' : '') + (b.exists ? '' : ' (missing)') + '</option>';
     }).join('');
-    sel.hidden = !r.brains.length;
+    sel.hidden = true;
+    if (window.okbShell && window.okbShell.syncBrainMenu) window.okbShell.syncBrainMenu();
     return r;
   } catch (e) {
     sel.hidden = true;
@@ -255,12 +276,6 @@ async function loadBrains() {
 document.getElementById('brain').addEventListener('change', function (e) {
   rememberBrain(e.target.value);
   refreshStatus().then(route);
-});
-
-document.getElementById('qs').addEventListener('submit', function (e) {
-  e.preventDefault();
-  var q = document.getElementById('qs-in').value.trim();
-  if (q) { if (window.okbShell) window.okbShell.drawer.close(); location.hash = '#search/' + encodeURIComponent(q); }
 });
 // ---- router -------------------------------------------------------------
 
@@ -284,17 +299,18 @@ var routes = {
   coding: lazyRoute('work', 'Work', function (arg, seq) {
     return window.okbWork.mount(view, arg, function () { return stale(seq); }, STATUS?.readonly === true);
   }),
-  home: renderHome, browse: renderBrowse,
-  concept: renderConcept,
+  home: renderHome,
+  browse: lazyRoute('knowledge-views', 'Library', renderBrowse),
+  concept: lazyRoute('knowledge-views', 'note', renderConcept),
   edit: renderEdit, editor: renderEdit,
   graph: lazyRoute('graph', 'graph', renderGraph),
   search: renderSearch,
-  ask: renderAsk,
+  ask: lazyRoute('knowledge-views', 'Ask', renderAsk),
   accounts: lazyRoute('accounts', 'accounts', function (arg, seq) { return window.renderAccounts(arg, seq); }),
-  'ask-plan': lazyRoute('accounts', 'Ask with ChatGPT', function (arg, seq) { return window.renderPlanAsk(arg, seq); }),
+  'ask-plan': lazyRoute(['knowledge-views', 'accounts'], 'Ask with ChatGPT', function (arg, seq) { return window.renderPlanAsk(arg, seq); }),
   map: lazyRoute('focused-map', 'focused map', function (arg, seq) { return window.renderFocusedMap(arg, seq); }),
-  add: renderAdd,
-  sources: lazyRoute('sources', 'sources', renderSources),
+  add: lazyRoute('knowledge-views', 'Add', renderAdd),
+  sources: lazyRoute(['knowledge-views', 'sources'], 'Sources', renderSources),
   review: renderReview, inbox: renderInbox, 'inbox-file': renderInboxFiling, claims: renderClaims,
   stats: renderStats, settings: renderSettings,
   setup: lazyRoute('setup', 'setup', function (_arg, seq) {
@@ -334,7 +350,7 @@ view.addEventListener('click', function (e) {
 // list a note link was followed from (`data-via` on the list) and the note's
 // position there (`data-rank` on its row). Nothing else about the link is sent.
 var arrival = null;
-view.addEventListener('click', function (e) {
+function trackArrival(e) {
   if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
   var a = e.target.closest('a[href^="#concept/"], a[href^="#edit/"]');
   if (!a) return;
@@ -342,7 +358,10 @@ view.addEventListener('click', function (e) {
   var ranked = source && a.closest('[data-rank]');
   arrival = { href: a.getAttribute('href'), via: source ? source.getAttribute('data-via') : 'link',
     rank: ranked && source.contains(ranked) ? Number(ranked.getAttribute('data-rank')) : 0 };
-});
+}
+view.addEventListener('click', trackArrival);
+var rightPaneEl = document.getElementById('right-pane');
+if (rightPaneEl) rightPaneEl.addEventListener('click', trackArrival);
 /** `read_concept` params for the note being opened. A reload in place counts as direct. */
 function openParams(id) {
   var params = { id: id };
@@ -382,10 +401,10 @@ function route() {
   if (name !== 'coding' && window.okbWork) window.okbWork.unmount();
   document.title = VIEW_TITLES[name] ? VIEW_TITLES[name] + ' · okbrain' : 'okbrain';
   view.className = name === 'graph' ? 'bare' : name === 'coding' ? 'workspace-view'
-    : ['ask', 'ask-plan', 'browse'].includes(name) ? 'knowledge-view' : '';
+    : (name === 'ask' || name === 'ask-plan') ? 'k-ask-view' : '';
   view.scrollTop = 0;
   if (window.okbShell) window.okbShell.syncRoute(name, arg, VIEW_TITLES[name] || 'okbrain');
-  window.okbKnowledge.mountSidebar(name, () => !stale(seq));
+  if (window.okbKnowledge && window.okbKnowledge.syncSidebar) window.okbKnowledge.syncSidebar(name, arg);
   return Promise.resolve(fn(arg, seq));
 }
 window.addEventListener('hashchange', route);
@@ -493,291 +512,14 @@ async function mountBrainStarter(panel, seq) {
   }
 }
 
-async function renderHome(_arg, seq) {
-  var brain = BRAIN;
-  var name = STATUS ? (STATUS.brain || basename(STATUS.bundle)) : 'your brain';
-  var readonly = STATUS && STATUS.readonly;
-  view.innerHTML =
-    '<div class="stack wide"><h2 class="display">' + esc(name) + '</h2>' +
-    '<div id="h-index"></div><div id="h-tiles"></div><section id="h-starter" hidden></section>' +
-    (readonly ? '' : '<form id="h-cap" class="card stack"><label class="field"><span>Quick note</span>' +
-    '<textarea rows="2" id="h-cap-text" placeholder="Capture a thought…" required></textarea></label>' +
-    '<div class="row"><button class="primary">Capture</button><span id="h-cap-msg" class="muted" role="status"></span></div></form>') +
-    '<div class="split"><div><h3>Worth another look</h3><div id="h-review" class="list" data-via="review"></div></div>' +
-    '<div><h3>Inbox</h3><div id="h-inbox" class="list" data-via="browse"></div></div>' +
-    '<div><h3>Recently changed</h3><div id="h-recent" data-via="browse"></div></div></div>' +
-    '<h3>Health</h3><div class="row"><button id="h-doctor">Check conformance</button>' +
-    '<a href="#stats" class="link-button">Stats</a><a href="#settings" class="link-button">Settings</a></div>' +
-    '<div id="h-doctor-out"></div></div>';
-
-  if (STATUS && !STATUS.hasIndex) {
-    if (readonly) document.getElementById('h-index').innerHTML =
-      '<div class="notice">This read-only brain has no local search index. <a href="#browse">Browse its notes</a>.</div>';
-    else document.getElementById('h-index').innerHTML =
-      '<section class="card start-panel" aria-labelledby="h-start"><h3 id="h-start">Get started</h3>' +
-      '<p>Capture a quick note or import a source. Build the local index to search, map, and review your notes offline.</p>' +
-      '<div class="row"><a href="#sources">Import a source</a>' +
-      '<button id="h-build" class="primary small" type="button">Enable search and review</button></div><div id="h-build-out" role="status"></div></section>';
-  }
-  if (document.getElementById('h-build')) {
-    document.getElementById('h-build').addEventListener('click', async function () {
-      if (stale(seq) || BRAIN !== brain) return;
-      this.disabled = true;
-      working('h-build-out', 'building the local index');
-      try {
-        await buildLocalIndex(brain);
-        if (!stale(seq) && BRAIN === brain) {
-          var ready = route();
-          var nextSeq = gen;
-          await ready;
-          if (stale(nextSeq) || BRAIN !== brain) return;
-          var summary = document.getElementById('h-index');
-          if (summary) {
-            summary.innerHTML = '<p role="status">Local index ready. <a href="#search">Search notes</a> · <a href="#review">Open review queue</a></p>';
-            summary.querySelector('a').focus();
-          }
-        }
-      } catch (e) {
-        if (!stale(seq) && BRAIN === brain) setHtml('h-build-out', errorBox(e));
-        this.disabled = false;
-      }
-    });
-  }
-
-  var capture = document.getElementById('h-cap');
-  if (capture) capture.addEventListener('submit', async function (e) {
-    e.preventDefault();
-    var text = document.getElementById('h-cap-text').value.trim();
-    if (!text) return;
-    var msg = document.getElementById('h-cap-msg');
-    var submit = capture.querySelector('button');
-    submit.disabled = true;
-    Okb.working(msg, 'capturing');
-    try {
-      var r = await api('capture', { text: text });
-      if (stale(seq)) return;
-      document.getElementById('h-cap-text').value = '';
-      msg.innerHTML = 'Note saved. ' + conceptLink(r.id, 'Open saved note') + ' · <a href="#inbox">Open inbox</a>';
-      msg.querySelector('a').focus();
-      loadInboxPreview();
-      loadTiles();
-      loadRecent();
-    } catch (err) { msg.innerHTML = errorBox(err); }
-    finally { submit.disabled = false; }
-  });
-
-  async function loadTiles() {
-    var el = document.getElementById('h-tiles');
-    try {
-      var s = await api('stats', {});
-      var q = await api('review_queue', {});
-      var reviewed = s.byTrust['human-reviewed'];
-      var before = figures(el);
-      el.innerHTML = '<div class="tiles">' +
-        tile('Concepts', s.concepts) + tile('Links', s.edges) +
-        tile('Review due', q.length, q.length ? 'alert' : '') +
-        tile('Inbox', s.inbox, s.inbox ? 'alert' : '') +
-        tile('Orphans', s.orphans) +
-        tile('Past stale_after', s.expired, s.expired ? 'alert' : '') +
-        tile('Drafts', s.byStatus.draft) +
-        tile('Human-reviewed', s.concepts ? Math.round((100 * reviewed) / s.concepts) + '%' : '—', 'good') + '</div>';
-      flashChanged(el, before);
-    } catch (e) { el.innerHTML = ''; }
-  }
-
-  async function loadReviewPreview() {
-    var el = document.getElementById('h-review');
-    try {
-      var q = await api('review_queue', {});
-      el.innerHTML = q.length
-        ? q.map(function (it, i) {
-            return '<div class="card compact" data-id="' + esc(it.id) + '" data-rank="' + (i + 1) + '"><div class="title">' +
-              conceptLink(it.id, it.title) + '</div><div class="why">' + esc(it.reasons.join('; ')) + '</div>' +
-              '<div class="row">' + reviewClaimLink(it) + '<button class="small" data-act="done" title="records a verified event by you">Reviewed ✓</button>' +
-              '<button class="small" data-act="snooze">Snooze</button></div></div>';
-          }).join('')
-        : '<div class="empty">Nothing needs review.</div>';
-      Okb.enter(el);
-    } catch (e) { el.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; }
-  }
-  wireCards(document.getElementById('h-review'), async function (act, id, card) {
-    await api(act === 'done' ? 'review_done' : 'review_snooze', { id: id });
-    await fileAway(card, act === 'done' ? 'done' : 'snooze', 'Nothing needs review.');
-    if (!stale(seq)) loadTiles();
-  });
-
-  async function loadInboxPreview(first) {
-    var el = document.getElementById('h-inbox');
-    try {
-      var rows = await api('inbox_list', {});
-      el.innerHTML = rows.length
-        ? rows.slice(0, 6).map(function (r, i) {
-            return '<div class="card compact" data-id="' + esc(r.id) + '" data-rank="' + (i + 1) + '"><div class="title">' +
-              conceptLink(r.id, r.title) + '</div><div class="row"><button class="small" data-act="read">Mark read</button></div></div>';
-          }).join('') + (rows.length > 6 ? '<p class="muted"><a href="#inbox">' + (rows.length - 6) + ' more…</a></p>' : '')
-        : '<div class="empty">Inbox is empty.</div>';
-      if (first) Okb.enter(el);
-    } catch (e) { el.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; }
-  }
-  wireCards(document.getElementById('h-inbox'), async function (act, id, card) {
-    await api('inbox_read', { id: id });
-    await Okb.fileAway(card, 'done');
-    if (stale(seq)) return;
-    loadInboxPreview();
-    loadTiles();
-  });
-
-  async function loadRecent() {
-    var el = document.getElementById('h-recent');
-    try {
-      var rows = await api('list_concepts', { detail: true });
-      if (stale(seq)) return;
-      var starter = document.getElementById('h-starter');
-      starter.hidden = !!readonly || rows.length > 0;
-      if (!starter.hidden && !starter.hasChildNodes()) mountBrainStarter(starter, seq);
-      setTypes(rows.map(function (r) { return r.type; }));
-      rows.sort(function (a, b) { return (b.updated || '') < (a.updated || '') ? -1 : 1; });
-      el.innerHTML = rows.length
-        ? '<table class="tbl">' + rows.slice(0, 8).map(function (r, i) {
-            return '<tr data-rank="' + (i + 1) + '"><td>' + conceptLink(r.id, r.title) + '<br>' + badges(r) + '</td>' +
-              '<td class="nowrap muted">' + dateOf(r.updated) + '</td></tr>';
-          }).join('') + '</table>' + (rows.length > 8 ? '<p class="muted"><a href="#browse">browse all ' + rows.length + '…</a></p>' : '')
-        : '<div class="empty">No notes yet.' + (readonly ? '' : ' Capture one above or <a href="#sources">import conversations</a>.') + '</div>';
-    } catch (e) { el.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; }
-  }
-
-  document.getElementById('h-doctor').addEventListener('click', async function () {
-    var out = document.getElementById('h-doctor-out');
-    Okb.working(out, 'checking');
-    try { out.innerHTML = doctorSummary(await api('doctor', {})); }
-    catch (e) { out.innerHTML = errorBox(e); }
-  });
-
-  if (STATUS && STATUS.hasIndex) {
-    loadTiles();
-    loadReviewPreview();
-  } else {
-    setHtml('h-review', '<div class="empty">Review suggestions appear once this brain is indexed.</div>');
-  }
-  loadInboxPreview(true);
-  loadRecent();
-}
-
-function doctorSummary(r) {
-  var sig = r.signals;
-  var head = (r.ok ? '✓ conformant' : 'not conformant') + ' — ' + r.concepts + ' concepts, ' +
-    r.errors + ' errors, ' + r.warnings + ' warnings · okf_version ' + (r.okfVersion || 'undeclared') +
-    '\ntrust: ' + sig.trust['human-reviewed'] + ' human-reviewed, ' + sig.trust['machine-confirmed'] +
-    ' machine-confirmed, ' + sig.trust.unverified + ' unverified · status: ' + sig.status.draft + ' draft, ' +
-    sig.status.deprecated + ' deprecated · ' + sig.stale + ' past stale_after · ' + sig.legacy + ' still v0.1';
-  var lines = r.findings.slice(0, 60).map(function (f) {
-    return (f.severity === 'error' ? 'ERROR ' : 'warn  ') + f.path + '  ' + f.message + ' [' + f.check + ']';
-  });
-  if (r.findings.length > 60) lines.push('… ' + (r.findings.length - 60) + ' more');
-  return '<div class="notice">' + esc(head + (lines.length ? '\n\n' + lines.join('\n') : '')) + '</div>' +
-    (sig.legacy ? '<p class="muted">v0.1 leftovers can be migrated in <a href="#settings/maintenance">Settings → Maintenance → Upgrade</a>.</p>' : '');
+async function renderHome(arg, seq) {
+  return window.okbKnowledge.renderHome(arg, seq);
 }
 
 // ---- browse --------------------------------------------------------------
 
 async function renderBrowse(filters, seq) {
-  var initialType = filters instanceof URLSearchParams ? filters.get('type') : filters;
-  var initialTag = filters instanceof URLSearchParams ? filters.get('tag') : null;
-  view.innerHTML =
-    '<div class="stack library-workspace"><header class="knowledge-main-header"><div><h2>Library</h2>' +
-    '<p class="muted">' + esc(STATUS?.brain || basename(STATUS?.bundle) || 'Current brain') + '</p></div><div class="row">' +
-    '<button class="small" type="button" data-knowledge-drawer>Conversations</button><a href="#add">Add notes</a></div></header>' +
-    '<div class="toolbar"><input id="b-q" type="search" aria-label="Filter title, ID, or tags" placeholder="Filter title / id / tags…">' +
-    '<select id="b-type" aria-label="Type"><option value="">all types</option></select>' +
-    '<select id="b-tag" aria-label="Tag"><option value="">Any tag</option></select>' +
-    '<select id="b-status" aria-label="Status"><option value="">any status</option><option>draft</option><option>stable</option><option>deprecated</option></select>' +
-    '<select id="b-sort" aria-label="Sort by"><option value="updated">newest first</option><option value="title">title</option><option value="type">type</option></select>' +
-    '<label class="row">Maximum rows <input id="b-limit" type="number" min="1" step="1" placeholder="All"></label>' +
-    '<label class="row"><input id="b-ids" type="checkbox"> IDs only</label>' +
-    '<span id="b-count" class="muted right"></span></div><div id="b-out" data-via="browse"></div></div>';
-  window.okbKnowledge.attachSidebarDrawer(view.querySelector('[data-knowledge-drawer]'));
-  var out = document.getElementById('b-out');
-  Okb.working(out, 'loading');
-  var rows;
-  try { rows = await api('list_concepts', { detail: true }); }
-  catch (e) { out.innerHTML = errorBox(e); return; }
-  if (stale(seq)) return;
-  setTypes(rows.map(function (r) { return r.type; }));
-  var types = [];
-  rows.forEach(function (r) { if (types.indexOf(r.type) < 0) types.push(r.type); });
-  if (initialType && types.indexOf(initialType) < 0) types.push(initialType);
-  types.sort();
-  var typeSel = document.getElementById('b-type');
-  types.forEach(function (t) {
-    var o = document.createElement('option');
-    o.value = t;
-    o.textContent = t || '(untyped)';
-    typeSel.appendChild(o);
-  });
-  if (initialType) typeSel.value = initialType;
-  var query = document.getElementById('b-q');
-  var tagSel = document.getElementById('b-tag');
-  var statusSel = document.getElementById('b-status');
-  var sortSel = document.getElementById('b-sort');
-  var limit = document.getElementById('b-limit');
-  var idsOnly = document.getElementById('b-ids');
-  var tags = Array.from(new Set(rows.flatMap(function (r) { return r.tags; })));
-  if (initialTag !== null && !tags.includes(initialTag)) tags.push(initialTag);
-  tags.sort(function (a, b) { return a.localeCompare(b); });
-  tags.forEach(function (tag) { tagSel.add(new Option(tagLabel(tag), tag)); });
-  if (initialTag !== null) tagSel.selectedIndex = tags.indexOf(initialTag) + 1;
-  function selectedTag() { return tagSel.selectedIndex > 0 ? tagSel.value : null; }
-  function draw() {
-    var q = query.value.trim().toLowerCase();
-    var type = typeSel.value, status = statusSel.value;
-    var tag = selectedTag();
-    var sort = sortSel.value;
-    var list = rows.filter(function (r) {
-      if (type && r.type !== type) return false;
-      if (tag !== null && !r.tags.includes(tag)) return false;
-      if (status && r.status !== status) return false;
-      if (q && (r.id + ' ' + r.title + ' ' + r.tags.join(' ')).toLowerCase().indexOf(q) < 0) return false;
-      return true;
-    });
-    list.sort(function (a, b) {
-      if (sort === 'title') return (a.title || a.id).localeCompare(b.title || b.id);
-      if (sort === 'type') return a.type.localeCompare(b.type) || a.id.localeCompare(b.id);
-      return (b.updated || '') < (a.updated || '') ? -1 : (b.updated || '') > (a.updated || '') ? 1 : a.id.localeCompare(b.id);
-    });
-    var max = limit.valueAsNumber;
-    if (Number.isSafeInteger(max) && max > 0) list = list.slice(0, max);
-    document.getElementById('b-count').textContent = list.length + ' of ' + rows.length;
-    if (idsOnly.checked && list.length) {
-      out.innerHTML = '<ul class="plain">' + list.map(function (r, i) {
-        return '<li data-rank="' + (i + 1) + '"><code>' + conceptLink(r.id) + '</code></li>';
-      }).join('') + '</ul>';
-      return;
-    }
-    out.innerHTML = list.length
-      ? '<table class="tbl"><thead><tr><th>Concept</th><th>Type</th><th>Signals</th><th>Updated</th><th>Tags</th></tr></thead><tbody>' +
-        list.map(function (r, i) {
-          return '<tr data-rank="' + (i + 1) + '"><td>' + conceptLink(r.id, r.title) + '<br><code>' + esc(r.id) + '</code>' +
-            (r.description ? '<div class="muted">' + esc(r.description) + '</div>' : '') + '</td>' +
-            '<td>' + typeChip(r.type) + '</td><td>' + badges(r) + '</td>' +
-            '<td class="nowrap muted">' + dateOf(r.updated) + '</td><td>' + tagLinks(r.tags, type) + '</td></tr>';
-        }).join('') + '</tbody></table>'
-      : '<div class="empty">No concepts match.</div>';
-  }
-  query.addEventListener('input', draw);
-  statusSel.addEventListener('change', draw);
-  sortSel.addEventListener('change', draw);
-  limit.addEventListener('input', draw);
-  idsOnly.addEventListener('change', draw);
-  function changeFilters() {
-    var href = browseHref(typeSel.value, selectedTag());
-    if (location.hash !== href) history.replaceState(null, '', href);
-    draw();
-  }
-  typeSel.addEventListener('change', changeFilters);
-  tagSel.addEventListener('change', changeFilters);
-  draw();
-  Okb.enter(out.querySelector('tbody'));
-  if (initialTag !== null && (document.activeElement === document.body || document.activeElement === view)) tagSel.focus();
+  return window.okbKnowledge.renderLibrary(filters, seq);
 }
 
 // ---- concept (reader) ----------------------------------------------------
@@ -804,181 +546,7 @@ function mountMarkdownSource(container, raw) {
 
 /** The reader; `was` (the trust tier before an act) stamps a tier that just changed. */
 async function renderConcept(id, seq, was) {
-  if (!id) { location.hash = '#browse'; return; }
-  var c;
-  try { c = await api('read_concept', openParams(id)); }
-  catch (e) { if (!stale(seq)) view.innerHTML = errorBox(e); return; }
-  if (stale(seq)) return;
-  var fm = c.frontmatter, s = c.signals;
-  document.title = (typeof fm.title === 'string' && fm.title.trim() ? fm.title : id) + ' · okbrain';
-  if (fm.type === 'forwarding' && typeof fm.filed_to === 'string') {
-    view.innerHTML = '<div class="stack"><h2>' + esc(fm.title || id) + '</h2>' +
-      '<p>This capture was filed at ' + conceptLink(fm.filed_to) + '.</p><div id="c-source"></div></div>';
-    mountMarkdownSource(view.querySelector('#c-source'), c.raw);
-    return;
-  }
-  var tags = Array.isArray(fm.tags) ? fm.tags.filter(function (tag) { return typeof tag === 'string'; }) :
-    (typeof fm.tags === 'string' && fm.tags.trim() ? [fm.tags] : []);
-  var inInbox = tags.indexOf('inbox') >= 0;
-  var verified = Array.isArray(fm.verified) ? fm.verified : (fm.verified ? [fm.verified] : []);
-  var sources = Array.isArray(fm.sources) ? fm.sources : (fm.sources ? [fm.sources] : []);
-  var isComputation = String(fm.type || '').toLowerCase() === 'attested computation';
-
-  var meta = '<dl class="kv">';
-  if (fm.resource) meta += '<dt>Resource</dt><dd>' + R.resourceLink(fm.resource) + '</dd>';
-  if (tags.length) meta += '<dt>Tags</dt><dd>' + tagLinks(tags) + '</dd>';
-  meta += '<dt>Generated</dt><dd>' + R.actorLine(fm.generated) + (fm.timestamp && !fm.generated ? ' <span class="muted">(v0.1 timestamp ' + esc(fm.timestamp) + ')</span>' : '') + '</dd>';
-  meta += '<dt>Verified</dt><dd>' + (verified.length ? verified.map(R.actorLine).join('<br>') : '<span class="muted">never</span>') + '</dd>';
-  if (fm.stale_after) meta += '<dt>Stale after</dt><dd>' + esc(fm.stale_after) + '</dd>';
-  if (c.localUsage) {
-    var uses = c.localUsage.note;
-    meta += '<dt>Local usage</dt><dd>' + esc(uses.opens) + ' ' + (uses.opens === 1 ? 'open' : 'opens') + ' · ' +
-      esc(uses.citations) + ' Ask ' + (uses.citations === 1 ? 'citation' : 'citations') +
-      '<br><span class="muted">' + esc(uses.usage_window.from.slice(0, 10) + ' to ' + uses.usage_window.to.slice(0, 10)) + '</span></dd>';
-  }
-  meta += '<dt>Sources</dt><dd id="c-sources"></dd>';
-  if (isComputation) {
-    meta += '<dt>Runtime</dt><dd>' + esc(fm.runtime || '(missing — required)') + '</dd>';
-    if (fm.parameters) meta += '<dt>Parameters</dt><dd><code>' + esc(JSON.stringify(fm.parameters)) + '</code></dd>';
-    if (fm.computation) meta += '<dt>Computation</dt><dd>' + esc(fm.computation) + '</dd>';
-    if (fm.executor) meta += '<dt>Executor</dt><dd>' + esc(fm.executor.resource || JSON.stringify(fm.executor)) + '</dd>';
-    if (fm.attester) meta += '<dt>Attester</dt><dd>' + esc(fm.attester.resource || JSON.stringify(fm.attester)) + '</dd>';
-  }
-  if (fm.type === 'claim') {
-    meta += '<dt>Confidence</dt><dd>' + esc(fm.confidence) + '%' + (fm.resolve_by ? ' · resolve by ' + esc(fm.resolve_by) : '') +
-      (fm.outcome ? ' · <strong>' + esc(fm.outcome) + '</strong>' : ' · open') + '</dd>';
-  }
-  meta += '</dl>';
-
-  view.innerHTML =
-    '<div class="concept-layout"><div>' +
-    '<div class="concept-head"><h2>' + esc(fm.title || id) + '</h2>' +
-    (fm.description ? '<p class="lead">' + esc(fm.description) + '</p>' : '') +
-    '<div class="meta">' + typeChip(fm.type) + '<code>' + esc(id) + '</code>' + badges({ status: s.status, trust: s.trust, stale: s.stale, staleAfter: fm.stale_after }) + '</div>' +
-    '<div class="row" id="c-actions">' +
-    '<a href="' + editHref(id) + '" class="link-button primary small">Edit</a>' +
-    '<button class="small" data-act="verify" title="records a verified event by you">Verified ✓</button>' +
-    (inInbox ? '<button class="small" data-act="read">Mark read</button>' : '') +
-    (inInbox ? inboxFileLink(id) : '') +
-    '<button class="small" data-act="suggest">Suggest links</button>' +
-    '<a href="' + graphHref(id) + '" class="link-button small">Graph</a>' +
-    '<a href="' + mapHref(id) + '" class="link-button small">Focused map</a>' +
-    (s.status === 'deprecated'
-      ? '<button class="small" data-act="restore">Restore (stable)</button>'
-      : '<button class="small" data-act="deprecate">Deprecate</button>') +
-    '<button class="small danger" data-act="delete">Delete</button>' +
-    '<span id="c-msg" class="muted"></span></div></div>' +
-    '<div id="c-suggest"></div>' +
-    '<div id="c-source"></div>' +
-    '<div class="concept-body md" id="c-body"></div>' +
-    (isComputation ? '<section id="c-computation"></section>' : '') + '</div>' +
-    '<aside class="concept-side"><div class="card">' + meta + '</div>' +
-    '<div class="card" id="c-links"></div></aside></div>';
-
-  renderBody(document.getElementById('c-body'), c.body, id);
-  mountMarkdownSource(view.querySelector('#c-source'), c.raw);
-  var sourceList = view.querySelector('#c-sources');
-  function renderSources(ids) {
-    sourceList.innerHTML = R.sourcesList(sources, c.localUsage?.sources, {
-      baseId: id, hrefFor: conceptHref, known: function (target) { return ids.has(target); },
-    });
-  }
-  renderSources(new Set());
-  if (sources.some(function (source) { return R.sourceNoteCandidates(source?.resource ?? source, id); })) {
-    api('list_concepts', {}).then(function (ids) {
-      if (!stale(seq) && sourceList.isConnected) renderSources(new Set(ids));
-    }).catch(function () {
-      if (!stale(seq) && sourceList.isConnected) {
-        var status = document.createElement('span');
-        status.className = 'muted';
-        status.setAttribute('role', 'status');
-        status.textContent = 'Internal source links are unavailable. Reopen this note to retry.';
-        sourceList.appendChild(status);
-      }
-    });
-  }
-  if (isComputation) {
-    var compHost = document.getElementById('c-computation');
-    window.okbLoader.ensure('computation').then(function () {
-      if (stale(seq) || !compHost || !compHost.isConnected) return;
-      window.okbComputation.mount(compHost, {
-        id: id, frontmatter: fm, readonly: STATUS?.readonly === true, api: api,
-        detached: function () { return stale(seq); }, reload: function () { renderConcept(id, seq, s.trust); },
-      });
-    }, function () {
-      if (!stale(seq) && compHost && compHost.isConnected) {
-        window.okbLoader.renderError(compHost, function () { void renderConcept(id, seq, s.trust); });
-      }
-    });
-  }
-  if (was && was !== s.trust) Okb.stamp(view.querySelector('.concept-head .badge.trust-' + s.trust));
-
-  document.getElementById('c-actions').addEventListener('click', async function (e) {
-    var btn = e.target.closest('button[data-act]');
-    if (!btn) return;
-    var act = btn.getAttribute('data-act');
-    var msg = document.getElementById('c-msg');
-    if (act === 'suggest') { loadSuggestions(document.getElementById('c-suggest'), id, 'accept', 'Link'); return; }
-    if (act === 'delete' && !confirm('Delete ' + id + '? The file is removed from the bundle (git history keeps it if you sync).')) return;
-    btn.disabled = true;
-    try {
-      if (act === 'verify') { await api('review_done', { id: id }); if (!stale(seq)) renderConcept(id, seq, s.trust); }
-      else if (act === 'read') { await api('inbox_read', { id: id }); if (!stale(seq)) renderConcept(id, seq); }
-      else if (act === 'deprecate') { await api('write_concept', { id: id, status: 'deprecated' }); if (!stale(seq)) renderConcept(id, seq); }
-      else if (act === 'restore') { await api('write_concept', { id: id, status: 'stable' }); if (!stale(seq)) renderConcept(id, seq); }
-      else if (act === 'delete') { await api('delete_concept', { id: id }); location.hash = '#browse'; }
-    } catch (err) { btn.disabled = false; msg.innerHTML = errorBox(err); }
-  });
-  document.getElementById('c-suggest').addEventListener('click', function (e) {
-    var btn = e.target.closest('button[data-act="accept"]');
-    if (btn) acceptSuggestion(btn, id);
-  });
-
-  var linksEl = document.getElementById('c-links');
-  if (STATUS && !STATUS.hasIndex) {
-    linksEl.innerHTML = '<span class="muted">Links to / cited by need a search index — build one on <a href="#home">Home</a>.</span>';
-    return;
-  }
-  linksEl.innerHTML = '<form class="stack"><label class="field"><span>Neighborhood depth</span>' +
-    '<input name="depth" type="number" min="0" placeholder="1"></label>' +
-    '<div class="row"><button class="small">Show links</button></div></form><div aria-live="polite" id="c-link-results"></div>';
-  var linksForm = linksEl.querySelector('form');
-  var linksButton = linksForm.querySelector('button');
-  var linksResult = linksEl.querySelector('#c-link-results');
-  function linkList(notes) {
-    return notes.length ? '<ul class="plain">' + notes.map(function (note) {
-      return '<li>' + conceptLink(note.id, note.title) + '</li>';
-    }).join('') + '</ul>' : '<span class="muted">none</span>';
-  }
-  async function loadLinks() {
-    if (linksButton.disabled) return;
-    var depth = linksForm.elements.depth.valueAsNumber;
-    var params = { id: id };
-    if (Number.isFinite(depth)) params.depth = depth;
-    linksButton.disabled = true;
-    Okb.working(linksResult, 'loading links');
-    try {
-      var neighbors = await api('graph_neighbors', params);
-      if (stale(seq)) return;
-      var out = neighbors.filter(function (note) { return note.dir === 'out' || note.dir === 'both'; });
-      var back = neighbors.filter(function (note) { return note.dir === 'in' || note.dir === 'both'; });
-      var farther = new Map();
-      neighbors.forEach(function (note) {
-        if (note.depth <= 1) return;
-        if (!farther.has(note.depth)) farther.set(note.depth, []);
-        farther.get(note.depth).push(note);
-      });
-      linksResult.innerHTML = '<h3>Links to (' + out.length + ')</h3>' + linkList(out) +
-        '<h3>Cited by (' + back.length + ')</h3>' + linkList(back) +
-        Array.from(farther, function (group) {
-          return '<h3>' + esc(group[0]) + ' hops away</h3>' + linkList(group[1]);
-        }).join('');
-    } catch (error) {
-      if (!stale(seq)) linksResult.innerHTML = errorBox(error);
-    } finally { linksButton.disabled = false; }
-  }
-  linksForm.addEventListener('submit', function (event) { event.preventDefault(); void loadLinks(); });
-  await loadLinks();
+  return window.okbKnowledge.renderNote(id, seq, was, openParams);
 }
 
 // ---- edit ---------------------------------------------------------------
@@ -1179,6 +747,7 @@ async function renderEdit(id, seq) {
         r = await api('new_concept', params);
         if (sa || sourceUpdates !== undefined) await api('write_concept', { id: r.id, 'stale-after': sa, sources: sourceUpdates });
       }
+      await refreshStatus(true);
       msgEl.textContent = (r.noop ? 'unchanged ' : r.created ? 'created ' : 'updated ') + r.id;
       location.hash = conceptHref(r.id).slice(1);
     } catch (err) {
@@ -1191,14 +760,15 @@ async function renderEdit(id, seq) {
 // ---- graph view ---------------------------------------------------------
 
 async function renderGraph(focusId, seq) {
+  var sw = window.okbKnowledge && window.okbKnowledge.librarySwitchHtml ? window.okbKnowledge.librarySwitchHtml('graph') : '';
   view.innerHTML =
-    '<div id="gwrap"><div id="gmain">' +
+    '<div class="k-graph-shell">' + sw + '<div id="gwrap"><div id="gmain">' +
     '<div id="gbar"><input id="gsearch" type="search" aria-label="Filter the graph by title, ID, or tags" placeholder="Filter title / id / tags…">' +
     '<select id="glayout" aria-label="Graph layout"><option value="cose">cose</option><option value="concentric">concentric</option>' +
     '<option value="breadthfirst">breadth-first</option><option value="circle">circle</option><option value="grid">grid</option></select>' +
     '<button id="gfit">Fit</button><span id="gstats" class="muted"></span></div>' +
     '<div id="gcy"></div><div id="glegend"></div></div>' +
-    '<div id="gdetail" data-via="map"><p class="empty">Select a node to see its details.</p></div></div>';
+    '<div id="gdetail" data-via="map"><p class="empty">Select a node to see its details.</p></div></div></div>';
   var g;
   // Node labels are canvas text in Literata, and a canvas never loads a face itself.
   try { g = (await Promise.all([api('graph_data', {}), document.fonts.load('9px Literata')]))[0]; }
@@ -1515,96 +1085,7 @@ async function readAnswerEvents(response, receive) {
 }
 
 function renderAsk(arg, seq) {
-  var current = answerViewCurrent(seq);
-  var K = window.okbKnowledge;
-  view.innerHTML =
-    '<div class="answer-workspace"><div class="answer-main knowledge-main">' +
-    K.conversationHeader('Ask your brain', '<a data-knowledge-provider-link href="#ask-plan">Ask with a ChatGPT plan</a>') +
-    '<div class="knowledge-conversation-scroll"><div class="knowledge-conversation">' + K.conversationEmpty() +
-    '<div data-knowledge-turns></div><div data-knowledge-live class="knowledge-exchange" hidden><div data-knowledge-question></div>' +
-    '<article class="knowledge-answer">' + K.answerHeading() + '<div id="askstatus" role="status"></div><div id="askctx"></div>' +
-    '<div id="askout" class="md"></div><div data-knowledge-answer-footer></div><div id="ask-copy" hidden></div></article></div></div></div>' +
-    '<form id="askf" class="knowledge-composer">' +
-    '<textarea id="askq" name="question" rows="2" aria-label="Question" placeholder="Ask across your notes…" maxlength="8000" required></textarea>' +
-    K.historyFields() + '<div class="row knowledge-composer-controls">' +
-    '<select id="askp" aria-label="Retrieval profile"><option value="">Configured default</option><option>lean</option><option>balanced</option><option>max</option></select>' +
-    '<label class="row"><input id="ask-private" type="checkbox"> Include private notes</label>' +
-    '<button id="asksend" class="primary right">Ask</button><button id="askstop" type="button" hidden>Stop</button></div></form></div>' +
-    answerInspector('asksrc') + '</div>';
-  var ctxEl = document.getElementById('askctx');
-  R.workspaceDrawer(view.querySelector('.answer-inspector'), view.querySelector('[data-answer-drawer]'));
-  var outEl = document.getElementById('askout');
-  var srcEl = document.getElementById('asksrc');
-  var copyEl = document.getElementById('ask-copy');
-  var statusEl = document.getElementById('askstatus');
-  var submit = document.getElementById('asksend');
-  var form = document.getElementById('askf');
-  var stop = document.getElementById('askstop');
-  var conversation = K.mountConversation({ root: view.firstElementChild, mode: 'ask', arg, current, sourcePanel: srcEl, form });
-  var inputRevision = 0;
-  var invalidateDraft;
-  stop.addEventListener('click', function () { activeAsk?.abort(); });
-  form.addEventListener('input', function () {
-    inputRevision++;
-    invalidateDraft?.();
-    invalidateDraft = undefined;
-  });
-  form.addEventListener('submit', async function (e) {
-    e.preventDefault();
-    var q = document.getElementById('askq').value.trim();
-    if (!q || activeAsk || !current() || !conversation.ready()) return;
-    var version = inputRevision;
-    var next = conversation.next();
-    var request = new AbortController();
-    activeAsk = request;
-    submit.disabled = true;
-    stop.hidden = false;
-    conversation.start(q);
-    statusEl.textContent = 'Finding sources…';
-    var draft = document.createTextNode('');
-    outEl.classList.add('ask-partial');
-    outEl.replaceChildren(draft);
-    ctxEl.replaceChildren();
-    srcEl.replaceChildren();
-    copyEl.hidden = true;
-    copyEl.replaceChildren();
-    copyEl.parentElement.querySelector('[data-knowledge-answer-footer]').replaceChildren();
-    invalidateDraft = undefined;
-    var profile = document.getElementById('askp').value;
-    Okb.busy(true);
-    try {
-      var response = await fetch('/api/ask/stream', {
-        method: 'POST', headers: headers({ 'content-type': 'application/json' }),
-        body: JSON.stringify({ question: q, profile: profile || undefined,
-          'include-private': document.getElementById('ask-private').checked, ...(next ? { conversation: next } : {}) }), signal: request.signal,
-      });
-      await readAnswerEvents(response, function (event, data) {
-        if (!current()) return;
-        if (event === 'context') {
-          statusEl.textContent = 'Writing the answer…';
-          ctxEl.innerHTML = data.length ? '<span class="muted">Reading</span> ' + citationLinks(data) : '';
-        } else if (event === 'delta') {
-          draft.appendData(data.text);
-        } else if (event === 'done') {
-          var result = data.result;
-          statusEl.textContent = 'Answer ready.';
-          outEl.classList.remove('ask-partial');
-          K.renderAnswer(outEl, result, srcEl, current, view.querySelector('[data-answer-drawer]'));
-          conversation.finish(q, result);
-          invalidateDraft = mountAnswerActions(copyEl, q, result, function () { return current() && version === inputRevision; });
-          if (version === inputRevision) form.elements.question.value = '';
-          Okb.settle(outEl);
-        }
-      });
-    } catch (error) {
-      if (current()) { conversation.fail(); statusEl.textContent = request.signal.aborted ? 'Answer stopped.' : error.message; }
-    } finally {
-      if (activeAsk === request) activeAsk = null;
-      submit.disabled = false;
-      stop.hidden = true;
-      Okb.busy(false);
-    }
-  });
+  return window.okbKnowledge.renderAsk(arg, seq, answerViewCurrent);
 }
 
 // ---- review view --------------------------------------------------------
@@ -1827,147 +1308,8 @@ function mountRssSettings(panel) {
   });
 }
 
-function renderAdd(_arg, seq) {
-  var brain = BRAIN;
-  view.innerHTML =
-    '<div class="stack"><h2>Add to your brain</h2>' +
-    '<div><p>To bring over chats from ChatGPT or Claude, <a href="#sources">import conversations</a>.</p>' +
-    (STATUS?.readonly ? '' : '<p><a href="#sources/markdown">Choose Markdown files</a> to preview and save them as private drafts.</p>') + '</div>' +
-    '<h3>Quick capture</h3>' +
-    '<form id="capf" class="stack">' +
-    '<label class="field"><span>Note</span><textarea id="cap-text" rows="4" required></textarea></label>' +
-    '<div class="grid"><label class="field"><span>Title</span><input id="cap-title" placeholder="First line by default"></label>' +
-    '<label class="field"><span>Tags</span><input id="cap-tags" placeholder="Comma-separated"></label></div><div class="row">' +
-    '<button class="primary">Capture</button></div></form><div id="cap-out"></div>' +
-    '<h3>Clip a web page</h3>' +
-    '<form id="clipf" class="stack">' +
-    '<label class="field"><span>Page URL</span><input id="clip-url" type="url" placeholder="https://…" required></label>' +
-    '<details><summary>Highlights and tags</summary><div class="stack">' +
-    '<label class="field"><span>Quote</span><textarea id="clip-quote" rows="3"></textarea></label>' +
-    '<label class="field"><span>Comment</span><textarea id="clip-note" rows="2"></textarea></label>' +
-    '<label class="field"><span>Tags</span><input id="clip-tags" placeholder="Comma-separated"></label></div></details>' +
-    '<div class="row">' +
-    '<label class="row"><input type="checkbox" id="clip-read"> Already read</label>' +
-    '<label class="row"><input type="checkbox" id="clip-auto"> Suggest tags with AI using public tags</label>' +
-    '<button>Clip</button></div></form><div id="clip-out"></div>' +
-    '<p class="muted">Clipped pages arrive as <code>references/</code> concepts with the page recorded under <code>sources</code>.</p>' +
-    '<h3>Bookmarklet</h3><div id="bm-out"></div>' +
-    '<h3>Pull RSS feeds</h3><form id="rssf" class="stack"><div class="grid">' +
-    '<label class="field"><span>Feed URL</span><input id="rss-url" type="url" placeholder="All configured feeds"></label>' +
-    '<label class="field"><span>Max new items per feed</span><input id="rss-limit" type="number" min="0" placeholder="Configured default"></label>' +
-    '</div><div class="row"><button>Pull</button></div></form><div id="rss-out"></div>' +
-    (STATUS?.readonly ? '' : '<details id="rss-settings"><summary>Manage saved feeds</summary>' +
-    '<form class="stack"><label class="field"><span>Feed URLs (one per line)</span>' +
-    '<textarea name="feeds" rows="4" spellcheck="false" disabled></textarea></label>' +
-    '<p class="muted">The saved list is shared across brain folders on this device. Pull saves entries in the selected brain.</p>' +
-    '<div class="row"><button disabled>Save feed URLs</button><span role="status">Loading feed URLs…</span></div></form></details>') +
-    '<h3>Import Markdown</h3>' +
-    (STATUS?.readonly ? '<p class="notice">Choose a writable brain to import Markdown.</p>' :
-    '<details class="card source-panel"><summary>Import directly from a server path</summary>' +
-    '<form id="impf" class="stack">' +
-    '<label class="field"><span>File or folder path on the okbrain server</span><input id="imp-path" required></label>' +
-    '<div class="grid"><label class="field"><span>Destination folder</span><input id="imp-dest" placeholder="Brain root by default"></label>' +
-    '<label class="field"><span>Type for files without one</span><input id="imp-type" placeholder="Note by default"></label></div><div class="row">' +
-    '<label class="row"><input type="checkbox" id="imp-over"> Overwrite existing notes</label>' +
-    '<button>Import</button></div></form><div id="imp-out" aria-live="polite"></div></details>') + '</div>';
-
-  var out = setHtml;
-  function done(el, id, label) {
-    out(el, '<div class="notice">' + esc(label) + ' — ' + conceptLink(id, 'open') + '</div>');
-  }
-  showBookmarklet();
-  var rssSettings = document.getElementById('rss-settings');
-  if (rssSettings) mountRssSettings(rssSettings);
-
-  document.getElementById('capf').addEventListener('submit', async function (e) {
-    e.preventDefault();
-    var text = document.getElementById('cap-text').value.trim();
-    if (!text) return;
-    var params = { text: text };
-    var title = document.getElementById('cap-title').value.trim();
-    var tags = document.getElementById('cap-tags').value.trim();
-    if (title) params.title = title;
-    if (tags) params.tags = tags;
-    working('cap-out', 'capturing');
-    try {
-      var r = await api('capture', params);
-      var form = document.getElementById('capf');
-      if (form) form.reset();
-      done('cap-out', r.id, (r.created ? 'captured ' : 'updated ') + r.id);
-    } catch (err) { out('cap-out', errorBox(err)); }
-  });
-
-  document.getElementById('clipf').addEventListener('submit', async function (e) {
-    e.preventDefault();
-    var url = document.getElementById('clip-url').value.trim();
-    if (!url) return;
-    var params = { url: url };
-    ['quote', 'note', 'tags'].forEach(function (field) {
-      var value = document.getElementById('clip-' + field).value.trim();
-      if (value) params[field] = value;
-    });
-    if (document.getElementById('clip-read').checked) params.read = true;
-    if (document.getElementById('clip-auto').checked) params['auto-tag'] = true;
-    working('clip-out', 'clipping');
-    try {
-      var r = await api('clip', params);
-      var msg = r.deduped
-        ? 'already clipped as ' + r.id + (r.appended ? ' — highlight appended' : '')
-        : 'clipped ' + r.id + (r.autoTags && r.autoTags.length ? ' — tagged ' + r.autoTags.join(', ') : '');
-      done('clip-out', r.id, msg);
-    } catch (err) { out('clip-out', errorBox(err)); }
-  });
-
-  document.getElementById('rssf').addEventListener('submit', async function (e) {
-    e.preventDefault();
-    var url = document.getElementById('rss-url').value.trim();
-    var limit = document.getElementById('rss-limit').valueAsNumber;
-    var params = url ? { url: url } : {};
-    if (Number.isFinite(limit)) params.limit = limit;
-    working('rss-out', 'pulling');
-    try {
-      var feeds = await appWork(api('rss', params));
-      out('rss-out', '<div class="notice">' + esc(feeds.map(function (f) {
-        if (f.error) return (f.feed || f.url) + ' — failed: ' + f.error;
-        return (f.feed || f.url) + ': ' + f.added.length + ' added, ' + f.deduped + ' known';
-      }).join('\n')) + '</div>');
-    } catch (err) { out('rss-out', errorBox(err)); }
-  });
-
-  document.getElementById('impf')?.addEventListener('submit', async function (e) {
-    e.preventDefault();
-    if (stale(seq) || BRAIN !== brain) return;
-    var submit = this.querySelector('button');
-    if (submit.disabled) return;
-    var path = document.getElementById('imp-path').value.trim();
-    if (!path) return;
-    var params = { path: path };
-    var dest = document.getElementById('imp-dest').value.trim();
-    var type = document.getElementById('imp-type').value.trim();
-    if (dest) params.dest = dest;
-    if (type) params.type = type;
-    if (document.getElementById('imp-over').checked) params.overwrite = true;
-    var result = document.getElementById('imp-out');
-    var form = this;
-    var restoreFocus = form.contains(document.activeElement);
-    function current() { return !stale(seq) && BRAIN === brain; }
-    submit.disabled = true;
-    Okb.working(result, 'importing');
-    try {
-      var r = await appWork(api('import', params));
-      if (!current()) return;
-      var items = r.imported.map(function (id) { return '<li>Imported ' + conceptLink(id) + '</li>'; })
-        .concat(r.skipped.map(function (item) {
-          return '<li>Skipped ' + esc(item.path) + ' — ' + esc(item.reason) + '</li>';
-        }));
-      result.innerHTML = '<div class="notice"><p>' + r.imported.length + ' imported, ' + r.skipped.length + ' skipped</p>' +
-        (items.length ? '<ul class="source-rows">' + items.join('') + '</ul>' : '') + '</div>';
-      if (restoreFocus && (document.activeElement === document.body || form.contains(document.activeElement)))
-        result.querySelector('a')?.focus();
-    } catch (err) {
-      if (current()) result.innerHTML = errorBox(err);
-    } finally { submit.disabled = false; }
-  });
+function renderAdd(arg, seq) {
+  return window.okbKnowledge.renderAdd(arg, seq, false);
 }
 
 // ---- sources ------------------------------------------------------------
@@ -2212,177 +1554,7 @@ async function showSourceHistory(seq, brain, repeat) {
 }
 
 function renderSources(arg, seq) {
-  var brain = BRAIN;
-  var name = STATUS ? (STATUS.brain || basename(STATUS.bundle)) : 'the selected brain';
-  var readonly = STATUS && STATUS.readonly;
-  var markdown = arg === 'markdown';
-  var filesPanel = sourceFilesPanel(name, readonly, markdown ? 'markdown' : 'bookmarks');
-  var conversationsPanel =
-    '<section class="card source-panel" aria-labelledby="source-chats"><h3 id="source-chats">Conversation exports</h3>' +
-    '<p>Save ChatGPT or Claude conversations to <strong>' + esc(name) + '</strong> as private drafts. ' +
-    'Extract your export and select one conversations JSON file up to 128 MiB. The app reads it locally.</p>' +
-    '<div class="source-links"><a href="https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data" target="_blank" rel="noopener noreferrer">How to export from ChatGPT</a>' +
-    '<a href="https://support.claude.com/en/articles/9450526-export-your-claude-data" target="_blank" rel="noopener noreferrer">How to export from Claude</a></div>' +
-    (readonly ? '<p class="notice">Choose a writable brain to import conversations.</p>' :
-    '<form id="source-form" class="source-panel"><div class="grid">' +
-    '<label class="field"><span>Export provider</span><select id="source-provider"><option value="chatgpt">ChatGPT</option><option value="claude">Claude</option></select></label>' +
-    '<label class="field"><span>Conversations file</span><input id="source-file" type="file" accept=".json,application/json" required></label></div>' +
-    '<div class="row"><button id="source-preview" class="primary">Preview import</button>' +
-    '<button id="source-confirm" class="primary" type="button" hidden>Import drafts</button></div>' +
-    '<div id="source-status" role="status"></div><div id="source-result" class="source-panel"></div></form>') +
-    '<a href="#browse/conversation">Browse conversation drafts</a></section>';
-  view.innerHTML = '<div class="stack source-page"><h2>Sources</h2>' +
-    (markdown ? filesPanel + conversationsPanel : conversationsPanel + filesPanel) +
-    '<section class="card source-panel" aria-labelledby="source-connections-title"><h3 id="source-connections-title">Connections</h3>' +
-    '<div class="grid" id="source-connections"><section class="card source-panel" id="source-notion"></section></div></section>' +
-    '<section class="card source-panel" aria-labelledby="source-history-title"><h3 id="source-history-title">Import history</h3>' +
-    '<div class="source-panel" id="source-history" aria-live="polite">Loading import history…</div></section>' +
-    '<section class="card source-panel" aria-labelledby="source-web"><h3 id="source-web">Web pages and feeds</h3>' +
-    '<p>Save a page to your inbox, install the browser bookmarklet, or pull an RSS feed.</p><a href="#add">Open capture tools</a></section>' +
-    '<section class="card source-panel" aria-labelledby="source-ai"><h3 id="source-ai">AI accounts</h3>' +
-    '<p>Connect an eligible ChatGPT plan for hosted answers, or configure an API provider or local model.</p>' +
-    '<div class="source-links"><a href="#accounts">Manage ChatGPT accounts</a><a href="#settings/ai">Open AI settings</a></div></section></div>';
-  var connectionOptions = { readonly: readonly, headers: headers, onImport: refreshHistory };
-  var repeatNotion = window.okbNotion.mount(document.getElementById('source-notion'), connectionOptions);
-  var repeatConnected = window.okbLiveSources.mount(document.getElementById('source-connections'), connectionOptions);
-  if (readonly) {
-    showSourceHistory(seq, brain);
-    return;
-  }
-
-  var form = document.getElementById('source-form');
-  var fileInput = document.getElementById('source-file');
-  var providerInput = document.getElementById('source-provider');
-  var previewButton = document.getElementById('source-preview');
-  var confirmButton = document.getElementById('source-confirm');
-  var status = document.getElementById('source-status');
-  var result = document.getElementById('source-result');
-  var receipt = null;
-  var busy = false;
-
-  var repeatFiles = setupSourceFiles(seq, brain, refreshHistory);
-  function refreshHistory() {
-    showSourceHistory(seq, brain, function (item) {
-      if (item.kind === 'chatgpt' || item.kind === 'claude') {
-        if (busy) return;
-        providerInput.value = item.kind;
-        fileInput.value = '';
-        clearPreview();
-        fileInput.focus();
-      } else if (item.kind === 'notion-live') repeatNotion(item.source);
-      else if (window.okbLiveSources.has(item.kind)) repeatConnected(item.kind, item.source);
-      else repeatFiles(item);
-    });
-  }
-  refreshHistory();
-
-  function clearPreview() {
-    receipt = null;
-    confirmButton.hidden = true;
-    previewButton.classList.add('primary');
-    status.innerHTML = '';
-    result.innerHTML = '';
-  }
-
-  function resultList(parent, items, label, format) {
-    var pageSize = 50;
-    var offset = 0;
-    var list = document.createElement('ol');
-    list.className = 'source-rows';
-    var controls = document.createElement('div');
-    controls.className = 'row';
-    controls.hidden = items.length <= pageSize;
-    var previous = document.createElement('button');
-    var next = document.createElement('button');
-    previous.type = next.type = 'button';
-    previous.textContent = 'Previous ' + label + ' rows';
-    next.textContent = 'Next ' + label + ' rows';
-    var count = document.createElement('span');
-    count.className = 'muted';
-    count.setAttribute('aria-live', 'polite');
-    controls.append(previous, next, count);
-    parent.append(controls, list);
-
-    function show() {
-      var end = Math.min(offset + pageSize, items.length);
-      list.innerHTML = items.slice(offset, end).map(format).join('');
-      previous.disabled = offset === 0;
-      next.disabled = end >= items.length;
-      count.textContent = 'Showing ' + label + ' rows ' + (offset + 1) + '–' + end + ' of ' + items.length + '.';
-    }
-    previous.addEventListener('click', function () {
-      offset -= pageSize;
-      show();
-      if (previous.disabled) next.focus();
-    });
-    next.addEventListener('click', function () {
-      offset += pageSize;
-      show();
-      if (next.disabled) previous.focus();
-    });
-    show();
-  }
-
-  async function run(commit) {
-    var file = fileInput.files[0];
-    if (busy || !file || stale(seq) || brain !== BRAIN || (commit && !receipt)) return;
-    if (file.size > 128 * 1024 * 1024) {
-      status.innerHTML = errorBox('Choose a conversations JSON file up to 128 MiB.');
-      return;
-    }
-    var selectedReceipt = commit ? receipt : null;
-    clearPreview();
-    busy = true;
-    fileInput.disabled = providerInput.disabled = previewButton.disabled = true;
-    Okb.working(status, commit ? 'importing private drafts' : 'reading export');
-    try {
-      var r = await uploadConversations(file, providerInput.value, selectedReceipt);
-      if (stale(seq) || brain !== BRAIN) return;
-      var count = commit ? r.imported.length : r.planned.length;
-      status.textContent = count + (count === 1 ? ' draft ' : ' drafts ') +
-        (commit ? 'imported' : 'ready to import') + (r.skipped.length ? '. ' + r.skipped.length + ' skipped.' : '.');
-      if (count > 0) {
-        resultList(result, r.drafts, 'draft', function (draft) {
-          return '<li value="' + esc(draft.row) + '">' + (commit ? conceptLink(draft.id, draft.title) : esc(draft.title)) +
-            '<span class="muted">' + (draft.createdAt ? ' · ' + dateOf(draft.createdAt) : '') + ' · ' +
-            esc(draft.messages) + (draft.messages === 1 ? ' message' : ' messages') + '</span>' +
-            '<br><code>' + esc(draft.id) + '</code></li>';
-        });
-      }
-      if (r.skipped.length > 0) {
-        var skipped = document.createElement('details');
-        skipped.open = count === 0;
-        var summary = document.createElement('summary');
-        summary.textContent = 'Skipped conversations';
-        skipped.append(summary);
-        result.append(skipped);
-        resultList(skipped, r.skipped, 'skipped', function (row) {
-          return '<li value="' + esc(row.row) + '">' + esc(row.reason) +
-            (row.id ? '<br><code>' + esc(row.id) + '</code>' : '') + '</li>';
-        });
-      }
-      if (commit) {
-        form.reset();
-        refreshHistory();
-        if (count > 0 && STATUS && !STATUS.hasIndex)
-          result.insertAdjacentHTML('beforeend', '<p><a href="#search">Open Search</a> to index and search this brain’s notes.</p>');
-      } else if (count > 0) {
-        receipt = r.preview;
-        confirmButton.hidden = false;
-        previewButton.classList.remove('primary');
-      }
-    } catch (err) {
-      if (!stale(seq) && brain === BRAIN) status.innerHTML = errorBox(err);
-    } finally {
-      busy = false;
-      fileInput.disabled = providerInput.disabled = previewButton.disabled = false;
-    }
-  }
-
-  fileInput.addEventListener('change', clearPreview);
-  providerInput.addEventListener('change', clearPreview);
-  form.addEventListener('submit', function (e) { e.preventDefault(); run(false); });
-  confirmButton.addEventListener('click', function () { run(true); });
+  return window.okbKnowledge.renderAdd(arg, seq, true);
 }
 
 // ---- claims view (take / resolve / calibrate) ---------------------------

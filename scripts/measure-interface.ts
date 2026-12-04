@@ -208,7 +208,7 @@ async function auditScreen(page: Page, width: number) {
 
     for (const el of controls) {
       const rect = el.getBoundingClientRect();
-      const inShellOrSetup = Boolean(el.closest("#nav, .shell-bar, #right-pane, #shell-palette, #more-menu, .setup-page, .work-root, .work-dialog, .work-popover"));
+      const inShellOrSetup = Boolean(el.closest("#nav, .shell-bar, #right-pane, #shell-palette, #more-menu, #shell-brain-menu, .setup-page, .work-root, .work-dialog, .work-popover, .k-page, .k-dialog, .k-popover"));
       if (rect.width < 24 || rect.height < 24) {
         smallTargets += 1;
         if (inShellOrSetup) { shellSmallTargets += 1; shellSmallDetails.push(`${el.tagName.toLowerCase()}#${el.id}.${el.className}(${Math.round(rect.width)}x${Math.round(rect.height)})`); }
@@ -363,15 +363,35 @@ async function main() {
     await page.locator("#right-pane[hidden]").waitFor({ state: "attached" });
 
     await page.keyboard.press("/");
-    const searchFocused = await page.evaluate(() => document.activeElement?.id === "qs-in");
+    await page.locator("#b-q").waitFor({ timeout: 5000 });
+    const searchFocused = await page.evaluate(() => document.activeElement?.id === "b-q");
     await page.keyboard.press("Escape");
+    await page.evaluate(() => { location.hash = "#home"; });
+    await page.locator("#view h2").first().waitFor();
 
     // Multi-width, multi-theme audit + optional screenshots
     const screens: Array<{ name: string; hash: string; action?: () => Promise<void>; cleanup?: () => Promise<void> }> = [
       { name: "home", hash: "#home" },
       { name: "browse", hash: "#browse" },
+      { name: "note", hash: "#concept/notes%2Fzettelkasten" },
+      {
+        name: "note-pane",
+        hash: "#concept/notes%2Fzettelkasten",
+        action: async () => {
+          const btn = page.locator("#c-pane-btn");
+          if (await btn.count()) {
+            await btn.click();
+            await page.locator("#right-pane:not([hidden])").waitFor();
+          }
+        },
+        cleanup: async () => {
+          await page.evaluate(() => { window.okbShell?.pane?.close?.(); });
+          await page.locator("#right-pane[hidden]").waitFor({ state: "attached" });
+        },
+      },
       { name: "ask", hash: "#ask" },
       { name: "add", hash: "#add" },
+      { name: "sources", hash: "#sources" },
       { name: "settings-overview", hash: "#settings/overview" },
       { name: "settings-connections", hash: "#settings/connections" },
       { name: "setup", hash: "#setup" },
@@ -434,7 +454,10 @@ async function main() {
           if (audit.shellSmallTargets > maxShellSmallTargets) maxShellSmallTargets = audit.shellSmallTargets;
           if (audit.shellSmallTargets > 0) sweepFailures.push(`small shell/setup target on ${screen.name} (${theme} ${width}px): ${audit.shellSmallDetails.join(", ")}`);
 
-          if (screenshotsDir && ["home", "setup", "coding", "coding-project", "palette", "shortcuts", "settings-overview", "settings-connections"].includes(screen.name)) {
+          if (["home", "browse", "note", "note-pane", "ask", "add", "sources"].includes(screen.name) && audit.primaryButtons > 1) {
+            sweepFailures.push(`${screen.name} (${theme} ${width}px) has ${audit.primaryButtons} visible primary buttons (target <= 1)`);
+          }
+          if (screenshotsDir && ["home", "browse", "note", "note-pane", "ask", "add", "sources", "setup", "coding", "coding-project", "palette", "shortcuts", "settings-overview", "settings-connections"].includes(screen.name)) {
             await page.screenshot({ path: join(screenshotsDir, `${screen.name}-${theme}-${width}.png`) });
           }
           if (screen.cleanup) await screen.cleanup();
