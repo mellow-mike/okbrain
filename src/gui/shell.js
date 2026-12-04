@@ -73,6 +73,9 @@
   var moreReturnFocus = null;
   var drawerReturnFocus = null;
   var runStopHandler = null;
+  var workHooks = null;
+  var paneOnClose = null;
+  var knowledgeMoreHtml = '';
   var SESSION_STATUS_LABELS = {
     working: 'Working',
     'needs-approval': 'Needs approval',
@@ -80,7 +83,6 @@
     interrupted: 'Interrupted',
     done: 'Done',
   };
-
   var paletteState = {
     open: false,
     options: [],
@@ -178,6 +180,40 @@
       closeMore(true);
       return;
     }
+    if (!knowledgeMoreHtml) knowledgeMoreHtml = menu.innerHTML;
+    if (document.body.dataset.workspace === 'work' && workHooks && typeof workHooks.moreSections === 'function') {
+      menu.innerHTML = '';
+      var sections = workHooks.moreSections() || [];
+      sections.forEach(function (sec) {
+        var hdr = document.createElement('div');
+        hdr.className = 'shell-palette-group-title';
+        hdr.textContent = sec.title;
+        menu.appendChild(hdr);
+        (sec.items || []).forEach(function (item) {
+          var b = document.createElement('button');
+          b.type = 'button';
+          b.setAttribute('role', 'menuitem');
+          b.disabled = Boolean(item.disabled);
+          b.textContent = item.label;
+          b.addEventListener('click', function () { closeMore(false); item.run(); });
+          menu.appendChild(b);
+        });
+      });
+      var hr = document.createElement('hr');
+      var palBtn = document.createElement('button');
+      palBtn.type = 'button';
+      palBtn.setAttribute('role', 'menuitem');
+      palBtn.dataset.shellAction = 'palette';
+      palBtn.innerHTML = '<span>Command palette</span><span class="shell-popover-hint">Cmd/Ctrl+K</span>';
+      var scBtn = document.createElement('button');
+      scBtn.type = 'button';
+      scBtn.setAttribute('role', 'menuitem');
+      scBtn.dataset.shellAction = 'shortcuts';
+      scBtn.innerHTML = '<span>Keyboard shortcuts</span><span class="shell-popover-hint">Cmd/Ctrl+/</span>';
+      menu.append(hr, palBtn, scBtn);
+    } else if (knowledgeMoreHtml) {
+      menu.innerHTML = knowledgeMoreHtml;
+    }
     moreReturnFocus = trigger;
     menu.hidden = false;
     trigger.setAttribute('aria-expanded', 'true');
@@ -205,7 +241,14 @@
     var hadFocus = pane.contains(document.activeElement);
     pane.hidden = true;
     currentPaneId = null;
+    var customHeader = document.getElementById('shell-pane-custom-head');
+    if (customHeader) customHeader.remove();
+    var titleEl = getEl('shell-pane-title');
+    if (titleEl) titleEl.hidden = false;
+    var onClose = paneOnClose;
+    paneOnClose = null;
     document.body.classList.remove('pane-open');
+    if (typeof onClose === 'function') onClose();
     var barBtn = getEl('shell-pane-toggle');
     if (barBtn) barBtn.setAttribute('aria-expanded', 'false');
     updateBackdrop();
@@ -224,7 +267,17 @@
       paneReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     }
     currentPaneId = spec.id || 'pane';
-    titleEl.textContent = spec.title || 'Details';
+    paneOnClose = typeof spec.onClose === 'function' ? spec.onClose : null;
+    var prevCustom = document.getElementById('shell-pane-custom-head');
+    if (prevCustom) prevCustom.remove();
+    if (spec.headerEl) {
+      titleEl.hidden = true;
+      spec.headerEl.id = 'shell-pane-custom-head';
+      titleEl.parentNode.insertBefore(spec.headerEl, titleEl.nextSibling);
+    } else {
+      titleEl.hidden = false;
+      titleEl.textContent = spec.title || 'Details';
+    }
     bodyEl.replaceChildren();
     if (typeof spec.render === 'function') spec.render(bodyEl);
     pane.hidden = false;
@@ -285,7 +338,10 @@
         label: 'New session',
         meta: 'Work · Cmd+N',
         keywords: 'new coding session agent task',
-        run: function () { location.hash = '#coding'; },
+        run: function () {
+          if (document.body.dataset.workspace === 'work' && workHooks && workHooks.newSession) workHooks.newSession();
+          else location.hash = '#coding?new=1';
+        },
       });
       actions.push({
         id: 'act-new-note',
@@ -299,7 +355,10 @@
         label: 'New project',
         meta: 'Work',
         keywords: 'add project repository github folder',
-        run: function () { location.hash = '#coding'; },
+        run: function () {
+          if (document.body.dataset.workspace === 'work' && workHooks && workHooks.openNewProject) workHooks.openNewProject();
+          else location.hash = '#coding?new-project=1';
+        },
       });
     }
     actions.push({
@@ -395,8 +454,8 @@
                 id: 'session-' + encodeURIComponent(project.id + ':' + (session.session || '')),
                 label: session.title || session.session || 'Session',
                 meta: [project.title || 'Work', statusLabel].filter(Boolean).join(' · '),
-                keywords: [session.session, session.title, session.branch, project.title, project.id, statusLabel].join(' ').toLowerCase(),
-                href: '#coding/' + encodeURIComponent(project.id),
+                keywords: [session.session, session.title, session.branch, session.request || '', project.title, project.id, statusLabel].join(' ').toLowerCase(),
+                href: '#coding/' + encodeURIComponent(project.id) + (session.session ? '?agent=' + encodeURIComponent(session.session) : ''),
               };
             });
           });
@@ -452,9 +511,11 @@
     if (!listEl || !input) return;
     var query = input.value.trim().toLowerCase();
 
+    var workMoreEntries = workHooks && typeof workHooks.paletteItems === 'function' ? workHooks.paletteItems() : [];
+    var allGoTo = ROUTE_ENTRIES.concat(workMoreEntries);
     var groups = [
       { title: 'Actions', items: paletteActions().filter(function (item) { return matchesQuery(item, query); }) },
-      { title: 'Go to', items: ROUTE_ENTRIES.filter(function (item) { return matchesQuery(item, query); }).slice(0, query ? 20 : 8) },
+      { title: 'Go to', items: allGoTo.filter(function (item) { return matchesQuery(item, query); }).slice(0, query ? 20 : 8) },
       { title: 'Sessions', items: paletteState.sessions.filter(function (item) { return matchesQuery(item, query); }).slice(0, query ? 12 : 5) },
       { title: 'Notes', items: paletteState.notes.filter(function (item) { return matchesQuery(item, query); }).slice(0, query ? 15 : 6) },
     ].filter(function (group) { return group.items.length > 0; });
@@ -750,7 +811,10 @@
     if (paletteBtn) paletteBtn.addEventListener('click', function () { openPalette(); });
 
     var paneToggle = getEl('shell-pane-toggle');
-    if (paneToggle) paneToggle.addEventListener('click', function () { toggleShortcuts(); });
+    if (paneToggle) paneToggle.addEventListener('click', function () {
+      if (document.body.dataset.workspace === 'work' && workHooks && workHooks.togglePane) workHooks.togglePane('changes');
+      else toggleShortcuts();
+    });
 
     var paneClose = getEl('shell-pane-close');
     if (paneClose) paneClose.addEventListener('click', function () { closePane(true); });
@@ -836,9 +900,38 @@
         return;
       }
 
+      if (mod && event.shiftKey && !event.altKey && key.toLowerCase() === 'd' && document.body.dataset.workspace === 'work' && workHooks && workHooks.togglePane) {
+        event.preventDefault();
+        workHooks.togglePane('changes');
+        return;
+      }
+
+      if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && key === '`' && document.body.dataset.workspace === 'work' && workHooks && workHooks.togglePane) {
+        event.preventDefault();
+        workHooks.togglePane('commands');
+        return;
+      }
+
+      if (mod && !event.altKey && !event.shiftKey && key.toLowerCase() === 'p' && document.body.dataset.workspace === 'work' && !document.querySelector('dialog[open]') && workHooks && workHooks.openFileFilter) {
+        event.preventDefault();
+        workHooks.openFileFilter();
+        return;
+      }
+
       if (key === '/' && !mod && !event.altKey && !inField && !paletteState.open && !document.querySelector('dialog[open]')) {
+        if (document.body.dataset.workspace === 'work') {
+          var wf = getEl('work-session-filter');
+          if (wf) {
+            event.preventDefault();
+            if (isNarrow() && !document.body.classList.contains('drawer-open')) setDrawerOpen(true);
+            else if (document.body.classList.contains('sidebar-collapsed')) setSidebarCollapsed(false);
+            wf.focus();
+            wf.select();
+          }
+          return;
+        }
         var qs = getEl('qs-in');
-        if (qs && document.body.dataset.workspace !== 'work' && !document.body.classList.contains('setup-active')) {
+        if (qs && !document.body.classList.contains('setup-active')) {
           event.preventDefault();
           if (isNarrow() && !document.body.classList.contains('drawer-open')) setDrawerOpen(true);
           else if (document.body.classList.contains('sidebar-collapsed')) setSidebarCollapsed(false);
@@ -854,6 +947,7 @@
     syncRoute: syncRoute,
     updateThemeButton: updateThemeButton,
     setRunStopHandler: function (fn) { runStopHandler = fn; },
+    setWorkHooks: function (hooks) { workHooks = hooks; },
     pane: {
       open: openPane,
       close: function () { closePane(true); },

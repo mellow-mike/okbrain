@@ -18,7 +18,7 @@ export class AgentControlError extends Error {
 }
 
 const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-const postRoutes = new Set(["/start", "/message", "/resume", "/approve", "/plan", "/mode", "/stop", "/discard", "/rename", "/apply", "/archive", "/delete"]);
+const postRoutes = new Set(["/start", "/message", "/resume", "/approve", "/plan", "/mode", "/stop", "/discard", "/rename", "/apply", "/publish", "/consent", "/checks", "/compact", "/reset", "/cancel-queued", "/archive", "/delete"]);
 
 function text(input: Input, key: string, limit: number, required = true): string | undefined {
   const value = input[key];
@@ -62,11 +62,17 @@ function controlError(error: unknown): unknown {
   return error;
 }
 
+export interface AgentControlOptions extends AgentRuntimeOptions {
+  listProjects?: () => Array<{ id: string; title: string; workspace: string }>;
+}
+
 export class AgentControl {
   readonly #runtime: AgentRuntime;
+  readonly #listProjects?: () => Array<{ id: string; title: string; workspace: string }>;
   #closed = false;
 
-  constructor(options: AgentRuntimeOptions = {}) {
+  constructor(options: AgentControlOptions = {}) {
+    this.#listProjects = options.listProjects;
     this.#runtime = new AgentRuntime(options);
   }
 
@@ -84,7 +90,20 @@ export class AgentControl {
 
   async #dispatch(method: "GET" | "POST", path: string, input: Input, canWrite: () => boolean): Promise<unknown> {
     if (method === "GET") {
-      if (path === "/sessions") return { sessions: await this.#runtime.sessions(workspaceOf(input)) };
+      if (path === "/sessions") {
+        if (input.workspace !== undefined) return { sessions: await this.#runtime.sessions(workspaceOf(input)) };
+        if (!this.#listProjects) return { sessions: [] };
+        const projects = this.#listProjects();
+        const combined: Array<Record<string, unknown>> = [];
+        for (const project of projects) {
+          try {
+            const list = await this.#runtime.sessions(project.workspace);
+            for (const entry of list) combined.push({ ...entry, project: project.id, projectTitle: project.title });
+          } catch { /* skip inaccessible checkout */ }
+        }
+        combined.sort((left, right) => String(right.created ?? "").localeCompare(String(left.created ?? "")));
+        return { sessions: combined };
+      }
       if (path === "/session") return this.#runtime.summary(workspaceOf(input), sessionOf(input));
       if (path === "/changes") return this.#runtime.changes(workspaceOf(input), sessionOf(input));
       if (path === "/consent") return this.#runtime.consent(workspaceOf(input));
@@ -108,6 +127,16 @@ export class AgentControl {
         ...(folders ? { folders } : {}), ...(policy ? { policy } : {}), ...(mode ? { mode } : {}),
         ...(requestId ? { requestId } : {}), consent: input.consent === true,
       }, background);
+    }
+    if (path === "/consent") {
+      const provider = choice(input, "provider", codingProviders) as CodingProvider | undefined;
+      const policy = choice(input, "policy", commandPolicies) as CommandPolicy | undefined;
+      const folders = foldersOf(input);
+      const model = text(input, "model", 256, false);
+      return this.#runtime.updateConsent(workspace, {
+        ...(provider ? { provider } : {}), ...(model ? { model } : {}),
+        ...(folders ? { folders } : {}), ...(policy ? { policy } : {}),
+      }, input.consent === true);
     }
     const session = sessionOf(input);
     if (path === "/message") {
@@ -141,6 +170,38 @@ export class AgentControl {
     if (path === "/apply") {
       const previewId = text(input, "previewId", 64, false);
       return this.#runtime.apply(workspace, session, { approved: input.approved === true, ...(previewId ? { previewId } : {}) });
+    }
+    if (path === "/publish") {
+      const action = choice(input, "action", ["inspect", "preview", "publish", "recover"] as const);
+      if (!action) throw new AgentControlError("Choose inspect, preview, publish, or recover.");
+      const repository = text(input, "repository", 256, false);
+      const base = text(input, "base", 256, false);
+      const head = text(input, "head", 256, false);
+      const title = text(input, "title", 256, false);
+      const body = typeof input.body === "string" ? input.body : undefined;
+      const commitMessage = text(input, "commitMessage", 512, false);
+      const approval = text(input, "approval", 64, false);
+      return this.#runtime.publish(workspace, session, {
+        action,
+        ...(repository ? { repository } : {}), ...(base ? { base } : {}), ...(head ? { head } : {}),
+        ...(title ? { title } : {}), ...(body !== undefined ? { body } : {}), ...(commitMessage ? { commitMessage } : {}),
+        draft: input.draft === true, ...(approval ? { approval } : {}), approved: input.approved === true,
+      });
+    }
+    if (path === "/checks") {
+      const command = text(input, "command", 1024, false);
+      return this.#runtime.runChecks(workspace, session, command);
+    }
+    if (path === "/compact") {
+      const instructions = text(input, "instructions", 4096, false);
+      return this.#runtime.compact(workspace, session, instructions);
+    }
+    if (path === "/reset") {
+      const handoff = text(input, "handoff", 8192, false);
+      return this.#runtime.reset(workspace, session, handoff);
+    }
+    if (path === "/cancel-queued") {
+      return this.#runtime.cancelQueued(workspace, session, text(input, "submissionId", 128)!);
     }
     if (path === "/archive") return this.#runtime.archive(workspace, session, input.archived !== false);
     return this.#runtime.remove(workspace, session);

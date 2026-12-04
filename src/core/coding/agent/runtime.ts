@@ -14,23 +14,27 @@ import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import type { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { lstat, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { gatewayEnvironment } from "../../ai/local-keys.ts";
-import { ApprovedPatchError, patchDigest, withPreparedPatch, type PatchFileReceipt } from "../approved-patch.ts";
+import { resolveActor } from "../../config.ts";
+import { savedUserGitHubToken } from "../../github-token.ts";
+import { ApprovedPatchError, approvedPatchFileBytes, approvedPatchFileLimit, isApprovedPatchPath, patchDigest, withPreparedPatch, type ApprovedPatchFile, type PatchFileReceipt } from "../approved-patch.ts";
+import { githubBranch, githubCreatePull, githubFindPull, githubPullBody, githubPullDraft, GitHubError, githubRemotes, githubUrl, type GitHubFetch } from "../github.ts";
+import { githubBranchRef, githubCreatePatchCommit, githubCreatePatchRef, githubPreparePatchBranch } from "../github-branch.ts";
 import type { AtlasLocation } from "../atlas/store.ts";
 import type { DockerWorkerConfig } from "../docker-worker.ts";
 import {
-  acquireSession, apiKeyModels, canonicalWorkspace, codingProviderLabel, codingProviders, CodingSessionBusyError, type CodingProvider,
+  acquireSession, apiKeyModels, canonicalWorkspace, codingProviderLabel, codingProviders, CodingSessionBusyError, listCodingModels, type CodingProvider,
 } from "../durable.ts";
 import { openDurableDatabase } from "../sqlite.ts";
 import { ConfinedEnv, Confinement, normaliseFolders, PathRefusedError, scrubbedShellEnvironment } from "./confined-env.ts";
-import { AgentChecksDoc, answerApproval, ApprovalsDoc, maxDenialNote, policyExtension, stopPendingApprovals, type AgentCheckRecord, type CommandApproval } from "./policy.ts";
+import { AgentChecksDoc, answerApproval, ApprovalsDoc, maxDenialNote, policyExtension, publishingCommand, stopPendingApprovals, type AgentCheckRecord, type CommandApproval } from "./policy.ts";
 import {
   AgentConsentError, AgentError, AgentRequestStartedError, AgentSessionBusyError, AgentSessionMissingError, agentModes, agentSessionPattern, approvalDecisions,
   commandPolicies, consentChanges,
   localProjectId, prepareProjectPaths, privateDirectory, projectPaths, ProjectStore,
-  type AgentConsent, type AgentMode, type AgentSessionRecord, type ApprovalDecision, type CommandPolicy, type ProjectPaths,
+  type AgentApplyReceipt, type AgentConsent, type AgentMode, type AgentPullRequestRecord, type AgentSessionRecord, type ApprovalDecision, type CommandPolicy, type ProjectPaths,
 } from "./state.ts";
 import {
   agentPromptExtension, approvedCheckKinds, bashTool, editTool, mapTools, modeInstructions, modeTools, PlanDoc, readTool, recordedChecks,
@@ -60,6 +64,8 @@ export interface AgentRuntimeOptions {
   sourceEnv?: NodeJS.ProcessEnv;
   shellPath?: string;
   dockerWorker?: DockerWorkerConfig;
+  githubFetch?: GitHubFetch;
+  projectGitHubTokens?: (workspace: string) => { repository: string | null; contentsToken: string | null; pullToken: string | null } | null;
 }
 
 export type AgentSessionStatus = "working" | "needs-approval" | "ready-for-review" | "interrupted" | "done";
@@ -86,6 +92,10 @@ export interface AgentSessionSummary {
   checks?: AgentCheckRecord[];
   /** Whether the isolated copy differs from its base commit. */
   changed: boolean;
+  request: string | null;
+  contextWindow: number | null;
+  applyReceipt?: AgentApplyReceipt | null;
+  pullRequest?: AgentPullRequestRecord | null;
   /** Why the session could not be opened. */
   error?: string;
 }
@@ -134,7 +144,7 @@ type Project = { id: string; checkout: string; paths: ProjectPaths; store: Proje
 /** One client's view of a session: a snapshot, then events until it stops or the session closes. */
 export interface AgentAttachment {
   snapshot: Record<string, unknown>;
-  start(send: (event: "events" | "session" | "approvals" | "plan", data: unknown) => void): void;
+  start(send: (event: "events" | "session" | "approvals" | "plan" | "checks", data: unknown) => void): void;
   closed: Promise<void>;
   stop(): Promise<void>;
 }
@@ -251,8 +261,30 @@ export class AgentRuntime {
   async consent(workspace: string, requested?: Partial<AgentConsent>) {
     const project = await this.#project(workspace);
     const saved = project.store.consent();
-    const full = requested && this.#requestedConsent(saved, requested);
-    return { workspace: project.checkout, consent: saved ?? null, changes: full ? consentChanges(saved, full) : [] };
+    const full = requested && Object.keys(requested).length ? this.#requestedConsent(saved, requested) : undefined;
+    const folders = full?.folders ?? saved?.folders ?? ["."];
+    const [checks, uncommittedChanges] = await Promise.all([
+      recordedChecks(project.checkout, folders, this.#options.atlas ?? {}).catch(() => []),
+      hasUncommittedChanges(project.checkout, project.paths.hooks).catch(() => false),
+    ]);
+    return {
+      workspace: project.checkout,
+      consent: saved ?? null,
+      changes: full ? consentChanges(saved, full) : [],
+      approvedCommands: project.store.approvedCommands(),
+      recordedChecks: checks.filter(({ kind }) => approvedCheckKinds.has(kind)).map(({ command, kind, source }) => ({ command, kind, source })),
+      dockerAvailable: Boolean(this.#options.dockerWorker),
+      uncommittedChanges,
+    };
+  }
+
+  /** Update the project's consent directly. Stricter policy applies immediately; looser or changed settings require agreed=true. */
+  async updateConsent(workspace: string, requested: Partial<AgentConsent>, agreed: boolean) {
+    const project = await this.#project(workspace);
+    const saved = project.store.consent();
+    const full = this.#requestedConsent(saved, requested);
+    this.#checkConsent(project, full, agreed);
+    return this.consent(workspace);
   }
 
   #requestedConsent(saved: AgentConsent | undefined, requested: Partial<AgentConsent>): AgentConsent {
@@ -642,18 +674,42 @@ export class AgentRuntime {
     const active = inspection.tasks.some(({ record }) => record.conversationId === open.conversation.id)
       || inspection.submissions.some((submission) => submission.conversationId === open.conversation.id && submission.type === "input");
     const planWaiting = Boolean(plan?.plan && !plan.approved && open.record.mode === "plan");
+    const applyReceipt = open.project.store.applyReceipt(open.record.name);
+    const pullRequest = open.project.store.pullRequest(open.record.name);
+    let settled = false;
+    if (changed && !active && (applyReceipt || pullRequest?.createdAt)) {
+      const currentDiff = await isolatedCopyChanges(open.record.worktree, open.record.base, open.project.paths.hooks).catch(() => null);
+      if (currentDiff && currentDiff.diff) {
+        const currentHash = patchDigest(currentDiff.diff);
+        settled = (applyReceipt?.diffHash === currentHash) || (pullRequest?.createdAt !== null && pullRequest?.diffHash === currentHash);
+      }
+    }
     let status: AgentSessionStatus;
     if (pending.length || (planWaiting && !active)) status = "needs-approval";
     else if (active) status = open.driving ? "working" : "interrupted";
-    else if (changed) status = "ready-for-review";
+    else if (changed && !settled) status = "ready-for-review";
     else status = (await this.#latestInput(open))?.status === "unanswered" ? "interrupted" : "done";
-    return { ...this.#recordView(open.project, open.record), status, approvals: pending, plan: plan ? { ...plan } : null, ...(checksDoc?.records.length ? { checks: checksDoc.records.map((entry) => ({ ...entry })) } : {}), changed };
+    return {
+      ...this.#recordView(open.project, open.record),
+      status, approvals: pending, plan: plan ? { ...plan } : null,
+      ...(checksDoc?.records.length ? { checks: checksDoc.records.map((entry) => ({ ...entry })) } : {}),
+      changed,
+      applyReceipt,
+      pullRequest,
+    };
+  }
+
+  #contextWindow(provider: CodingProvider, modelId: string): number | null {
+    const entry = listCodingModels(this.#options.models).find((item) => item.provider === provider);
+    const found = entry?.models.find((item) => item.id === modelId);
+    return typeof found?.contextWindow === "number" ? found.contextWindow : null;
   }
 
   #recordView(project: Project, record: AgentSessionRecord) {
     return {
       workspace: project.checkout, session: record.name, title: record.title, branch: record.branch, base: record.base, worktree: record.worktree,
       provider: record.provider, model: record.model, thinking: record.thinking, mode: record.mode, created: record.created, archived: record.archived,
+      request: record.request, contextWindow: this.#contextWindow(record.provider, record.model),
     };
   }
 
@@ -783,12 +839,318 @@ export class AgentRuntime {
             throw new AgentError("The diff or checkout changed. Preview the changes again before applying.");
           }
           await prepared.apply();
-          return { previewId, files: prepared.files, diff: changes.diff, applied: new Date().toISOString() };
+          const appliedAt = new Date().toISOString();
+          open.project.store.recordApplyReceipt(open.record.name, { diffHash, appliedAt, files: prepared.files });
+          return { previewId, files: prepared.files, diff: changes.diff, applied: appliedAt };
         });
       } catch (error) {
         if (error instanceof ApprovedPatchError) throw new AgentError(error.message);
         throw error;
       }
+    });
+  }
+
+  /** Preview, publish, inspect, or recover a GitHub pull request for the session's isolated copy diff. */
+  async publish(
+    workspace: string,
+    session: string,
+    input: {
+      action: "inspect" | "preview" | "publish" | "recover";
+      repository?: string;
+      base?: string;
+      head?: string;
+      title?: string;
+      body?: string;
+      commitMessage?: string;
+      draft?: boolean;
+      approval?: string;
+      approved?: boolean;
+    },
+  ): Promise<unknown> {
+    return this.#use(workspace, session, async (open) => {
+      const remotes = await githubRemotes(open.project.checkout).catch(() => []);
+      const projectTokens = this.#options.projectGitHubTokens?.(open.project.checkout) ?? null;
+      const userToken = savedUserGitHubToken();
+      const contentsToken = projectTokens?.contentsToken ?? userToken?.token ?? null;
+      const pullToken = projectTokens?.pullToken ?? userToken?.token ?? null;
+      const tokenSource = projectTokens?.contentsToken || projectTokens?.pullToken ? "project" : userToken ? "user" : "none";
+      const defaultRepo = projectTokens?.repository ?? remotes.find((item) => item.remote === "origin")?.repository ?? remotes[0]?.repository ?? null;
+      const repository = input.repository?.trim() || defaultRepo;
+      const headBranchRef = await git(open.project.checkout, ["symbolic-ref", "--short", "HEAD"], { hooks: open.project.paths.hooks, maxBytes: 256 }).catch(() => null);
+      const defaultBase = headBranchRef?.status === 0 && headBranchRef.stdout.trim() ? headBranchRef.stdout.trim() : "main";
+      const saved = open.project.store.pullRequest(open.record.name);
+
+      if (input.action === "inspect") {
+        return {
+          repository,
+          remotes,
+          defaultBase,
+          head: open.record.branch,
+          hasToken: Boolean(contentsToken && pullToken),
+          tokenSource,
+          publication: saved,
+        };
+      }
+
+      const fetchImpl: GitHubFetch = this.#options.githubFetch ?? fetch;
+      if (!repository) throw new AgentError("This checkout has no GitHub remote to publish to.");
+      if (!contentsToken || !pullToken) {
+        throw new AgentError("Add a fine-grained GitHub token in Settings -> Connections (or project GitHub tokens) before creating a pull request.");
+      }
+
+      if (input.action === "recover") {
+        if (!saved) throw new AgentError("Preview and approve a pull request before recovering it.");
+        if (saved.pullNumber !== null) return { publication: saved };
+        const found = await githubFindPull(saved.repository, saved.base, saved.head, saved.approval, pullToken, fetchImpl, saved.commitSha ?? undefined);
+        if (found.pull) {
+          const updated: AgentPullRequestRecord = {
+            ...saved,
+            pullId: found.pull.id,
+            pullNumber: found.pull.number,
+            draft: found.pull.draft,
+            url: githubUrl(saved.repository) + "/pull/" + found.pull.number,
+            createdAt: new Date().toISOString(),
+          };
+          open.project.store.recordPullRequest(open.record.name, updated);
+          return { publication: updated };
+        }
+        return { publication: saved };
+      }
+
+      const inspection = await open.harness.inspect(context);
+      const active = inspection.tasks.some(({ record }) => record.conversationId === open.conversation.id);
+      if (active) throw new AgentSessionBusyError("Stop the running task before publishing changes.");
+
+      const changes = await isolatedCopyChanges(open.record.worktree, open.record.base, open.project.paths.hooks);
+      if (!changes.diff || !changes.files.length) throw new AgentError("There are no changes in this session's isolated copy to publish.");
+      if (changes.files.length > approvedPatchFileLimit) {
+        throw new AgentError("GitHub branch publishing supports up to " + approvedPatchFileLimit + " files per pull request. Apply locally to push larger diffs.");
+      }
+
+      const files: ApprovedPatchFile[] = [];
+      for (const item of changes.files) {
+        if (!isApprovedPatchPath(item.path)) {
+          throw new AgentError("Path " + item.path + " cannot be published through the GitHub branch flow.");
+        }
+        const fullPath = join(open.record.worktree, item.path);
+        const statInfo = await lstat(fullPath).catch(() => null);
+        if (!statInfo || !statInfo.isFile()) {
+          throw new AgentError("File " + item.path + " was deleted or is not a regular file. Apply locally to push deletions.");
+        }
+        const afterBytes = new Uint8Array(await readFile(fullPath));
+        if (afterBytes.byteLength > approvedPatchFileBytes) {
+          throw new AgentError("File " + item.path + " exceeds the 256 KiB GitHub branch publish limit.");
+        }
+        const beforeCheck = await git(open.record.worktree, ["cat-file", "-e", open.record.base + ":" + item.path], { hooks: open.project.paths.hooks, maxBytes: 128 });
+        let before: string | null = null;
+        if (beforeCheck.status === 0) {
+          const child = Bun.spawn(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + open.project.paths.hooks, "show", open.record.base + ":" + item.path], {
+            cwd: open.record.worktree, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+          });
+          const beforeBuf = new Uint8Array(await new Response(child.stdout).arrayBuffer());
+          const exited = await child.exited;
+          if (exited !== 0) throw new AgentError("Git could not read base file " + item.path + ".");
+          before = patchDigest(beforeBuf);
+        }
+        const mode: ApprovedPatchFile["mode"] = process.platform !== "win32" && (statInfo.mode & 0o111) !== 0 ? "100755" : "100644";
+        files.push({ path: item.path, mode, before, after: patchDigest(afterBytes), bytes: afterBytes });
+      }
+
+      let base: string;
+      let head: string;
+      let draftFields: { title: string; body: string; base: string; head: string; draft: boolean };
+      try {
+        base = githubBranch(input.base ?? defaultBase);
+        head = githubBranch(input.head ?? open.record.branch);
+        if (base === head) throw new AgentError("Choose a head branch with a different name from the base branch.");
+        draftFields = githubPullDraft({
+          title: input.title ?? open.record.title,
+          body: input.body ?? "",
+          base,
+          head,
+          draft: input.draft === true,
+        });
+      } catch (error) {
+        if (error instanceof GitHubError) throw new AgentError(error.message);
+        throw error;
+      }
+
+      const commitMessage = (input.commitMessage ?? draftFields.title).trim();
+      if (!commitMessage || /[\x00-\x1f\x7f]/u.test(commitMessage) || commitMessage.length > 512) {
+        throw new AgentError("Enter a single-line commit message up to 512 characters.");
+      }
+
+      const diffHash = patchDigest(changes.diff);
+      try {
+        const { baseSha, baseTree } = await githubPreparePatchBranch(repository, base, files, contentsToken, fetchImpl);
+        const approval = createHash("sha256").update(JSON.stringify([
+          1, open.project.id, open.record.name, open.record.base, diffHash, repository, base, head,
+          draftFields.title, draftFields.body, commitMessage, draftFields.draft, baseSha, baseTree,
+        ])).digest("hex");
+
+        if (input.action === "preview") {
+          return {
+            approval,
+            repository,
+            base,
+            head,
+            title: draftFields.title,
+            body: draftFields.body,
+            commitMessage,
+            draft: draftFields.draft,
+            baseSha,
+            files: files.map(({ bytes: _bytes, ...rest }) => rest),
+          };
+        }
+
+        if (input.approved !== true || input.approval !== approval) {
+          throw new AgentError("The diff, branch, or pull request details changed. Preview again before creating the pull request.");
+        }
+
+        if (saved && saved.approval === approval && saved.pullNumber !== null) {
+          return { approval, repository, base, head, title: saved.title, publication: saved };
+        }
+
+        const existingHead = await githubBranchRef(repository, head, contentsToken, fetchImpl);
+        let commitSha = saved && saved.approval === approval ? saved.commitSha : null;
+        if (existingHead && existingHead !== commitSha) {
+          throw new AgentError("Branch " + head + " already exists on GitHub. Choose a new branch name.");
+        }
+
+        const approvedAt = saved?.approval === approval ? saved.approvedAt : new Date().toISOString();
+        if (!commitSha) {
+          open.project.store.recordPullRequest(open.record.name, {
+            approval, diffHash, repository, base, head, title: draftFields.title,
+            baseSha, baseTree, commitSha: null, pullId: null, pullNumber: null, draft: draftFields.draft,
+            url: null, approvedAt, createdAt: null,
+          });
+          commitSha = await githubCreatePatchCommit(repository, { baseSha, baseTree, message: commitMessage, files }, contentsToken, fetchImpl);
+          open.project.store.recordPullRequest(open.record.name, {
+            approval, diffHash, repository, base, head, title: draftFields.title,
+            baseSha, baseTree, commitSha, pullId: null, pullNumber: null, draft: draftFields.draft,
+            url: null, approvedAt, createdAt: null,
+          });
+        }
+
+        if (!existingHead) {
+          await githubCreatePatchRef(repository, head, commitSha, contentsToken, fetchImpl);
+        }
+
+        const existingPull = await githubFindPull(repository, base, head, approval, pullToken, fetchImpl, commitSha);
+        const pull = existingPull.pull ?? await githubCreatePull(
+          repository,
+          { ...draftFields, body: githubPullBody(draftFields.body, approval) },
+          pullToken,
+          fetchImpl,
+          commitSha,
+        );
+        const createdAt = new Date().toISOString();
+        const record: AgentPullRequestRecord = {
+          approval, diffHash, repository, base, head, title: draftFields.title,
+          baseSha, baseTree, commitSha, pullId: pull.id, pullNumber: pull.number, draft: pull.draft,
+          url: githubUrl(repository) + "/pull/" + pull.number, approvedAt, createdAt,
+        };
+        open.project.store.recordPullRequest(open.record.name, record);
+        return { approval, repository, base, head, title: draftFields.title, publication: record };
+      } catch (error) {
+        if (error instanceof GitHubError) throw new AgentError(error.message);
+        throw error;
+      }
+    });
+  }
+
+  /** Run the project's recorded checks inside the isolated copy under the local human actor. */
+  async runChecks(workspace: string, session: string, singleCommand?: string): Promise<{ checks: AgentCheckRecord[] }> {
+    return this.#use(workspace, session, async (open) => {
+      const consent = open.project.store.consent();
+      if (!consent) throw new AgentError("This project has no agent consent.");
+      const recorded = await recordedChecks(open.project.checkout, consent.folders, this.#options.atlas ?? {});
+      const allowed = new Set([
+        ...recorded.filter(({ kind }) => approvedCheckKinds.has(kind)).map(({ command }) => command),
+        ...open.project.store.approvedCommands(),
+      ]);
+      const targets = singleCommand
+        ? (allowed.has(singleCommand) ? [singleCommand] : (() => { throw new AgentError("Only recorded checks or approved project commands can be run here."); })())
+        : recorded.filter(({ kind }) => approvedCheckKinds.has(kind)).map(({ command }) => command);
+      if (!targets.length) throw new AgentError("No recorded checks are available for this project. Import the code map first.");
+      const lineEndings = await lineEndingSettings(open.project.checkout, open.project.paths.hooks);
+      const scratch = privateDirectory(join(open.project.paths.tmp, open.record.name));
+      const shellEnv = scrubbedShellEnvironment({ home: open.project.paths.home, tmp: scratch, gitConfig: open.project.paths.gitConfig, lineEndings },
+        this.#options.sourceEnv);
+      const shell = this.#options.shellPath ?? (process.platform === "win32" ? "cmd.exe" : "/bin/sh");
+      const actor = resolveActor();
+      for (const command of targets) {
+        if (publishingCommand(command)) continue;
+        const startedAt = performance.now();
+        const argv = process.platform === "win32" ? [shell, "/d", "/s", "/c", command] : [shell, "-c", command];
+        const child = Bun.spawn(argv, {
+          cwd: open.record.worktree,
+          env: shellEnv,
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const timeout = setTimeout(() => child.kill(), 120_000);
+        let stdoutText = "";
+        let stderrText = "";
+        let exitCode = -1;
+        try {
+          [stdoutText, stderrText, exitCode] = await Promise.all([
+            new Response(child.stdout).text(),
+            new Response(child.stderr).text(),
+            child.exited,
+          ]);
+        } finally {
+          clearTimeout(timeout);
+        }
+        const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
+        const combined = [stdoutText, stderrText].filter(Boolean).join("\n").split("\n").slice(-200).join("\n");
+        const outputTail = Buffer.byteLength(combined) <= 16_384 ? combined : combined.slice(-16_384);
+        const checkRecord: AgentCheckRecord = {
+          id: randomUUID().slice(0, 16),
+          callId: "user-" + randomUUID().slice(0, 12),
+          command,
+          status: exitCode === 0 ? "passed" : "failed",
+          exitCode,
+          durationMs,
+          outputTail,
+          actor,
+          recordedAt: new Date().toISOString(),
+        };
+        await open.harness.commit(async (tx) => {
+          const doc = await tx.doc(AgentChecksDoc, open.conversation.id);
+          doc.records.push(checkRecord);
+          if (doc.records.length > 50) doc.records = doc.records.slice(-50);
+        }, context);
+      }
+      const checksDoc = await open.harness.snapshot(AgentChecksDoc, open.conversation.id, context);
+      return { checks: checksDoc?.records.map((entry) => ({ ...entry })) ?? [] };
+    });
+  }
+
+  /** Compact older conversation context. */
+  async compact(workspace: string, session: string, instructions?: string): Promise<AgentSessionSummary> {
+    return this.#use(workspace, session, async (open) => {
+      this.#requireConsent(open);
+      await open.conversation.compact(instructions, context);
+      open.harness.resume();
+      return this.#summary(open);
+    });
+  }
+
+  /** Reset conversation context with an optional handoff note. */
+  async reset(workspace: string, session: string, handoff?: string): Promise<AgentSessionSummary> {
+    return this.#use(workspace, session, async (open) => {
+      await open.conversation.reset(handoff, context);
+      return this.#summary(open);
+    });
+  }
+
+  /** Remove a queued follow-up or steer submission before it is placed. */
+  async cancelQueued(workspace: string, session: string, submissionId: string): Promise<{ outcome: string; session: AgentSessionSummary }> {
+    return this.#use(workspace, session, async (open) => {
+      const outcome = await open.harness.abortSubmission(submissionId as never, context, open.conversation.id);
+      return { outcome, session: await this.#summary(open) };
     });
   }
 
@@ -847,9 +1209,12 @@ export class AgentRuntime {
       if (approvals) handles.push(approvals);
       const plan = await open.harness.watchDoc(PlanDoc, open.conversation.id, context);
       if (plan) handles.push(plan);
+      const checksDoc = await open.harness.watchDoc(AgentChecksDoc, open.conversation.id, context);
+      if (checksDoc) handles.push(checksDoc);
       const snapshot = {
         ...stream.snapshot, session: await this.#summary(open),
         approvals: approvals?.value?.approvals ?? [], plan: plan?.value ?? null,
+        checks: checksDoc?.value?.records ?? [],
       };
       return {
         snapshot,
@@ -857,10 +1222,11 @@ export class AgentRuntime {
           const status = async () => { if (!released) send("session", await this.#summary(open)); };
           stream.start(async (events) => {
             send("events", events);
-            if (events.some(({ type }) => type === "run_start" || type === "run_end" || type === "snapshot")) await status();
+            if (events.some(({ type }) => type === "run_start" || type === "run_end" || type === "snapshot" || type === "tool_execution_end")) await status();
           });
           approvals?.start(async (value) => { send("approvals", value?.approvals ?? []); await status(); });
-          plan?.start(async (value) => send("plan", value));
+          plan?.start(async (value) => { send("plan", value); await status(); });
+          checksDoc?.start(async (value) => { send("checks", value?.records ?? []); await status(); });
         },
         closed: stream.closed.then(() => undefined),
         stop: release,

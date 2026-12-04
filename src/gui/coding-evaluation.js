@@ -2,6 +2,47 @@
 (function () {
   'use strict';
 
+
+  function stopStreamHandle(stop) {
+    if (typeof stop === 'function') stop();
+  }
+  function openCodingSse(url, headers, onEvent, isStopped) {
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    fetch(url, { method: 'GET', headers: Object.assign({ accept: 'text/event-stream' }, headers), cache: 'no-store', signal: controller.signal })
+      .then(async (res) => {
+        if (!res.ok || !res.body) return;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+        let ev = 'message';
+        let lines = [];
+        const flush = () => {
+          if (!lines.length) return;
+          const raw = lines.join('\n');
+          const name = ev;
+          ev = 'message';
+          lines = [];
+          if (isStopped() || controller.signal.aborted) { stop(); return; }
+          try { onEvent(name, JSON.parse(raw)); } catch (_) {}
+        };
+        for (;;) {
+          const chunk = await reader.read();
+          if (chunk.done || isStopped()) break;
+          buf += decoder.decode(chunk.value, { stream: true });
+          const parts = buf.split(/\r?\n/);
+          buf = parts.pop() || '';
+          for (const line of parts) {
+            if (line === '') flush();
+            else if (line.startsWith('event:')) ev = line.slice(6).trim();
+            else if (line.startsWith('data:')) lines.push(line.slice(5).trimStart());
+          }
+        }
+      })
+      .catch(() => {});
+    return stop;
+  }
+
   const strategyLabels = { files: 'Explicit files', lexical: 'Lexical', indexed: 'Indexed profile', packages: 'Package reviews' };
   const decisions = { accepted: 'Accepted', changes_requested: 'Changes requested' };
   const queueLabels = { ready: 'Ready to review', awaiting: 'Awaiting another member', reviewed: 'Reviewed', all: 'All attempts' };
@@ -553,13 +594,32 @@
     }
 
     function schedule() {
-      clearTimeout(timer);
-      if (visible() && active()) timer = setTimeout(refresh, 1000);
+      if (!visible() || !active()) { stopStreamHandle(timer); timer = null; return; }
+      if (timer) return;
+      if (window.okbWork && typeof window.okbWork.subscribeProject === 'function') {
+        timer = window.okbWork.subscribeProject((evName, data) => {
+          if (!visible()) { stopStreamHandle(timer); timer = null; return; }
+          if (evName === 'project_evaluation' && data) {
+            show(data);
+            if (!active()) { stopStreamHandle(timer); timer = null; }
+          }
+        });
+        return;
+      }
+      const match = /^\/projects\/([a-f0-9-]{36})/.exec(prefix);
+      if (!match) return;
+      const hdrs = window.OKB_TOKEN ? { 'x-okb-token': window.OKB_TOKEN } : {};
+      timer = openCodingSse('/api/coding/stream?project=' + encodeURIComponent(match[1]), hdrs, (evName, data) => {
+        if (evName === 'project_evaluation' && data && visible()) {
+          show(data);
+          if (!active()) { stopStreamHandle(timer); timer = null; }
+        }
+      }, () => !visible() || !active());
     }
 
     async function refresh(keepError = false) {
       if (!visible() || reading || changing) return;
-      clearTimeout(timer);
+      stopStreamHandle(timer); timer = null;
       const current = ++readGeneration;
       reading = true;
       controls();
@@ -584,7 +644,7 @@
 
     async function change(body) {
       if (!visible() || changing) return;
-      clearTimeout(timer);
+      stopStreamHandle(timer); timer = null;
       ++readGeneration;
       reading = false;
       changing = true;
@@ -610,7 +670,7 @@
     panel.addEventListener('toggle', () => {
       if (visible()) void refresh();
       else {
-        clearTimeout(timer);
+        stopStreamHandle(timer); timer = null;
         ++readGeneration;
         reading = false;
         requestError.textContent = '';

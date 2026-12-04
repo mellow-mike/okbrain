@@ -36,8 +36,17 @@ budget baselines. Each phase is one pull request.
   GitHub token routes under `/api/github-token`. Mac first-launch fallback
   moved to `~/okbrain` with updated File menu names, plus
   `scripts/measure-interface.ts`.
-- [ ] Phase 3: Work interface. Sidebar, thread, composer, inline approvals,
-  Changes, Checks, Commands, Context, consent, More, and New project.
+- [x] Phase 3: Work interface. New `src/gui/work.js`, `src/gui/work-more.js`,
+  and `src/gui/work.css` on-demand route modules with project-grouped sidebar
+  (filter, inline rename, archive, Quick sessions), 100 ms-batched streaming
+  thread (Normal/Detailed views, lazy row expansion, inline command approvals
+  and proposed plans), composer with `@`/`/` menus and control popovers,
+  Changes/Checks/Commands/Context right pane (custom unified diff renderer,
+  line comments, inline Apply and Create pull request), New project (From GitHub
+  with saved token and Local folder picker), Consent, Delete confirmation, and
+  lazy Work More right-pane views. Added owner saved-key fallback, defaulted
+  project title/folders/model, `/api/coding/agent/{publish,checks,consent,compact,reset,cancel-queued}`,
+  and unified SSE streaming removing Work/import/evaluation/standalone polling.
 - [ ] Phase 4: Knowledge interface. Five sidebar items, one Ask and Note
   composer, the right pane, and a search index built after the first save.
 - [ ] Phase 5: keyboard, 375 px, theme, and reduced-motion pass. Delete unused
@@ -1023,6 +1032,31 @@ Capture anything not yet placed in a stage; promote into a stage when picked up.
 ## Progress Log
 
 Newest first. Each entry records changes and the next work.
+- 2026-12-04 — Completed Phase 3 (Work interface): built `src/gui/work.js`,
+  `src/gui/work-more.js`, and `src/gui/work.css` on demand behind the Phase 2
+  shell (keeping `coding-team.html` on `coding.js` without agent controls).
+  Added project-grouped Work sidebar with filter (`/`), inline rename, archive,
+  and Quick sessions; 100 ms-batched SSE streaming thread with Normal/Detailed
+  toggle, lazy row detail expansion, inline command approval cards (focus +
+  window title announcement + inline Deny note), and Plan approval cards;
+  composer with `@` file menu (`Cmd/Ctrl+P`), `/` slash commands, steer/queue
+  (`Enter`/`Alt+Enter`), description popovers, and context ring; four-tab
+  inspector right pane (**Changes** with custom unified diff renderer, line
+  comments, inline **Apply to my checkout** and **Create pull request**,
+  **Checks** with agent + user runs, read-only **Commands**, and **Context**);
+  New project (From GitHub using the saved per-user token + Local folder
+  browser + macOS panel route), Consent, and Delete confirmation dialogs; and
+  lazy Work **More** right-pane views. Backend gained owner fallback to saved
+  per-user provider keys (preserving team token isolation), defaulted project
+  title/folders/model, saved-token GitHub checkout, owner-only
+  `/api/coding/agent/{publish,checks,consent,compact,reset,cancel-queued}`,
+  durable apply/PR receipts, and unified SSE streaming eliminating the 5
+  Work/import/evaluation/standalone polling loops. Verified with typecheck,
+  full `bun test`, compiled `bin/okb` Chromium measurements (Work 1-project
+  render 24 ms vs 98 ms baseline, 338 DOM nodes vs 856, 1 primary button vs 3,
+  0 overflows/unnamed/small targets/page errors/idle requests, Home startup
+  359,420 B), and full faux-provider Chromium E2E including 500-step stream
+  scroll (0 long tasks > 50 ms). Next: Phase 4 (Knowledge interface).
 - 2026-12-04 — Completed Phase 2 (shared shell and setup): replaced the
   workspace rail with the responsive three-column shell (`>= 1200 px`,
   overlaying right pane at `800–1199 px`, sidebar drawer and full-screen pane

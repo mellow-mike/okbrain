@@ -116,9 +116,21 @@ function requestOf(input: Input): string {
 export class StandaloneCodingControl {
   #runs = new Map<string, { view: ActiveRun; abort: AbortController; done: Promise<void> }>();
   #gates = new Map<string, Promise<void>>();
-  #imports = new RepositoryImports();
+  #imports = new RepositoryImports((workspace, view) => this.#emit("import", { workspace, ...view }));
+  #listeners = new Set<(event: string, data: unknown) => void>();
   #closed = false;
   constructor(private readonly dependencies: Dependencies = {}) {}
+
+  subscribe(listener: (event: string, data: unknown) => void): () => void {
+    this.#listeners.add(listener);
+    return () => { this.#listeners.delete(listener); };
+  }
+
+  #emit(event: string, data: unknown): void {
+    for (const listener of this.#listeners) {
+      try { listener(event, data); } catch { /* listener closed */ }
+    }
+  }
 
   async close(): Promise<void> {
     this.#closed = true;
@@ -394,9 +406,9 @@ export class StandaloneCodingControl {
     const done = Promise.resolve().then(async () => {
       try {
         const receipt = await run(abort.signal, {
-          admitted: () => { view.admitted = true; },
-          liveAnswer: (answer) => { view.liveAnswer = answer; },
-          taskProgress: (progress) => { view.taskProgress = progress; },
+          admitted: () => { view.admitted = true; this.#emit("run", { ...view }); },
+          liveAnswer: (answer) => { view.liveAnswer = answer; this.#emit("run", { ...view }); },
+          taskProgress: (progress) => { view.taskProgress = progress; this.#emit("run", { ...view }); },
         });
         view.status = receipt.status;
       } catch (error) {
@@ -407,6 +419,7 @@ export class StandaloneCodingControl {
         view.liveAnswer = undefined;
         view.taskProgress = undefined;
         if (abort.signal.aborted) view.cancelled = true;
+        this.#emit("run", { ...view });
         // Keep recent failures available for polling. Settled requests are also in Pi storage.
         if (this.#runs.size > 64) {
           for (const [session, run] of this.#runs) {

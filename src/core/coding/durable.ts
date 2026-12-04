@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { chmod, lstat, mkdir, open, readdir, realpath, stat, unlink } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { gatewayEnvironment } from "../ai/local-keys.ts";
 import { dataDir } from "../config.ts";
 import { ensureExtensionCapableSqlite } from "../engine/custom-sqlite.ts";
 import { approvedSourceLookupEnabled, approvedSourceTool } from "./approved-source-tool.ts";
@@ -463,11 +464,11 @@ export async function previewCodingAttachments(workspace: string, paths: string[
 }
 
 export function codingCredential(provider: CodingProvider, dependencies: CodingDependencies): string | undefined {
-  return (dependencies.apiKey ?? (dependencies.allowEnvKey !== false ? process.env[providers[provider].key] : undefined))?.trim() || undefined;
+  return (dependencies.apiKey ?? (dependencies.allowEnvKey !== false ? gatewayEnvironment()[providers[provider].key] : undefined))?.trim() || undefined;
 }
 
 function otherProviderKey(provider: CodingProvider, dependencies: CodingDependencies): string | undefined {
-  return (dependencies.routeKeys?.[provider] ?? (dependencies.allowEnvKey !== false ? process.env[providers[provider].key] : undefined))?.trim() || undefined;
+  return (dependencies.routeKeys?.[provider] ?? (dependencies.allowEnvKey !== false ? gatewayEnvironment()[providers[provider].key] : undefined))?.trim() || undefined;
 }
 
 function hasRouteCredential(name: string, provider: CodingProvider, dependencies: CodingDependencies): boolean {
@@ -503,6 +504,7 @@ export function listCodingModels(injected?: Models) {
     label: codingProviderLabel(provider),
     models: catalog.getModels(provider).map((model) => ({
       id: model.id, name: model.name, thinkingLevels: getSupportedThinkingLevels(model),
+      ...(typeof model.contextWindow === "number" ? { contextWindow: model.contextWindow } : {}),
     })),
   }));
 }

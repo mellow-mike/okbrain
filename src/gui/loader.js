@@ -14,9 +14,14 @@
       ready: function () { return Boolean(window.cytoscape && window.okbGraphView); },
     },
     work: {
+      styles: ['/gui/work.css'],
+      scripts: ['/gui/work.js'],
+      ready: function () { return Boolean(window.okbWork); },
+    },
+    'work-more': {
       styles: ['/gui/coding.css'],
-      scripts: ['/gui/github.js', '/gui/coding-evaluation.js', '/gui/coding-standalone.js', '/gui/coding.js'],
-      ready: function () { return Boolean(window.okbCoding); },
+      scripts: ['/gui/github.js', '/gui/coding-evaluation.js', '/gui/coding-standalone.js', '/gui/work-more.js'],
+      ready: function () { return Boolean(window.okbWorkMore); },
     },
     sources: {
       scripts: ['/gui/notion.js', '/gui/live-sources.js'],

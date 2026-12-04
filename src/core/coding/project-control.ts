@@ -3,8 +3,9 @@ import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
 import { lstat, realpath, rm } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { dataDir, resolveActor } from "../config.ts";
+import { savedUserGitHubToken } from "../github-token.ts";
 import { ensureExtensionCapableSqlite } from "../engine/custom-sqlite.ts";
 import { log } from "../log.ts";
 import {
@@ -323,7 +324,8 @@ export class CodingProjectControl {
   #providerCheckInFlight: AbortController | undefined;
   #checkoutInFlight: AbortController | undefined;
   readonly #benchmarkStates = new Map<string, RetrievalBenchmarkState>();
-  readonly #imports = new RepositoryImports();
+  readonly #imports = new RepositoryImports((projectId, view) => this.#emit(projectId, "import", view));
+  readonly #listeners = new Map<string, Set<(event: string, data: unknown) => void>>();
   #activeBenchmark: { project: string; cancel: AbortController; promise: Promise<void> } | undefined;
   readonly #gates = new Map<string, Promise<void>>();
   readonly #requests = new Set<Promise<unknown>>();
@@ -488,6 +490,46 @@ export class CodingProjectControl {
     }
   }
 
+  subscribe(projectId: string, listener: (event: string, data: unknown) => void): () => void {
+    let listeners = this.#listeners.get(projectId);
+    if (!listeners) {
+      listeners = new Set();
+      this.#listeners.set(projectId, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      listeners?.delete(listener);
+      if (listeners && listeners.size === 0) this.#listeners.delete(projectId);
+    };
+  }
+
+  #emit(projectId: string, event: string, data: unknown): void {
+    const listeners = this.#listeners.get(projectId);
+    if (!listeners) return;
+    for (const listener of listeners) {
+      try { listener(event, data); } catch { /* listener closed */ }
+    }
+  }
+
+  ownerProjects(): Array<{ id: string; title: string; workspace: string; provider: CodingProvider; model: string }> {
+    if (this.#closing) return [];
+    return this.#all<ProjectRow>("SELECT * FROM projects ORDER BY created DESC").map((row) => ({
+      id: row.id, title: row.title, workspace: row.workspace, provider: row.provider, model: row.model,
+    }));
+  }
+
+  projectGitHubTokens(workspace: string): { repository: string | null; contentsToken: string | null; pullToken: string | null } | null {
+    if (this.#closing) return null;
+    const project = this.#get<ProjectRow>("SELECT * FROM projects WHERE workspace = ? ORDER BY created DESC LIMIT 1", workspace);
+    if (!project) return null;
+    const bound = this.#get<GitHubRow>("SELECT remote, repository, token FROM github_projects WHERE project = ?", project.id);
+    return {
+      repository: bound?.repository ?? null,
+      contentsToken: this.#githubContentsToken(project.id),
+      pullToken: this.#githubPublishToken(project.id),
+    };
+  }
+
   async close() {
     this.#closing = true;
     clearInterval(this.#retentionTimer);
@@ -608,7 +650,7 @@ export class CodingProjectControl {
     if (!actor.owner) throw new ProjectControlError("GitHub checkout setup is available to the local okbrain operator.", 403);
     const writable = () => !this.#closing && canWrite();
     if (!writable()) throw new ProjectControlError("Open a writable brain to prepare a GitHub checkout.", 403);
-    const fields = benchmark ? ["approved", "commit"] : ["url", "branch", "login", "token", "approved"];
+    const fields = benchmark ? ["approved", "commit"] : ["url", "branch", "login", "token", "useSavedToken", "approved"];
     if (body.approved !== true || Object.keys(body).some((key) => !fields.includes(key)))
       throw new ProjectControlError(benchmark ? "Confirm the pinned Vite revision before preparing a checkout."
         : "Confirm the GitHub repository and branch before preparing a checkout.");
@@ -619,7 +661,13 @@ export class CodingProjectControl {
     const cancel = new AbortController();
     const deadline = AbortSignal.timeout(50_000);
     const signal = AbortSignal.any([cancel.signal, deadline]);
-    const { url, branch, login, token } = body;
+    let { url, branch, login, token } = body;
+    if (!benchmark && body.useSavedToken === true && token === undefined) {
+      const savedToken = savedUserGitHubToken();
+      if (!savedToken) throw new ProjectControlError("Add a fine-grained GitHub token in Settings -> Connections first.", 409);
+      token = savedToken.token;
+      if (login === undefined && savedToken.login) login = savedToken.login;
+    }
     const input = benchmark ? { url: pinned.origin, tag: { name: pinned.tag, commit: pinned.commit } } : { url, branch, login, token };
     this.#checkoutInFlight = cancel;
     try {
@@ -639,12 +687,48 @@ export class CodingProjectControl {
     }
   }
 
+  #defaultModel(requestedProvider?: string): { provider: CodingProvider; model: string } {
+    const allProviders = listCodingModels(this.#models);
+    const preferred: Record<string, string[]> = {
+      openai: ["gpt-5-mini", "gpt-5.4", "gpt-4.1-mini"],
+      anthropic: ["claude-sonnet-4-6", "claude-sonnet-4-5"],
+      google: ["gemini-2.5-flash", "gemini-3.5-flash-lite"],
+      openrouter: ["openai/gpt-5-mini", "anthropic/claude-sonnet-4.5"],
+    };
+    const pick = (entry: (typeof allProviders)[number]) => {
+      for (const candidate of preferred[entry.provider] ?? []) {
+        const hit = entry.models.find((item) => item.id === candidate);
+        if (hit) return { provider: entry.provider, model: hit.id };
+      }
+      if (entry.models[0]) return { provider: entry.provider, model: entry.models[0].id };
+      return null;
+    };
+    if (requestedProvider) {
+      const entry = allProviders.find((item) => item.provider === requestedProvider);
+      const chosen = entry ? pick(entry) : null;
+      if (chosen) return chosen;
+      throw new ProjectControlError("Choose an available Pi model.");
+    }
+    for (const entry of allProviders) {
+      if (entry.models.length && hasCodingCredential(entry.provider, { models: this.#models })) {
+        const chosen = pick(entry);
+        if (chosen) return chosen;
+      }
+    }
+    for (const entry of allProviders) {
+      const chosen = pick(entry);
+      if (chosen) return chosen;
+    }
+    throw new ProjectControlError("Choose an available Pi model.");
+  }
+
   async #addProject(body: Json, actor: Actor, canWrite: () => boolean) {
     this.#requireOwner(actor);
-    const title = field(body, "title", 128);
     const path = field(body, "workspace", 4096);
     if (!isAbsolute(path)) throw new ProjectControlError("Enter the absolute path of the repository or workspace on this computer.");
     const workspace = await canonicalWorkspace(path);
+    const defaultTitle = basename(workspace).replace(/[\x00-\x1f\x7f]/gu, "").trim().slice(0, 128) || "Project";
+    const title = body.title === undefined ? defaultTitle : field(body, "title", 128);
     const scopes = [...new Set(stringList(body.scopes ?? ["."], 8).map(relativeScope))];
     if (!scopes.length) throw new ProjectControlError("Choose at least one permitted directory.");
     for (const scope of scopes) {
@@ -653,8 +737,19 @@ export class CodingProjectControl {
       if (canonical !== absolute || !(await lstat(absolute)).isDirectory() || excludedPath(`${scope}/source.txt`))
         throw new ProjectControlError(`Permitted directory ${scope} must exist inside the workspace without symlinks.`);
     }
-    const provider = field(body, "provider", 24);
-    const model = field(body, "model");
+    let provider: string;
+    let model: string;
+    if (body.provider === undefined && body.model === undefined) {
+      const picked = this.#defaultModel();
+      provider = picked.provider;
+      model = picked.model;
+    } else if (body.model === undefined) {
+      provider = field(body, "provider", 24);
+      model = this.#defaultModel(provider).model;
+    } else {
+      provider = field(body, "provider", 24);
+      model = field(body, "model");
+    }
     const catalog = listCodingModels(this.#models).find((entry) => entry.provider === provider)?.models.find((entry) => entry.id === model);
     if (!catalog) throw new ProjectControlError("Choose an available Pi model.");
     const thinking = body.thinking === undefined ? null : field(body, "thinking", 12) as ModelThinkingLevel;
@@ -916,6 +1011,7 @@ export class CodingProjectControl {
         status, error, now(), project, run.session, run.requestId);
       this.#audit(project, status, actor.id, run.session, run.requestId);
     })();
+    this.#emit(project, "run", { session: run.session, requestId: run.requestId, status, error });
   }
 
   #auditAdmitted(project: string, run: { session: string; requestId: string }, actor: Actor) {
@@ -934,8 +1030,8 @@ export class CodingProjectControl {
     const dependencies = this.#dependencies(project, actor);
     const progress: NonNullable<Running["progress"]> = { session: run.session, requestId: run.requestId, prompt: run.prompt };
     const admitted = () => this.#auditAdmitted(project.id, run, actor);
-    const liveAnswer = (answer: CodingLiveAnswer | undefined) => { progress.answer = answer; };
-    const taskProgress = (tasks: CodingTaskProgress | undefined) => { progress.tasks = tasks; };
+    const liveAnswer = (answer: CodingLiveAnswer | undefined) => { progress.answer = answer; this.#emit(project.id, "run", { session: run.session, requestId: run.requestId, status: "running", progress }); };
+    const taskProgress = (tasks: CodingTaskProgress | undefined) => { progress.tasks = tasks; this.#emit(project.id, "run", { session: run.session, requestId: run.requestId, status: "running", progress }); };
     let stop: (() => void) | undefined;
     let result: Promise<"done" | "unanswered">;
     try {
@@ -1625,7 +1721,9 @@ export class CodingProjectControl {
     signal: AbortSignal, canWrite: () => boolean) {
     const publish = (state: Partial<RetrievalBenchmarkState>) => {
       const current = this.#benchmarkStates.get(project.id)!;
-      this.#benchmarkStates.set(project.id, { ...current, ...state });
+      const next = { ...current, ...state };
+      this.#benchmarkStates.set(project.id, next);
+      this.#emit(project.id, "evaluation", next);
     };
     const requireWrite = () => {
       signal.throwIfAborted();

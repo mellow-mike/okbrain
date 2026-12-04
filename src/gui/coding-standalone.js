@@ -4,6 +4,47 @@
 
   const prefix = '/standalone';
   const esc = window.okbRender.esc;
+
+  function stopStreamHandle(stop) {
+    if (typeof stop === 'function') stop();
+  }
+  function openCodingSse(url, headers, onEvent, isStopped) {
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    fetch(url, { method: 'GET', headers: Object.assign({ accept: 'text/event-stream' }, headers), cache: 'no-store', signal: controller.signal })
+      .then(async (res) => {
+        if (!res.ok || !res.body) return;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+        let ev = 'message';
+        let lines = [];
+        const flush = () => {
+          if (!lines.length) return;
+          const raw = lines.join('\n');
+          const name = ev;
+          ev = 'message';
+          lines = [];
+          if (isStopped() || controller.signal.aborted) { stop(); return; }
+          try { onEvent(name, JSON.parse(raw)); } catch (_) {}
+        };
+        for (;;) {
+          const chunk = await reader.read();
+          if (chunk.done || isStopped()) break;
+          buf += decoder.decode(chunk.value, { stream: true });
+          const parts = buf.split(/\r?\n/);
+          buf = parts.pop() || '';
+          for (const line of parts) {
+            if (line === '') flush();
+            else if (line.startsWith('event:')) ev = line.slice(6).trim();
+            else if (line.startsWith('data:')) lines.push(line.slice(5).trimStart());
+          }
+        }
+      })
+      .catch(() => {});
+    return stop;
+  }
+
   const statusLabels = {
     running: 'Running', interrupted: 'Interrupted', queued: 'Interrupted', placed: 'Interrupted',
     done: 'Ready to review', unanswered: 'Unanswered', failed: 'Could not start', cancelled: 'Cancelled',
@@ -221,7 +262,7 @@
       if (next === current) return;
       current = next;
       ++revision;
-      clearTimeout(timer);
+      stopStreamHandle(timer);
       busy = '';
       state = undefined;
       info.replaceChildren();
@@ -232,7 +273,7 @@
     }
 
     async function run(input, message = '') {
-      clearTimeout(timer);
+      stopStreamHandle(timer);
       if (busy || !current || detached()) return;
       const version = revision;
       busy = input.action;
@@ -253,7 +294,12 @@
         if (version === revision) {
           busy = '';
           controls();
-          if (panel.open && isRunning() && !detached()) timer = setTimeout(refresh, 700);
+          if (panel.open && isRunning() && !detached()) {
+            stopStreamHandle(timer); timer = null;
+            timer = openCodingSse('/api/coding/standalone/events', { 'x-okb-token': window.OKB_TOKEN }, (evName) => {
+              if (evName === 'import' && panel.open && !detached()) void refresh();
+            }, () => detached() || !panel.open);
+          }
         }
       }
     }
@@ -266,7 +312,7 @@
       if (!readonly && !busy && (input.action === 'cancel' || !isRunning())) return run(input, message);
     }
 
-    panel.addEventListener('toggle', () => { if (panel.open) void refresh(); else clearTimeout(timer); });
+    panel.addEventListener('toggle', () => { if (panel.open) void refresh(); else stopStreamHandle(timer); });
     refreshButton.addEventListener('click', refresh);
     cancel?.addEventListener('click', () => void mutate({ action: 'cancel' }));
     importForm?.addEventListener('submit', (event) => {
@@ -773,7 +819,7 @@
     }
 
     async function inspect() {
-      clearTimeout(timer);
+      stopStreamHandle(timer);
       const current = ++generation;
       if (detached() || (deleting && sessionName)) return;
       if (!sessionName) {
@@ -805,7 +851,12 @@
         }
         showRequests(requests);
         showInspection(result, result.pi?.pendingRequestIds.includes(requestId) === true);
-        if (running) timer = setTimeout(inspect, 1200);
+        if (running) {
+          stopStreamHandle(timer); timer = null;
+          timer = openCodingSse('/api/coding/standalone/events', { 'x-okb-token': window.OKB_TOKEN }, (evName) => {
+            if (evName === 'run' && !detached() && current === generation) void inspect();
+          }, () => detached() || current !== generation);
+        }
       } catch (error) {
         if (detached() || current !== generation) return;
         pendingWork = true;
@@ -872,7 +923,7 @@
       deleteInput.value = '';
       requestId = '';
       ++generation;
-      clearTimeout(timer);
+      stopStreamHandle(timer);
       showRequests([]);
       inspectEl.replaceChildren();
       inspected = undefined;

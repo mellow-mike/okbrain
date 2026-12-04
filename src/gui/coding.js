@@ -5,6 +5,47 @@
   const esc = window.okbRender.esc;
   const workspaceDrawer = window.okbRender.workspaceDrawer;
   const codingPath = '/api/coding';
+
+  function stopStreamHandle(stop) {
+    if (typeof stop === 'function') stop();
+  }
+  function openCodingSse(url, headers, onEvent, isStopped) {
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    fetch(url, { method: 'GET', headers: Object.assign({ accept: 'text/event-stream' }, headers), cache: 'no-store', signal: controller.signal })
+      .then(async (res) => {
+        if (!res.ok || !res.body) return;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+        let ev = 'message';
+        let lines = [];
+        const flush = () => {
+          if (!lines.length) return;
+          const raw = lines.join('\n');
+          const name = ev;
+          ev = 'message';
+          lines = [];
+          if (isStopped() || controller.signal.aborted) { stop(); return; }
+          try { onEvent(name, JSON.parse(raw)); } catch (_) {}
+        };
+        for (;;) {
+          const chunk = await reader.read();
+          if (chunk.done || isStopped()) break;
+          buf += decoder.decode(chunk.value, { stream: true });
+          const parts = buf.split(/\r?\n/);
+          buf = parts.pop() || '';
+          for (const line of parts) {
+            if (line === '') flush();
+            else if (line.startsWith('event:')) ev = line.slice(6).trim();
+            else if (line.startsWith('data:')) lines.push(line.slice(5).trimStart());
+          }
+        }
+      })
+      .catch(() => {});
+    return stop;
+  }
+
   const defaultModels = { openai: 'gpt-5-mini', anthropic: 'claude-sonnet-4-6', google: 'gemini-3.5-flash-lite' };
   let teamToken = null;
 
@@ -2498,7 +2539,7 @@
     }
 
     async function refresh(focusResult = false) {
-      clearTimeout(timer);
+      stopStreamHandle(timer); timer = null;
       const current = ++generation;
       try {
         const rows = await coding(prefix + '/runs');
@@ -2543,7 +2584,13 @@
           const branchButton = initialRun === selected && !branchPanel?.hidden ? branchPanel?.querySelector('[data-branch-start]') : null;
           (branchButton || heading)?.focus();
         }
-        if ((active || opened?.status === 'running') && current === generation && !detached()) timer = setTimeout(refresh, 1200);
+        if ((active || opened?.status === 'running') && current === generation && !detached()) {
+          stopStreamHandle(timer); timer = null;
+          const hdrs = teamToken ? { authorization: 'Bearer ' + teamToken } : { 'x-okb-token': window.OKB_TOKEN };
+          timer = openCodingSse(codingPath + '/stream?project=' + encodeURIComponent(project.id), hdrs, (evName) => {
+            if (evName === 'project_run' && current === generation && !detached()) void refresh();
+          }, () => detached() || current !== generation);
+        }
       } catch (error) {
         if (!detached() && current === generation) report(feedback, error);
       }
@@ -2828,8 +2875,13 @@
         skill.title + ' · ' + skill.state + (skill.shown + skill.withheld
           ? ' · accepted ' + skill.shownAccepted + ' of ' + skill.shown + ' when sent, ' + skill.withheldAccepted + ' of ' + skill.withheld + ' when withheld' : '')))] : []));
       lesson.querySelector('button').disabled = readonly || !state.imported;
-      clearTimeout(timer);
-      if (running && !isDetached()) timer = setTimeout(refresh, 1000);
+      stopStreamHandle(timer); timer = null;
+      if (running && !isDetached()) {
+        const hdrs = teamToken ? { authorization: 'Bearer ' + teamToken } : { 'x-okb-token': window.OKB_TOKEN };
+        timer = openCodingSse(codingPath + '/stream?project=' + encodeURIComponent(project.id), hdrs, (evName) => {
+          if (evName === 'project_import' && !isDetached()) void refresh();
+        }, () => isDetached());
+      }
     }
 
     async function refresh() {
