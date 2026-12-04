@@ -1,6 +1,7 @@
 // The command policy. A hook on Pi's tool task checks every call before its
-// intent is recorded: file tool paths against the confinement, and commands
-// against the project's policy. A command that needs an answer waits, with a
+// intent is recorded: that the project's consent still covers the session,
+// file tool paths against the confinement, and commands against the project's
+// policy, each as it is now. A command that needs an answer waits, with a
 // pending approval in the conversation's own document, until the user decides
 // or the run stops. A restart runs the hook again, which finds the same
 // approval and waits for the same answer, so nothing runs without one.
@@ -55,8 +56,10 @@ export interface PolicyOptions {
   confinement: Confinement;
   /** The project's policy as it is now, so a stricter choice applies at once. */
   policy: () => CommandPolicy;
+  /** Whether the project's consent as it is now still covers this session's provider and model. */
+  covered: () => boolean;
   /** Whether this exact command may run without asking. */
-  approved: (command: string) => boolean;
+  approved: (command: string) => boolean | Promise<boolean>;
   /** The isolated copy's branch, shown with each approval. */
   folder: string;
   now?: () => Date;
@@ -79,6 +82,8 @@ export function policyExtension(options: PolicyOptions) {
 }
 
 async function checkCall(call: ToolCall, api: HookApi, context: Context, options: PolicyOptions) {
+  if (!options.covered())
+    return { block: "okbrain stopped this call: the project's consent no longer covers this session's provider and model. The user can start a new task." };
   const access: PathAccess | undefined = call.name === "read" ? "read" : call.name === "write" || call.name === "edit" ? "write" : undefined;
   if (access) {
     const path = call.arguments.path;
@@ -98,7 +103,7 @@ async function checkCall(call: ToolCall, api: HookApi, context: Context, options
   const policy = options.policy();
   if (policy === "automatic")
     return { block: "Automatic commands need the container worker, which is not set up. Ask the user to choose Ask before commands." };
-  if (options.approved(command)) return undefined;
+  if (await options.approved(command)) return undefined;
   const reason = typeof call.arguments.reason === "string" ? call.arguments.reason.trim().slice(0, 300) || null : null;
   const approval = await awaitApproval(api, call.id, command, reason, context, options);
   if (approval.decision === "allow-once" || approval.decision === "allow-always") return undefined;

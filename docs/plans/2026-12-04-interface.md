@@ -124,6 +124,8 @@ still change at sign-off.
 10. **Consent waits for the first task.** Setup does not show the consent
     screen. A new provider, model, or folder list, or a looser command policy,
     shows it again with the change marked. A stricter policy applies at once.
+    Every session follows the project's consent as it is now, including a
+    running one.
 11. **"Review my last change" needs no command.** The read-only map tools
     gain one more: the last commit's summary and patch, read with an
     argument-array `git` call and a bounded output.

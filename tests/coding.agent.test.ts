@@ -72,7 +72,10 @@ function lastToolResult(context: TranscriptContext): string {
 /** A faux provider that answers request N with step N, counting the assistant messages already in the context. */
 function scripted(script: Script): { models: Models; calls: () => number } {
   const models = createModels();
-  const faux = fauxProvider({ provider: "openai", models: [{ id: "faux-model", contextWindow: 200_000, maxTokens: 8_192 }] });
+  const faux = fauxProvider({ provider: "openai", models: [
+    { id: "faux-model", contextWindow: 200_000, maxTokens: 8_192 },
+    { id: "faux-model-2", contextWindow: 200_000, maxTokens: 8_192 },
+  ] });
   models.setProvider(faux.provider);
   const respond = async (context: TranscriptContext) => {
     const index = context.messages.filter((message) => message.role === "assistant").length;
@@ -85,6 +88,11 @@ function scripted(script: Script): { models: Models; calls: () => number } {
   };
   faux.setResponses(Array.from({ length: 200 }, () => respond));
   return { models, calls: () => faux.state.callCount };
+}
+
+/** A file Git checked out into the copy. The copy follows the user's line-ending settings, so a Windows runner writes CRLF. */
+async function checkedOut(path: string): Promise<string> {
+  return (await readFile(path, "utf8")).replaceAll("\r\n", "\n");
 }
 
 function runtime(models: Models, options: Partial<AgentRuntimeOptions> = {}) {
@@ -125,7 +133,7 @@ test("the agent edits an isolated copy on its own branch and leaves the checkout
     expect(result.session).toMatch(/^fix-the-date-zone-[0-9a-f]{4}$/u);
     expect(result.branch).toBe(`okb/${result.session}`);
     expect(result.worktree.startsWith(join(stateDir, ""))).toBe(true);
-    expect(await readFile(join(result.worktree, "src", "date.ts"), "utf8")).toBe("export const zone = \"UTC\";\n");
+    expect(await checkedOut(join(result.worktree, "src", "date.ts"))).toBe("export const zone = \"UTC\";\n");
     expect(await readFile(join(checkout, "src", "date.ts"), "utf8")).toBe(original);
     expect(git(checkout, "status", "--porcelain")).toBe("");
     expect(git(checkout, "rev-parse", "--abbrev-ref", "HEAD")).toBe(branchBefore);
@@ -188,7 +196,7 @@ test("file tools refuse paths outside the copy, kept files, Git metadata, home p
     expect(results.map(({ text }) => text).join("\n")).toMatch(/secrets, keys, lock files/u);
     expect(results.map(({ text }) => text).join("\n")).toMatch(/Git metadata is not available/u);
     expect(existsSync(join(root, "planted.txt"))).toBe(false);
-    expect(await readFile(join(result.worktree, ".env.example"), "utf8")).toBe("TOKEN=never-share\n");
+    expect(await checkedOut(join(result.worktree, ".env.example"))).toBe("TOKEN=never-share\n");
     expect(git(result.worktree, "status", "--porcelain")).toBe("");
   } finally {
     await agent.close();
@@ -349,6 +357,36 @@ test("the scrubbed shell environment keeps only an allowlist, on POSIX and Windo
   const windows = scrubbedShellEnvironment(paths, { Path: "C:\\Windows", SystemRoot: "C:\\Windows", USERPROFILE: "C:\\Users\\me", GH_TOKEN: "x" }, "win32");
   expect(windows).toMatchObject({ PATH: "C:\\Windows", SystemRoot: "C:\\Windows", USERPROFILE: "/agent/home", TEMP: "/agent/tmp", TMP: "/agent/tmp" });
   expect(Object.keys(windows).some((name) => name.toUpperCase() === "GH_TOKEN")).toBe(false);
+  expect(posix).toMatchObject({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "credential.helper", GIT_CONFIG_VALUE_0: "" });
+  const crlf = scrubbedShellEnvironment({ ...paths, lineEndings: { autocrlf: "true", eol: "crlf" } }, source, "win32");
+  expect(crlf).toMatchObject({ GIT_CONFIG_COUNT: "3", GIT_CONFIG_KEY_0: "credential.helper", GIT_CONFIG_VALUE_0: "",
+    GIT_CONFIG_KEY_1: "core.autocrlf", GIT_CONFIG_VALUE_1: "true", GIT_CONFIG_KEY_2: "core.eol", GIT_CONFIG_VALUE_2: "crlf" });
+});
+
+test("the agent's Git reads line endings as the user's Git checked the copy out", async () => {
+  // A user-level setting, as Git for Windows sets core.autocrlf system-wide. The agent's Git reads neither level.
+  const userConfig = join(root, "user.gitconfig");
+  await writeFile(userConfig, "[core]\n\tautocrlf = true\n");
+  const saved = process.env.GIT_CONFIG_GLOBAL;
+  process.env.GIT_CONFIG_GLOBAL = userConfig;
+  const { models } = scripted([
+    { tool: "bash", args: { command: "git status --porcelain" } },
+    { text: "Status:", echo: true },
+  ]);
+  const agent = runtime(models);
+  try {
+    const waiting = await start(agent, "Show the status");
+    expect(waiting.outcome).toBe("needs-approval");
+    expect(await readFile(join(waiting.worktree, "src", "date.ts"), "utf8")).toBe(original.replace("\n", "\r\n"));
+    const result = await agent.decide({ workspace: checkout, session: waiting.session, approval: waiting.approvals[0]!.id, decision: "allow-once" },
+      { wait: true });
+    expect(result.outcome).toBe("done");
+    for (const file of ["src/date.ts", ".env.example", "config/secrets.json"]) expect(result.text).not.toContain(file);
+  } finally {
+    await agent.close();
+    if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = saved;
+  }
 });
 
 test("a waiting approval survives a restart, and Always allow saves the exact command for the project", async () => {
@@ -442,6 +480,95 @@ test("folders limit what the agent may read and change", async () => {
     expect(source!.text).toContain("export const zone");
   } finally {
     await agent.close();
+  }
+});
+
+test("narrowing the project's folders applies at once to sessions that are already open", async () => {
+  await mkdir(join(checkout, "docs"));
+  await writeFile(join(checkout, "docs", "guide.md"), "Outside the narrowed folders.\n");
+  git(checkout, "add", "--all");
+  git(checkout, "commit", "--quiet", "-m", "Add docs");
+  const { models } = scripted([
+    { text: "Ready." },
+    { tool: "read", args: { path: "docs/guide.md" } },
+    { text: "Read:", echo: true },
+  ]);
+  // One runtime, as in the local server, where a session stays open after its run.
+  const agent = runtime(models);
+  try {
+    const wide = await start(agent, "Wait for the next message");
+    expect(wide.outcome).toBe("done");
+    await expect(start(agent, "Work in src only", { folders: ["src"], consent: false })).rejects.toBeInstanceOf(AgentConsentError);
+    expect((await start(agent, "Work in src only", { folders: ["src"] })).outcome).toBe("done");
+
+    const after = await agent.message({ workspace: checkout, session: wide.session, message: "Read the guide" }, { wait: true });
+    expect(after.outcome).toBe("done");
+    expect(after.text).toContain("this project allows the agent to use only src");
+    expect(after.text).not.toContain("Outside the narrowed folders.");
+  } finally {
+    await agent.close();
+  }
+});
+
+test("a running session stops using tools once the project's consent moves to another model", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const asked = (context: TranscriptContext, text: string) => context.messages.some((message) => message.role === "user"
+    && (typeof message.content === "string" ? message.content : message.content.map((block) => block.type === "text" ? block.text : "").join("")).includes(text));
+  const { models } = scripted([
+    async (context) => {
+      if (!asked(context, "long task")) return { text: "Ready." };
+      await gate;
+      return { tool: "read", args: { path: "src/date.ts" } };
+    },
+    { text: "Read:", echo: true },
+  ]);
+  const agent = runtime(models);
+  try {
+    const running = await agent.start({ workspace: checkout, message: "Run the long task", provider: "openai", model: "faux-model", consent: true },
+      { wait: false });
+    expect(running.outcome).toBe("working");
+    // Another task moves the project's consent to a different model while the first run waits on its model.
+    expect((await start(agent, "Another task", { model: "faux-model-2" })).outcome).toBe("done");
+    release();
+    for (let attempt = 0; attempt < 200 && (await agent.summary(checkout, running.session)).status === "working"; attempt++) await Bun.sleep(50);
+
+    const results = await toolResults(agent, running.session);
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ tool: "read", error: true });
+    expect(results[0]!.text).toContain("no longer covers this session's provider and model");
+    expect(results[0]!.text).not.toContain("export const zone");
+  } finally {
+    release();
+    await agent.close();
+  }
+});
+
+test("a start retried with the same request ID continues its session instead of copying the project again", async () => {
+  const { models, calls } = scripted([{ text: "Started once." }]);
+  let session = "";
+  const agent = runtime(models);
+  try {
+    const first = await start(agent, "Fix the date test", { requestId: "start-1" });
+    expect(first).toMatchObject({ outcome: "done", text: "Started once." });
+    session = first.session;
+    const requests = calls();
+    const retry = await start(agent, "Fix the date test", { requestId: "start-1" });
+    expect(retry).toMatchObject({ session, outcome: "done", text: "Started once." });
+    expect(calls()).toBe(requests);
+    await expect(start(agent, "Fix a different test", { requestId: "start-1" })).rejects.toThrow(/already started session .* for a different task/u);
+  } finally {
+    await agent.close();
+  }
+
+  // A restarted server, or a second CLI run, finds the same session.
+  const restarted = runtime(models);
+  try {
+    expect((await start(restarted, "Fix the date test", { requestId: "start-1" })).session).toBe(session);
+    expect((await restarted.sessions(checkout)).map((summary) => summary.session)).toEqual([session]);
+    expect(git(checkout, "worktree", "list", "--porcelain").match(/^worktree /gmu)).toHaveLength(2);
+  } finally {
+    await restarted.close();
   }
 });
 

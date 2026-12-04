@@ -53,7 +53,7 @@ export interface MapToolOptions {
   base: string;
   hooks: string;
   /** Whether a recorded check runs without asking under the project's policy now. */
-  runsWithoutAsking: (command: string) => boolean;
+  runsWithoutAsking: (command: string) => boolean | Promise<boolean>;
 }
 
 /** Recorded checks for the permitted folders, as exact command lines. */
@@ -64,7 +64,11 @@ export async function recordedChecks(checkout: string, folders: readonly string[
 
 export function mapTools(options: MapToolOptions): ToolRegistration[] {
   const { confinement } = options;
-  const visible = (path: string) => confinement.visible(join(confinement.root, ...path.split("/")));
+  // Each call checks against the folders the project permits at that moment.
+  const visibleNow = () => {
+    const view = confinement.current();
+    return { folders: view.folders, visible: (path: string) => view.visible(join(view.root, ...path.split("/"))) };
+  };
   const search = defineTool({
     name: "map_search",
     description: "Find where to look in the repository map: the files and line ranges most related to a task or search text, and short facts about the packages involved. Returns locations, not source text; read the files you need.",
@@ -73,9 +77,10 @@ export function mapTools(options: MapToolOptions): ToolRegistration[] {
       query: Type.String({ minLength: 1, maxLength: 2048, description: "The task, or a narrower search text such as a symbol or path." }),
     }, { additionalProperties: false }),
     async execute({ query }) {
+      const { folders, visible } = visibleNow();
       try {
         const context = await selectAtlasContext({
-          workspace: options.checkout, query, ...(confinement.folders.includes(".") ? {} : { projects: [...confinement.folders] }),
+          workspace: options.checkout, query, ...(folders.includes(".") ? {} : { projects: [...folders] }),
         }, options.atlas);
         const files = context.manifest.files.filter(({ path }) => visible(path))
           .map(({ path, startLine, endLine, reason }) => `${path}:${startLine}-${endLine}${reason ? ` (${reason})` : ""}`);
@@ -98,10 +103,10 @@ export function mapTools(options: MapToolOptions): ToolRegistration[] {
     replay: "safe",
     parameters: Type.Object({}, { additionalProperties: false }),
     async execute() {
-      const recorded = await recordedChecks(options.checkout, confinement.folders, options.atlas);
+      const recorded = await recordedChecks(options.checkout, visibleNow().folders, options.atlas);
       if (!recorded.length) return { content: [{ type: "text", text: "No checks are recorded. Look in the project's manifest or README for its commands." }] };
-      const lines = recorded.map(({ command, kind, source }) =>
-        `${command}  [${kind}, from ${source.path}:${source.line}${options.runsWithoutAsking(command) ? ", runs without asking" : ""}]`);
+      const lines = await Promise.all(recorded.map(async ({ command, kind, source }) =>
+        `${command}  [${kind}, from ${source.path}:${source.line}${await options.runsWithoutAsking(command) ? ", runs without asking" : ""}]`));
       return { content: [{ type: "text", text: bounded(["Recorded checks:", ...lines].join("\n")) }] };
     },
   });
@@ -111,6 +116,7 @@ export function mapTools(options: MapToolOptions): ToolRegistration[] {
     replay: "safe",
     parameters: Type.Object({}, { additionalProperties: false }),
     async execute() {
+      const { visible } = visibleNow();
       // Names come NUL-separated and unquoted, so each is checked and passed exactly as Git stores it.
       const names = await git(confinement.root, ["show", "--no-renames", "--name-only", "-z", "--format=", options.base, "--"],
         { hooks: options.hooks, maxBytes: 256 * 1024 });

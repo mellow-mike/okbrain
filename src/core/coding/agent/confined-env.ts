@@ -13,6 +13,7 @@ import { realpathSync, statSync } from "node:fs";
 import { lstat, mkdtemp, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { excludedPath } from "../repository-context.ts";
+import type { LineEndings } from "./worktree.ts";
 
 export type PathAccess = "read" | "write";
 
@@ -43,20 +44,34 @@ function inside(parent: string, child: string, fold: boolean): boolean {
 /** The folders a session may use and the checks every tool path passes. */
 export class Confinement {
   readonly root: string;
-  readonly folders: readonly string[];
+  readonly #folders: () => readonly string[];
   readonly #readable: readonly string[];
   readonly #fold: boolean;
 
   /**
    * @param root the isolated copy, already canonical
-   * @param folders copy-relative folders the user permitted; `.` is the whole copy
+   * @param folders copy-relative folders the user permitted; `.` is the whole copy. A function is read at
+   *   every check, so a session follows the project's consent as it is now.
    * @param readable extra canonical folders the agent may read, such as the session's full command output
    */
-  constructor(root: string, folders: readonly string[], options: { readable?: readonly string[]; caseInsensitive?: boolean } = {}) {
+  constructor(root: string, folders: readonly string[] | (() => readonly string[]),
+    options: { readable?: readonly string[]; caseInsensitive?: boolean } = {}) {
     this.root = root;
     this.#fold = options.caseInsensitive ?? caseInsensitivePlatform;
-    this.folders = normaliseFolders(folders);
     this.#readable = options.readable ?? [];
+    if (typeof folders === "function") this.#folders = () => normaliseFolders(folders());
+    else {
+      const fixed = normaliseFolders(folders);
+      this.#folders = () => fixed;
+    }
+  }
+
+  /** The folders permitted now. */
+  get folders(): readonly string[] { return this.#folders(); }
+
+  /** This confinement fixed to the folders permitted now, for checking many paths at once. */
+  current(): Confinement {
+    return new Confinement(this.root, this.folders, { readable: this.#readable, caseInsensitive: this.#fold });
   }
 
   /** Check that each permitted folder is a real folder of the copy, reached without links. */
@@ -78,31 +93,36 @@ export class Confinement {
 
   /** Resolve a tool path against the copy without touching the disk, refusing what can be refused from the text alone. */
   lexical(path: string, access: PathAccess): string {
+    return this.#lexical(path, access, this.folders);
+  }
+
+  #lexical(path: string, access: PathAccess, folders: readonly string[]): string {
     if (path.includes("\0")) throw new PathRefusedError("outside", "okbrain refused a path with a NUL character.", path);
     if (path === "~" || path.startsWith("~/") || path.startsWith("~\\"))
       throw new PathRefusedError("home", `okbrain refused ${path}: the agent can use only files in its isolated copy, not your home folder.`, path);
     if (/^file:/iu.test(path))
       throw new PathRefusedError("outside", `okbrain refused ${path}: use a path inside the isolated copy instead of a file address.`, path);
     const absolute = isAbsolute(path) ? resolve(path) : resolve(this.root, path);
-    this.#checkPlace(absolute, path, access);
+    this.#checkPlace(absolute, path, access, folders);
     return absolute;
   }
 
   /** Resolve and check a tool path, following links on disk. */
   async check(path: string, access: PathAccess): Promise<ConfinedPath> {
-    const absolute = this.lexical(path, access);
+    const folders = this.folders;
+    const absolute = this.#lexical(path, access, folders);
     const canonical = await canonicalise(absolute, path);
-    const relativePath = this.#checkPlace(canonical, path, access);
+    const relativePath = this.#checkPlace(canonical, path, access, folders);
     return { absolute, canonical, relative: relativePath };
   }
 
-  /** Whether a listed entry may be shown to the agent. */
+  /** Whether a listed entry may be shown to the agent. To check many entries, call it on `current()`. */
   visible(path: string): boolean {
-    try { this.#checkPlace(path, path, "read"); return true; }
+    try { this.#checkPlace(path, path, "read", this.folders); return true; }
     catch { return false; }
   }
 
-  #checkPlace(candidate: string, shown: string, access: PathAccess): string {
+  #checkPlace(candidate: string, shown: string, access: PathAccess, folders: readonly string[]): string {
     if (!inside(this.root, candidate, this.#fold)) {
       if (access === "read" && this.#readable.some((folder) => inside(folder, candidate, this.#fold) && candidate !== folder)) return "";
       throw new PathRefusedError("outside", `okbrain refused ${shown}: the agent can use only files in its isolated copy.`, shown);
@@ -113,11 +133,11 @@ export class Confinement {
     const parts = rel.split("/");
     if (parts.some((part) => part.toLowerCase() === ".git"))
       throw new PathRefusedError("git", `okbrain refused ${shown}: Git metadata is not available to the agent.`, shown);
-    if (rel !== "" && !this.folders.includes(".")
-      && !this.folders.some((folder) => this.#fold
+    if (rel !== "" && !folders.includes(".")
+      && !folders.some((folder) => this.#fold
         ? rel.toLowerCase() === folder.toLowerCase() || rel.toLowerCase().startsWith(`${folder.toLowerCase()}/`)
         : rel === folder || rel.startsWith(`${folder}/`)))
-      throw new PathRefusedError("folder", `okbrain refused ${shown}: this project allows the agent to use only ${this.folders.join(", ")}.`, shown);
+      throw new PathRefusedError("folder", `okbrain refused ${shown}: this project allows the agent to use only ${folders.join(", ")}.`, shown);
     if (rel !== "" && excludedPath(rel))
       throw new PathRefusedError("excluded", `okbrain refused ${shown}: secrets, keys, lock files, dependencies, and build output are kept from the agent.`, shown);
     return rel;
@@ -241,7 +261,11 @@ export class ConfinedEnv implements ExecutionEnv {
   fileInfo(path: string, context: Context): Promise<Result<FileInfo, FileError>> { return this.#with(path, "read", (p) => this.#inner.fileInfo(p, context)); }
   async listDir(path: string, context: Context): Promise<Result<FileInfo[], FileError>> {
     const listed = await this.#with(path, "read", (p) => this.#inner.listDir(p, context));
-    return listed.ok ? { ok: true, value: listed.value.filter((entry) => this.confinement.visible(entry.path)) } : listed;
+    if (!listed.ok) return listed;
+    let view: Confinement;
+    try { view = this.confinement.current(); }
+    catch (error) { return err(error instanceof FileError ? error : new FileError("unknown", (error as Error).message, path)); }
+    return { ok: true, value: listed.value.filter((entry) => view.visible(entry.path)) };
   }
   canonicalPath(path: string, context: Context) { return this.#with(path, "read", (p) => this.#inner.canonicalPath(p, context)); }
   exists(path: string, context: Context) { return this.#with(path, "read", (p) => this.#inner.exists(p, context)); }
@@ -268,7 +292,13 @@ export class ConfinedEnv implements ExecutionEnv {
   cleanup(context: Context): Promise<void> { return this.#inner.cleanup(context); }
 }
 
-export interface ShellPaths { home: string; tmp: string; gitConfig: string }
+export interface ShellPaths {
+  home: string;
+  tmp: string;
+  gitConfig: string;
+  /** The user's line-ending settings, so the agent's Git reads the copy as the user's Git checked it out. */
+  lineEndings?: LineEndings;
+}
 
 const sharedNames = ["PATH", "LANG", "LANGUAGE", "SHELL", "USER", "LOGNAME", "TZ"];
 const windowsNames = ["SystemRoot", "SystemDrive", "ComSpec", "PATHEXT", "WINDIR", "OS", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE"];
@@ -298,10 +328,15 @@ export function scrubbedShellEnvironment(paths: ShellPaths, source: NodeJS.Proce
     GIT_TERMINAL_PROMPT: "0",
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: paths.gitConfig,
-    // Command-line strength: a repository's own credential helper is reset too.
-    GIT_CONFIG_COUNT: "1",
-    GIT_CONFIG_KEY_0: "credential.helper",
-    GIT_CONFIG_VALUE_0: "",
+  });
+  // Command-line strength: a repository's own credential helper is reset too.
+  const settings: [string, string][] = [["credential.helper", ""]];
+  if (paths.lineEndings?.autocrlf) settings.push(["core.autocrlf", paths.lineEndings.autocrlf]);
+  if (paths.lineEndings?.eol) settings.push(["core.eol", paths.lineEndings.eol]);
+  env.GIT_CONFIG_COUNT = String(settings.length);
+  settings.forEach(([key, value], index) => {
+    env[`GIT_CONFIG_KEY_${index}`] = key;
+    env[`GIT_CONFIG_VALUE_${index}`] = value;
   });
   if (platform === "win32") Object.assign(env, { USERPROFILE: paths.home, TMP: paths.tmp, TEMP: paths.tmp });
   return env;

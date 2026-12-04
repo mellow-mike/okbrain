@@ -12,7 +12,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import type { Database } from "bun:sqlite";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -25,7 +25,8 @@ import { openDurableDatabase } from "../sqlite.ts";
 import { ConfinedEnv, Confinement, normaliseFolders, PathRefusedError, scrubbedShellEnvironment } from "./confined-env.ts";
 import { answerApproval, ApprovalsDoc, maxDenialNote, policyExtension, stopPendingApprovals, type CommandApproval } from "./policy.ts";
 import {
-  AgentConsentError, AgentError, AgentSessionBusyError, AgentSessionMissingError, agentModes, agentSessionPattern, approvalDecisions, commandPolicies, consentChanges,
+  AgentConsentError, AgentError, AgentRequestStartedError, AgentSessionBusyError, AgentSessionMissingError, agentModes, agentSessionPattern, approvalDecisions,
+  commandPolicies, consentChanges,
   localProjectId, prepareProjectPaths, privateDirectory, projectPaths, ProjectStore,
   type AgentConsent, type AgentMode, type AgentSessionRecord, type ApprovalDecision, type CommandPolicy, type ProjectPaths,
 } from "./state.ts";
@@ -33,7 +34,9 @@ import {
   agentPromptExtension, approvedCheckKinds, bashTool, editTool, mapTools, modeInstructions, modeTools, PlanDoc, readTool, recordedChecks,
   submitPlanTool, writeTool, type PlanState,
 } from "./tools.ts";
-import { branchSlug, createIsolatedCopy, hasUncommittedChanges, isolatedCopyChanges, removeIsolatedCopy, git, type CopyChanges } from "./worktree.ts";
+import {
+  branchSlug, createIsolatedCopy, hasUncommittedChanges, isolatedCopyChanges, lineEndingSettings, removeIsolatedCopy, git, type CopyChanges,
+} from "./worktree.ts";
 
 const context = BACKGROUND_CONTEXT;
 const providerKeys: Record<CodingProvider, string> = {
@@ -311,15 +314,33 @@ export class AgentRuntime {
     let harness: Harness | undefined;
     try {
       if (!existsSync(record.worktree)) throw new AgentError(`The isolated copy of ${record.name} is missing. Delete the session and start again.`);
-      const consent = project.store.consent();
-      if (!consent) throw new AgentError("This project has no agent consent. Start a new task to give it.");
+      if (!project.store.consent()) throw new AgentError("This project has no agent consent. Start a new task to give it.");
       const scratch = privateDirectory(join(project.paths.tmp, record.name));
-      const confinement = new Confinement(record.worktree, consent.folders, { readable: [scratch] });
+      // An open session follows the project's consent as it is now: folders, policy, and the
+      // provider and model it covers are read at every call, so a change applies at once.
+      const folders = () => {
+        const consent = project.store.consent();
+        if (!consent) throw new PathRefusedError("folder", "okbrain refused the call: this project no longer has the user's consent.", "");
+        return consent.folders;
+      };
+      const confinement = new Confinement(record.worktree, folders, { readable: [scratch] });
       verifyFolders(confinement);
-      const shellEnv = scrubbedShellEnvironment({ home: project.paths.home, tmp: scratch, gitConfig: project.paths.gitConfig }, this.#options.sourceEnv);
+      const lineEndings = await lineEndingSettings(project.checkout, project.paths.hooks);
+      const shellEnv = scrubbedShellEnvironment({ home: project.paths.home, tmp: scratch, gitConfig: project.paths.gitConfig, lineEndings },
+        this.#options.sourceEnv);
       const policy = () => project.store.consent()?.policy ?? "ask";
-      const checks = await this.#approvedChecks(project, confinement.folders);
-      const approved = (command: string) => project.store.isApproved(command) || (policy() === "approved" && checks.has(command));
+      const covered = () => {
+        const consent = project.store.consent();
+        return consent !== undefined && consentChanges(consent, { ...consent, provider: record.provider, model: record.model }).length === 0;
+      };
+      let checks: { folders: string; commands: Promise<Set<string>> } | undefined;
+      const approvedChecks = (permitted: readonly string[]) => {
+        const key = permitted.join("\n");
+        if (checks?.folders !== key) checks = { folders: key, commands: this.#approvedChecks(project, permitted) };
+        return checks.commands;
+      };
+      const approved = async (command: string) => project.store.isApproved(command)
+        || (policy() === "approved" && (await approvedChecks(confinement.folders)).has(command));
       const map = mapTools({
         checkout: project.checkout, atlas: this.#options.atlas ?? {}, confinement, base: record.base, hooks: project.paths.hooks,
         runsWithoutAsking: approved,
@@ -327,7 +348,7 @@ export class AgentRuntime {
       const registry = createRegistry();
       registry.install(agentPromptExtension(record.branch));
       registry.install(defineExtension({ name: "okbrain-agent-tools", tools: [readTool, writeTool, editTool, bashTool, ...map, submitPlanTool] }));
-      registry.install(policyExtension({ session: () => harness!, confinement, policy, approved, folder: record.branch }));
+      registry.install(policyExtension({ session: () => harness!, confinement, policy, covered, approved, folder: record.branch }));
       const database = openDurableDatabase(join(directory, "transcript.sqlite"), create);
       let storage: SqliteStorage;
       try { storage = await SqliteStorage.open(database); }
@@ -379,6 +400,10 @@ export class AgentRuntime {
     const requestId = validRequestId(input.requestId);
     const mode = validMode(input.mode ?? "agent");
     const project = await this.#project(input.workspace);
+    const digest = createHash("sha256").update(message).digest("hex");
+    // A start retried with the same request ID continues the session it began, with no second copy or run.
+    const earlier = project.store.sessionByRequest(requestId);
+    if (earlier) return this.#retryStart(project, earlier, input, digest, message, requestId, drive);
     const consent = this.#checkConsent(project, this.#requestedConsent(project.store.consent(), {
       ...(input.provider ? { provider: input.provider } : {}), ...(input.model ? { model: input.model } : {}),
       ...(input.folders ? { folders: input.folders } : {}), ...(input.policy ? { policy: input.policy } : {}),
@@ -394,13 +419,16 @@ export class AgentRuntime {
       (name) => project.store.session(name) !== undefined || existsSync(join(project.paths.sessions, name)));
     const record: AgentSessionRecord = {
       name: copy.name, title, branch: copy.branch, base: copy.base, worktree: copy.path, provider: consent.provider, model: consent.model,
-      thinking: input.thinking ?? null, mode, created: new Date().toISOString(), archived: null,
+      thinking: input.thinking ?? null, mode, created: new Date().toISOString(), archived: null, request: requestId, requestDigest: digest,
     };
     try {
       verifyFolders(new Confinement(copy.path, consent.folders));
       project.store.addSession(record);
     } catch (error) {
       await removeIsolatedCopy(project.checkout, copy.path, copy.branch, project.paths.hooks);
+      // The same request started a session meanwhile, in this process or another: continue that one.
+      const winner = error instanceof AgentRequestStartedError ? project.store.sessionByRequest(requestId) : undefined;
+      if (winner) return this.#retryStart(project, winner, input, digest, message, requestId, drive);
       throw error;
     }
     const key = this.#sessionKey(project, record.name);
@@ -414,6 +442,17 @@ export class AgentRuntime {
     }
     const result = await this.#holding(open, () => this.#submit(open, message, requestId, "followUp", drive));
     return uncommitted ? { ...result, uncommittedLeftOut: true } : result;
+  }
+
+  /** A retried start: the session the request began, refused when the retry asks for a different task or model. */
+  async #retryStart(project: Project, earlier: AgentSessionRecord, input: AgentStartInput, digest: string, message: string, requestId: string,
+    drive: DriveOptions): Promise<AgentRunResult> {
+    if (earlier.requestDigest !== digest || (input.provider && input.provider !== earlier.provider) || (input.model && input.model !== earlier.model))
+      throw new AgentError(`The request ID ${requestId} already started session ${earlier.name} for a different task. Use a new request ID.`);
+    return this.#use(project.checkout, earlier.name, async (open) => {
+      this.#requireConsent(open);
+      return this.#submit(open, message, requestId, "followUp", drive);
+    });
   }
 
   /** Send a message to a session: a follow-up, or a steer that joins the running work. */

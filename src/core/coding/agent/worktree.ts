@@ -35,6 +35,28 @@ export async function git(cwd: string, args: string[], options: { hooks: string;
   }
 }
 
+export interface LineEndings { autocrlf?: "true" | "false" | "input"; eol?: "lf" | "crlf" | "native" }
+
+/**
+ * The line-ending settings Git applies to the user's checkout, from any level
+ * of their configuration. okbrain's own Git checks the copy out with them, so
+ * the agent's Git, which reads no system configuration, gets them too and sees
+ * the copy as the user's Git does.
+ */
+export async function lineEndingSettings(checkout: string, hooks: string): Promise<LineEndings> {
+  const read = async (key: string) => {
+    const result = await git(checkout, ["config", "--get", key], { hooks, maxBytes: 1024 });
+    return result.status === 0 ? result.stdout.trim().toLowerCase() : "";
+  };
+  const [autocrlf, eol] = await Promise.all([read("core.autocrlf"), read("core.eol")]);
+  const settings: LineEndings = {};
+  if (["true", "yes", "on", "1"].includes(autocrlf)) settings.autocrlf = "true";
+  else if (["false", "no", "off", "0"].includes(autocrlf)) settings.autocrlf = "false";
+  else if (autocrlf === "input") settings.autocrlf = "input";
+  if (eol === "lf" || eol === "crlf" || eol === "native") settings.eol = eol;
+  return settings;
+}
+
 async function readLimited(stream: ReadableStream<Uint8Array>, limit: number): Promise<{ text: string; truncated: boolean }> {
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];

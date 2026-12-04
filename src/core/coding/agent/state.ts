@@ -19,6 +19,8 @@ export class AgentConsentError extends AgentError {
 export class AgentSessionMissingError extends AgentError {}
 /** Another okbrain process has the session open. */
 export class AgentSessionBusyError extends AgentError {}
+/** A session already exists for this start request. */
+export class AgentRequestStartedError extends AgentError {}
 
 export type CommandPolicy = "ask" | "approved" | "automatic";
 export type AgentMode = "agent" | "plan" | "ask";
@@ -50,6 +52,10 @@ export interface AgentSessionRecord {
   mode: AgentMode;
   created: string;
   archived: string | null;
+  /** The request ID that started the session, so a retried start finds it again. */
+  request: string | null;
+  /** SHA-256 of the first message, to refuse a reused request ID with a different task. */
+  requestDigest: string | null;
 }
 
 
@@ -123,8 +129,10 @@ const schema = `
   CREATE TABLE IF NOT EXISTS approved_commands(command TEXT PRIMARY KEY, added TEXT NOT NULL) WITHOUT ROWID;
   CREATE TABLE IF NOT EXISTS sessions(
     name TEXT PRIMARY KEY, title TEXT NOT NULL, branch TEXT NOT NULL, base TEXT NOT NULL, worktree TEXT NOT NULL,
-    provider TEXT NOT NULL, model TEXT NOT NULL, thinking TEXT, mode TEXT NOT NULL, created TEXT NOT NULL, archived TEXT
+    provider TEXT NOT NULL, model TEXT NOT NULL, thinking TEXT, mode TEXT NOT NULL, created TEXT NOT NULL, archived TEXT,
+    request TEXT, request_digest TEXT
   ) WITHOUT ROWID;
+  CREATE UNIQUE INDEX IF NOT EXISTS sessions_by_request ON sessions(request) WHERE request IS NOT NULL;
 `;
 
 type Row = Record<string, string | number | null>;
@@ -226,13 +234,24 @@ export class ProjectStore {
     return this.#use(false, (database) => this.#all(database, "SELECT * FROM sessions ORDER BY created DESC, name").map(sessionRecord));
   }
 
+  /** The session a start request created, if any. */
+  sessionByRequest(request: string): AgentSessionRecord | undefined {
+    return this.#use(false, (database) => {
+      const row = this.#get(database, "SELECT * FROM sessions WHERE request = ?", request);
+      return row ? sessionRecord(row) : undefined;
+    });
+  }
+
   addSession(record: AgentSessionRecord): void {
     this.#use(true, (database) => {
       if (this.#get(database, "SELECT 1 AS found FROM sessions WHERE name = ?", record.name))
         throw new AgentError(`Agent session ${record.name} already exists.`);
-      this.#run(database, `INSERT INTO sessions(name, title, branch, base, worktree, provider, model, thinking, mode, created, archived)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`, record.name, record.title, record.branch, record.base, record.worktree,
-      record.provider, record.model, record.thinking, record.mode, record.created);
+      // Checked in the same write transaction, so another process cannot take the request ID in between.
+      if (record.request !== null && this.#get(database, "SELECT 1 AS found FROM sessions WHERE request = ?", record.request))
+        throw new AgentRequestStartedError(`The request ${record.request} already started a session.`);
+      this.#run(database, `INSERT INTO sessions(name, title, branch, base, worktree, provider, model, thinking, mode, created, archived, request, request_digest)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`, record.name, record.title, record.branch, record.base, record.worktree,
+      record.provider, record.model, record.thinking, record.mode, record.created, record.request, record.requestDigest);
     });
   }
 
@@ -260,6 +279,8 @@ function sessionRecord(row: Row): AgentSessionRecord {
     worktree: String(row.worktree), provider: row.provider as CodingProvider, model: String(row.model),
     thinking: row.thinking === null ? null : String(row.thinking), mode: row.mode as AgentMode,
     created: String(row.created), archived: row.archived === null ? null : String(row.archived),
+    request: row.request === null || row.request === undefined ? null : String(row.request),
+    requestDigest: row.request_digest === null || row.request_digest === undefined ? null : String(row.request_digest),
   };
 }
 

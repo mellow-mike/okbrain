@@ -1391,7 +1391,12 @@ sections above as current truth; this log says *why/when*.
   and Allow approved commands. Allow approved commands also runs the tests,
   type checks, and lint checks the map import recorded. Consent belongs to
   the checkout and is asked again when the provider, model, or folders
-  change or the policy gets looser; a stricter policy applies at once.
+  change or the policy gets looser; a stricter policy applies at once. Open
+  sessions read the project's consent at every tool call, so a change of
+  folders or policy reaches running sessions too, and a session whose
+  provider and model the consent no longer covers has its tool calls
+  refused. A session records the request ID that started it, so a retried
+  start returns that session instead of copying the project again.
   Publishing commands are refused under every policy, and Automatic is
   refused until the container worker is connected. Agent runs use Pi's own
   compaction instead of the 32K budget of previewed requests, because the
