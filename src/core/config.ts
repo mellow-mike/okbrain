@@ -55,6 +55,13 @@ export const brainAiFields = ["provider", "model", "embedProvider", "embedModel"
 export type BrainAiDefaults = Partial<Record<typeof brainAiFields[number], string>>;
 export const brainAiDefaults = Symbol("brainAiDefaults");
 
+/** Persisted setup progress so #setup resumes after a restart. */
+export interface SetupConfig {
+  status: "in_progress" | "completed" | "skipped";
+  step?: number;
+  updatedAt?: string;
+}
+
 /** AI provider settings persisted by `okb init` (resolution: core/ai/gateway.ts). */
 export interface AiSettings {
   provider?: string;
@@ -112,6 +119,7 @@ export interface OkbConfig {
    * bundle path; the object form adds access policy and retrieval preferences.
    */
   brains?: Record<string, string | { path: string; readonly?: boolean; retrievalProfile?: string; ai?: BrainAiDefaults; [key: string]: unknown }>;
+  setup?: SetupConfig;
   /** Unknown keys are preserved on rewrite (permissive, like the OKF reader). */
   [key: string]: unknown;
 }
@@ -166,6 +174,11 @@ export function resolveActor(cfg: OkbConfig = loadConfig()): string {
  *   explicit argument → $OKB_BUNDLE → config defaultBundle (okb init) → cwd.
  * Returns an absolute, normalized path.
  */
+/** Default location for newly created brains (~/okbrain). */
+export function defaultNewBrainPath(p: Platform = currentPlatform()): string {
+  return join(p.home, APP_NAME);
+}
+
 export function resolveBundlePath(
   explicit?: string,
   p: Platform = currentPlatform(),

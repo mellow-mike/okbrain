@@ -74,6 +74,7 @@ function tile(label, value, cls) {
 function conceptHref(id) { return '#concept/' + encodeURIComponent(id); }
 function editHref(id) { return '#edit/' + encodeURIComponent(id); }
 function graphHref(id) { return '#graph/' + encodeURIComponent(id); }
+function mapHref(id) { return '#map/' + encodeURIComponent(id); }
 function conceptLink(id, title) {
   return '<a href="' + conceptHref(id) + '">' + esc(title || id) + '</a>';
 }
@@ -168,7 +169,8 @@ function renderBody(el, md, baseId) {
 var themeBtn = document.getElementById('theme');
 var activeGraph = null;
 function themeChanged() {
-  themeBtn.textContent = Okb.theme.get() === 'dark' ? '☼ light' : '☾ dark';
+  if (window.okbShell) window.okbShell.updateThemeButton();
+  else themeBtn.textContent = Okb.theme.get() === 'dark' ? 'Light' : 'Dark';
   activeGraph?.repaint();
 }
 themeChanged();
@@ -258,50 +260,53 @@ document.getElementById('brain').addEventListener('change', function (e) {
 document.getElementById('qs').addEventListener('submit', function (e) {
   e.preventDefault();
   var q = document.getElementById('qs-in').value.trim();
-  if (q) location.hash = '#search/' + encodeURIComponent(q);
+  if (q) { if (window.okbShell) window.okbShell.drawer.close(); location.hash = '#search/' + encodeURIComponent(q); }
 });
-var workspaceMenu = document.getElementById('workspace-menu');
-function setWorkspaceMenu(open) {
-  document.body.classList.toggle('navigation-expanded', open);
-  workspaceMenu.setAttribute('aria-expanded', String(open));
-  workspaceMenu.setAttribute('aria-label', open ? 'Collapse navigation' : 'Expand navigation');
-}
-workspaceMenu.addEventListener('click', function () {
-  var open = workspaceMenu.getAttribute('aria-expanded') !== 'true';
-  setWorkspaceMenu(open);
-  if (open) (document.querySelector('#workspace-links .active') || document.querySelector('#workspace-links a')).focus();
-});
-document.addEventListener('keydown', function (e) {
-  var tag = (document.activeElement && document.activeElement.tagName) || '';
-  if (e.key === 'Escape' && workspaceMenu.getAttribute('aria-expanded') === 'true' && !document.querySelector('dialog[open]')) {
-    setWorkspaceMenu(false);
-    workspaceMenu.focus();
-  }
-  if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(tag) && !document.activeElement?.isContentEditable && !document.querySelector('dialog[open]')) {
-    e.preventDefault();
-    var qs = document.getElementById('qs-in');
-    if (!qs.getClientRects().length) setWorkspaceMenu(true);
-    qs.focus();
-    qs.select();
-  }
-});
-
 // ---- router -------------------------------------------------------------
 
+function lazyRoute(groups, label, run) {
+  return async function (arg, seq) {
+    var list = Array.isArray(groups) ? groups : [groups];
+    var loaded = list.every(function (group) { return window.okbLoader && window.okbLoader.isLoaded(group); });
+    if (!loaded) view.innerHTML = '<div class="shell-loading-view" role="status">Loading ' + esc(label) + '...</div>';
+    try {
+      await window.okbLoader.ensure(list);
+    } catch (error) {
+      if (!stale(seq)) window.okbLoader.renderError(view, function () { void route(); });
+      return;
+    }
+    if (stale(seq)) return;
+    return run(arg, seq);
+  };
+}
+
 var routes = {
-  coding: (arg, seq) => window.okbCoding.mount(view, arg, () => stale(seq), STATUS?.readonly === true),
-  home: renderHome, browse: renderBrowse, concept: renderConcept, edit: renderEdit,
-  editor: renderEdit, graph: renderGraph, search: renderSearch, ask: renderAsk,
-  accounts: renderAccounts, 'ask-plan': renderPlanAsk, map: renderFocusedMap,
-  add: renderAdd, sources: renderSources, review: renderReview, inbox: renderInbox, 'inbox-file': renderInboxFiling, claims: renderClaims,
+  coding: lazyRoute('work', 'Work', function (arg, seq) {
+    return window.okbCoding.mount(view, arg, function () { return stale(seq); }, STATUS?.readonly === true);
+  }),
+  home: renderHome, browse: renderBrowse,
+  concept: renderConcept,
+  edit: renderEdit, editor: renderEdit,
+  graph: lazyRoute('graph', 'graph', renderGraph),
+  search: renderSearch,
+  ask: renderAsk,
+  accounts: lazyRoute('accounts', 'accounts', function (arg, seq) { return window.renderAccounts(arg, seq); }),
+  'ask-plan': lazyRoute('accounts', 'Ask with ChatGPT', function (arg, seq) { return window.renderPlanAsk(arg, seq); }),
+  map: lazyRoute('focused-map', 'focused map', function (arg, seq) { return window.renderFocusedMap(arg, seq); }),
+  add: renderAdd,
+  sources: lazyRoute('sources', 'sources', renderSources),
+  review: renderReview, inbox: renderInbox, 'inbox-file': renderInboxFiling, claims: renderClaims,
   stats: renderStats, settings: renderSettings,
+  setup: lazyRoute('setup', 'setup', function (_arg, seq) {
+    return window.okbSetup.mount(view, function () { return !stale(seq); });
+  }),
 };
 
 // The tab and window title for each route. The reader replaces it with the note's own title.
 var VIEW_TITLES = {
   home: 'Home', browse: 'Library', concept: 'Note', edit: 'Edit concept', editor: 'New concept', graph: 'Graph', search: 'Search',
   ask: 'Ask', 'ask-plan': 'Ask with ChatGPT', accounts: 'Accounts', map: 'Focused map', add: 'Add', sources: 'Sources',
-  review: 'Review', inbox: 'Inbox', 'inbox-file': 'File inbox note', claims: 'Claims', coding: 'Coding', stats: 'Stats', settings: 'Settings',
+  review: 'Review', inbox: 'Inbox', 'inbox-file': 'File inbox note', claims: 'Claims', coding: 'Work', stats: 'Activity', settings: 'Settings', setup: 'Setup',
 };
 
 var DIR_MARK = { out: '→', in: '←', both: '↔' };
@@ -370,38 +375,15 @@ function route() {
   var shared = name === 'concept' && carry && carry.getAttribute('href') === location.hash ? carry : null;
   carry = null;
   if (arrival && arrival.href !== location.hash) arrival = null;
-  return Okb.go(function () {
-    activeGraph?.destroy();
-    activeGraph = null;
-    setWorkspaceMenu(false);
-    document.body.dataset.workspace = name === 'coding' ? 'work' : 'knowledge';
-    var workspace = name === 'coding' ? 'work' : name === 'settings' || name === 'accounts' ? 'settings' : name === 'stats' ? 'activity' : 'knowledge';
-    document.querySelectorAll('.workspace-rail [data-workspace]').forEach(function (item) {
-      if (item.dataset.workspace === workspace) item.setAttribute('aria-current', 'true');
-      else item.removeAttribute('aria-current');
-    });
-    document.querySelectorAll('#nav .links > a').forEach(function (a) { // not the wordmark's link
-      var target = a.getAttribute('data-nav') || a.getAttribute('href').slice(1);
-      var active = target === name || (name === 'editor' && target === 'edit') || (name === 'ask-plan' && target === 'ask') ||
-        (name === 'inbox-file' && target === 'inbox');
-      a.classList.toggle('active', active);
-      if (active) {
-        a.setAttribute('aria-current', 'page');
-        // On a phone the links are one scrolling row. Bring the current one to
-        // its middle by moving the row itself: scrollIntoView would also move
-        // where the next Tab starts, past the skip link.
-        var row = a.parentElement;
-        if (row.scrollWidth > row.clientWidth)
-          row.scrollLeft += a.getBoundingClientRect().left - row.getBoundingClientRect().left - (row.clientWidth - a.offsetWidth) / 2;
-      } else a.removeAttribute('aria-current');
-    });
-    document.title = VIEW_TITLES[name] ? VIEW_TITLES[name] + ' · okbrain' : 'okbrain';
-    view.className = name === 'graph' ? 'bare' : name === 'coding' ? 'workspace-view'
-      : ['ask', 'ask-plan', 'browse'].includes(name) ? 'knowledge-view' : '';
-    view.scrollTop = 0;
-    window.okbKnowledge.mountSidebar(name, () => !stale(seq));
-    return fn(arg, seq);
-  }, shared);
+  activeGraph?.destroy();
+  activeGraph = null;
+  document.title = VIEW_TITLES[name] ? VIEW_TITLES[name] + ' · okbrain' : 'okbrain';
+  view.className = name === 'graph' ? 'bare' : name === 'coding' ? 'workspace-view'
+    : ['ask', 'ask-plan', 'browse'].includes(name) ? 'knowledge-view' : '';
+  view.scrollTop = 0;
+  if (window.okbShell) window.okbShell.syncRoute(name, arg, VIEW_TITLES[name] || 'okbrain');
+  window.okbKnowledge.mountSidebar(name, () => !stale(seq));
+  return Promise.resolve(fn(arg, seq));
 }
 window.addEventListener('hashchange', route);
 document.querySelector('.skip-link').addEventListener('click', function (event) {
@@ -912,10 +894,20 @@ async function renderConcept(id, seq, was) {
       }
     });
   }
-  if (isComputation) window.okbComputation.mount(document.getElementById('c-computation'), {
-    id: id, frontmatter: fm, readonly: STATUS?.readonly === true, api: api,
-    detached: function () { return stale(seq); }, reload: function () { renderConcept(id, seq, s.trust); },
-  });
+  if (isComputation) {
+    var compHost = document.getElementById('c-computation');
+    window.okbLoader.ensure('computation').then(function () {
+      if (stale(seq) || !compHost || !compHost.isConnected) return;
+      window.okbComputation.mount(compHost, {
+        id: id, frontmatter: fm, readonly: STATUS?.readonly === true, api: api,
+        detached: function () { return stale(seq); }, reload: function () { renderConcept(id, seq, s.trust); },
+      });
+    }, function () {
+      if (!stale(seq) && compHost && compHost.isConnected) {
+        window.okbLoader.renderError(compHost, function () { void renderConcept(id, seq, s.trust); });
+      }
+    });
+  }
   if (was && was !== s.trust) Okb.stamp(view.querySelector('.concept-head .badge.trust-' + s.trust));
 
   document.getElementById('c-actions').addEventListener('click', async function (e) {
@@ -3681,7 +3673,7 @@ var SETTINGS_SECTIONS = {
   search: { label: 'Search and cache', heading: 'Search and cache', description: 'Choose where search data lives, update embeddings and watch for external changes.' },
   maintenance: { label: 'Maintenance', heading: 'Maintenance', description: 'Check or rebuild the index, run jobs and schedule recurring maintenance.' },
   exports: { label: 'Exports', heading: 'Exports', description: 'Save a graph viewer, graph data or portable Markdown.' },
-  connections: { label: 'Connections', heading: 'Connections', description: 'Configure MCP access or install the web clip bookmarklet.' },
+  connections: { label: 'Connections', heading: 'Connections', description: 'Manage your GitHub token, MCP access, or the web clip bookmarklet.' },
   privacy: { label: 'Privacy and usage', heading: 'Privacy and usage', description: 'Manage local counts and opt-in usability recording.' },
   advanced: { label: 'Advanced operations', heading: 'Advanced tools', description: 'Run command options or a bounded web enrichment pass.' },
 };
@@ -3705,7 +3697,8 @@ async function renderSettings(section, seq) {
         (st.hasIndex ? 'index ✓' : 'no index') + ' · ' + (st.hasVectors ? 'vectors ✓' : 'no vectors')) + '</dd>' +
       '<dt>Retrieval profile</dt><dd>' + esc(st.retrievalProfile || 'balanced') + '</dd>' +
       '<dt>Actor</dt><dd>' + esc(st.actor || '?') + '</dd>' +
-      '<dt>Port</dt><dd>' + esc(st.port || '?') + ' (127.0.0.1 only)</dd></dl></section>',
+      '<dt>Port</dt><dd>' + esc(st.port || '?') + ' (127.0.0.1 only)</dd></dl>' +
+      '<div class="row"><a href="#setup" class="link-button">Run setup again</a></div></section>',
     brains:
       '<section id="brain-mount-settings" class="stack"></section>' +
       (st.readonly ? '' : '<div class="row"><button id="set-default-brain" type="button"' + (st.isDefaultBundle ? ' disabled' : '') +
@@ -3834,6 +3827,7 @@ async function renderSettings(section, seq) {
         '<label class="row"><input type="checkbox" name="private"> Include private drafts in Markdown export</label>' +
         '<div class="row"><button type="submit">Export Markdown</button><span role="status"></span></div></form>') + '</section>',
     connections:
+      '<section id="user-github-token" class="card settings-panel stack"></section>' +
       '<section id="mcp-settings" class="stack"></section>' +
       '<details id="mcp-stdio"><summary>MCP stdio client configuration</summary><div class="stack brain-mount-body">' +
       '<p class="muted">Paste this configuration into a local MCP client so it can launch okbrain over stdio.</p>' +
@@ -3918,9 +3912,15 @@ async function renderSettings(section, seq) {
     case 'brains':
       renderBrainMounts(document.getElementById('brain-mount-settings'), readonly, seq);
       break;
-    case 'ai':
-      renderProviderKeys(document.getElementById('provider-keys'), readonly);
+    case 'ai': {
+      var keysHost = document.getElementById('provider-keys');
+      window.okbLoader.ensure('accounts').then(function () {
+        if (!stale(seq) && keysHost && keysHost.isConnected) window.renderProviderKeys(keysHost, readonly);
+      }, function () {
+        if (!stale(seq) && keysHost && keysHost.isConnected) window.okbLoader.renderError(keysHost, function () { void renderSettings(section, seq); });
+      });
       break;
+    }
     case 'sync':
       if (!readonly) mountGitSync(document.getElementById('sync-settings'), seq);
       break;
@@ -3931,21 +3931,36 @@ async function renderSettings(section, seq) {
     case 'maintenance':
       mountMaintenanceSchedule(document.getElementById('maintenance-schedule'), readonly, seq);
       break;
-    case 'connections':
+    case 'connections': {
       showBookmarklet();
-      window.okbMcpSettings.mount(document.getElementById('mcp-settings'), { readonly: readonly, requestHeaders: headers });
+      mountUserGitHubToken(document.getElementById('user-github-token'), readonly, seq);
+      var mcpHost = document.getElementById('mcp-settings');
+      window.okbLoader.ensure('settings-connections').then(function () {
+        if (!stale(seq) && mcpHost && mcpHost.isConnected) window.okbMcpSettings.mount(mcpHost, { readonly: readonly, requestHeaders: headers });
+      }, function () {
+        if (!stale(seq) && mcpHost && mcpHost.isConnected) window.okbLoader.renderError(mcpHost, function () { void renderSettings(section, seq); });
+      });
       break;
+    }
     case 'privacy':
       if (!readonly) {
         mountNoteUsageSettings(document.getElementById('note-usage-settings'));
         mountUsabilitySession(document.getElementById('usability-session'), seq);
       }
       break;
-    case 'advanced':
-      window.okbAdvancedSettings?.mount(document.getElementById('advanced-operations'), {
-        api, headers, readonly: readonly, saveFile, readAnswerEvents, detached: () => stale(seq),
+    case 'advanced': {
+      var advHost = document.getElementById('advanced-operations');
+      window.okbLoader.ensure('settings-advanced').then(function () {
+        if (!stale(seq) && advHost && advHost.isConnected) {
+          window.okbAdvancedSettings.mount(advHost, {
+            api, headers, readonly: readonly, saveFile, readAnswerEvents, detached: () => stale(seq),
+          });
+        }
+      }, function () {
+        if (!stale(seq) && advHost && advHost.isConnected) window.okbLoader.renderError(advHost, function () { void renderSettings(section, seq); });
       });
       break;
+    }
   }
 
   var stdio = document.getElementById('mcp-stdio');
@@ -4167,7 +4182,89 @@ async function renderSettings(section, seq) {
   });
 }
 
+function mountUserGitHubToken(host, readonly, seq) {
+  if (!host) return;
+  host.innerHTML = '<h3>GitHub token</h3>' +
+    '<p class="muted">One fine-grained token per user for listing repositories and creating pull requests. Project tokens take precedence. The coding agent never receives this token. ' +
+    '<a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">Create a fine-grained token</a></p>' +
+    '<p data-gh-status role="status">Checking GitHub token...</p>' +
+    (readonly ? '' : '<form class="row" data-gh-form><label class="field" style="flex:1"><span>Fine-grained token</span>' +
+      '<input name="token" type="password" autocomplete="off" placeholder="github_pat_..." required></label>' +
+      '<button type="submit">Save token</button><button type="button" data-gh-remove disabled>Remove token</button></form>');
+  var statusEl = host.querySelector('[data-gh-status]');
+  var form = host.querySelector('[data-gh-form]');
+  var removeBtn = host.querySelector('[data-gh-remove]');
+
+  function paint(info) {
+    if (!info || !info.saved) {
+      statusEl.textContent = 'No per-user GitHub token saved.';
+      if (removeBtn) removeBtn.disabled = true;
+    } else {
+      statusEl.textContent = info.login ? 'Signed in as @' + info.login + '.' : 'GitHub token saved.';
+      if (removeBtn) removeBtn.disabled = false;
+    }
+  }
+
+  void get('/api/github-token', false).then(function (res) {
+    if (!stale(seq) && host.isConnected) paint(res.result);
+  }, function (err) {
+    if (!stale(seq) && host.isConnected) statusEl.innerHTML = errorBox(err);
+  });
+
+  if (form) form.addEventListener('submit', async function (event) {
+    event.preventDefault();
+    var token = form.elements.token.value.trim();
+    if (!token) return;
+    form.inert = true;
+    statusEl.textContent = 'Checking token...';
+    try {
+      var res = await fetch('/api/github-token', {
+        method: 'POST',
+        headers: { 'x-okb-token': TOKEN, 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'save', token: token }),
+      });
+      var data = await res.json();
+      if (!res.ok) throw new Error(data.error || res.statusText);
+      if (stale(seq) || !host.isConnected) return;
+      form.elements.token.value = '';
+      paint(data.result);
+    } catch (error) {
+      if (!stale(seq) && host.isConnected) statusEl.innerHTML = errorBox(error);
+    } finally {
+      form.inert = false;
+    }
+  });
+
+  if (removeBtn) removeBtn.addEventListener('click', async function () {
+    if (!confirm('Remove the saved per-user GitHub token?')) return;
+    removeBtn.disabled = true;
+    try {
+      var res = await fetch('/api/github-token', {
+        method: 'POST',
+        headers: { 'x-okb-token': TOKEN, 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'remove' }),
+      });
+      var data = await res.json();
+      if (!res.ok) throw new Error(data.error || res.statusText);
+      if (!stale(seq) && host.isConnected) paint(data.result);
+    } catch (error) {
+      if (!stale(seq) && host.isConnected) statusEl.innerHTML = errorBox(error);
+    }
+  });
+}
+
 // ---- boot ----------------------------------------------------------------
 
-Okb.wordmark(document.querySelector('#nav .brand strong'));
-loadBrains().catch(function () {}).then(refreshStatus).then(route);
+if (window.okbShell) window.okbShell.init();
+loadBrains().catch(function () {}).then(refreshStatus).then(async function () {
+  if (!location.hash || location.hash === '#') {
+    try {
+      var setup = await get('/api/setup', false);
+      if (setup && setup.result && setup.result.shouldOpen) {
+        location.hash = '#setup';
+        return;
+      }
+    } catch (_) {}
+  }
+  route();
+});

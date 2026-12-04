@@ -163,7 +163,13 @@ describe("request guards", () => {
 
   test("the local GUI command form discovers every allowed CLI operation and parameter", async () => {
     const page = await (await fetch(base)).text();
-    expect(page).toContain('src="/gui/advanced-settings.js"');
+    expect(page).toContain('src="/gui/loader.js"');
+    expect(page).toContain('src="/gui/shell.js"');
+    expect(page).not.toContain('src="/gui/advanced-settings.js"');
+    const advancedAsset = await fetch(base + "gui/advanced-settings.js");
+    expect(advancedAsset.status).toBe(200);
+    expect(advancedAsset.headers.get("content-type")).toContain("application/javascript");
+    expect(await advancedAsset.text()).toContain("okbAdvancedSettings");
     const response = await call("api/local/commands");
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
@@ -301,6 +307,12 @@ describe("request guards", () => {
       ["gui/marked.js", "application/javascript", "marked"],
       ["gui/safe-markdown.js", "application/javascript", "okbMarkdown"],
       ["gui/render.js", "application/javascript", "okbRender"],
+      ["gui/icons.js", "application/javascript", "okbIcons"],
+      ["gui/loader.js", "application/javascript", "okbLoader"],
+      ["gui/shell.js", "application/javascript", "okbShell"],
+      ["gui/shell.css", "text/css", "workspace-switch"],
+      ["gui/setup.js", "application/javascript", "okbSetup"],
+      ["gui/setup.css", "text/css", "setup-frame"],
     ];
     for (const [path, type, needle] of cases) {
       const r = await fetch(base + path);

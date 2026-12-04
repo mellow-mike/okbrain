@@ -1504,7 +1504,10 @@ load shows "Couldn't load this view" with **Try again**.
 | Setup | new setup files | new | `#setup` |
 
 The startup group is about 265 KB plus the shell, against the 400 KB budget,
-so `marked.js` could stay eager if measurement favours it. Three details
+so `marked.js` could stay eager if measurement favours it. Phase 2 kept
+`marked.js` eager (354,339 B across 9 requests on Home) so notes and Ask
+render without a loading flash while deferring Cytoscape, Work, Sources,
+Accounts, MCP/Advanced Settings, Focused Map, Computation, and Setup. Three details
 need care:
 
 - `app.js` reads `renderFocusedMap`, `renderAccounts`, and `renderPlanAsk` when

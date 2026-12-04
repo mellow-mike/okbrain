@@ -30,9 +30,12 @@ budget baselines. Each phase is one pull request.
   `okb code agent` beside `code_run`, driven from the CLI with the faux
   provider, owner-only routes under `/api/coding/agent/`, and an owner-only
   event stream. Apply, publish, and the Automatic policy come later.
-- [ ] Phase 2: shared shell, workspace switch, palette, shortcuts sheet, icon
-  helper, breakpoints, and on-demand loading. Setup at `#setup` with an
-  owner-only `GET /api/setup`.
+- [x] Phase 2: shared shell, workspace switch, palette, shortcuts sheet, icon
+  helper, breakpoints, and on-demand loading. Setup at `#setup` with owner-only
+  `GET/POST /api/setup`, `GET /api/setup/folders`, and per-user fine-grained
+  GitHub token routes under `/api/github-token`. Mac first-launch fallback
+  moved to `~/okbrain` with updated File menu names, plus
+  `scripts/measure-interface.ts`.
 - [ ] Phase 3: Work interface. Sidebar, thread, composer, inline approvals,
   Changes, Checks, Commands, Context, consent, More, and New project.
 - [ ] Phase 4: Knowledge interface. Five sidebar items, one Ask and Note
@@ -1020,6 +1023,24 @@ Capture anything not yet placed in a stage; promote into a stage when picked up.
 ## Progress Log
 
 Newest first. Each entry records changes and the next work.
+- 2026-12-04 — Completed Phase 2 (shared shell and setup): replaced the
+  workspace rail with the responsive three-column shell (`>= 1200 px`,
+  overlaying right pane at `800–1199 px`, sidebar drawer and full-screen pane
+  sheet below `800 px`), **Knowledge | Work** switch, five-item Knowledge
+  sidebar with **More** popover, Settings sidebar mode, command palette
+  combobox (`Cmd/Ctrl+K`), keyboard shortcuts right pane (`Cmd/Ctrl+/`),
+  28-icon SVG helper (`src/gui/icons.js`), non-blocking CSS route transitions
+  (15 ms median), and on-demand loader (`src/gui/loader.js`; Home startup
+  scripts cut from 1,123,723 B / 19 requests to 354,339 B / 9 requests and
+  Recursive fallback font dropped). Added the 5-step `#setup` stepper,
+  owner-only `/api/setup` and `/api/setup/folders`, per-user fine-grained
+  GitHub token storage (`/api/github-token`, also in **Settings →
+  Connections**), **Run setup again** in **Settings → Overview**, Mac
+  `~/okbrain` fallback and updated File menu names, and
+  `scripts/measure-interface.ts`. All unit/API tests, 4,100-line browser
+  smoke, macOS Swift typecheck, VS Code tests, and Chrome budget/accessibility
+  checks pass with 0 page errors, 0 overflows, and 0 unnamed controls. Next:
+  Phase 3 (Work interface).
 - 2026-12-04 — Built the agent core: `okb code agent` runs Pi Durable's agent
   loop in a Git worktree on its own branch, with confined file tools, a
   command policy whose approvals survive a restart, a scrubbed shell, map
