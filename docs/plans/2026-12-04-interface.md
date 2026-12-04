@@ -10,7 +10,7 @@ configures the brain, AI access, GitHub, and a first project. Both workspaces
 share one clean, light shell that users of the Codex app or Claude Code
 desktop recognise within a minute.
 
-**Contents.** [Questions](#1-questions-for-the-maintainer) ·
+**Contents.** [Answers](#1-maintainer-answers) ·
 [Decisions](#2-decision-record) · [Defaults](#3-defaults-for-sign-off) ·
 [Audit](#4-audit) · [Glossary](#5-copy-glossary) ·
 [Wireframes](#6-wireframes) · [States](#7-states) ·
@@ -18,40 +18,42 @@ desktop recognise within a minute.
 [Baselines](#10-baselines) · [Phases](#11-phases-and-checks) ·
 [Sources](#12-sources)
 
-## 1. Questions for the maintainer
+## 1. Maintainer answers
 
-**Which folder should setup offer for a new brain?** Today the Mac app falls
-back to `~/Library/Application Support/okbrain/Brain`
+The maintainer answered both open questions on 2026-12-04.
+
+**New brains go in `~/okbrain`.** Setup offers it on step 1 and saves it as
+`defaultBundle`, so the app and the CLI open the same brain. A brain the user
+already has stays where it is, and step 1 can open it instead. Today the Mac
+app falls back to `~/Library/Application Support/okbrain/Brain`
 (`packaging/macos/Okbrain.swift` L66). The CLI uses `--bundle`, then
 `$OKB_BUNDLE`, then the `defaultBundle` setting, then the current directory
-(`src/core/config.ts` L160–175).
+(`src/core/config.ts` L160–175). Phase 2 moves the Mac app's first-launch
+fallback to `~/okbrain`. A brain that already exists in the old folder keeps
+opening.
 
 | Option | For | Against |
 | --- | --- | --- |
-| `~/okbrain` (recommended) | Visible and short, and the same on macOS, Linux, and Windows. It sits outside synced folders, so the derived `.okb/index.db` is not synced while it is open. | Adds a folder to the home directory. |
+| `~/okbrain` (chosen) | Visible and short, and the same on macOS, Linux, and Windows. It sits outside synced folders, so the derived `.okb/index.db` is not synced while it is open. | Adds a folder to the home directory. |
 | `~/Documents/okbrain` | Familiar on macOS and Windows. | iCloud Drive and OneDrive often sync Documents. Syncing the open SQLite index can corrupt it or leave conflict copies. |
 | Keep today's paths | No change. | The Mac default is hidden, which works against a bundle that is easy to open in an ordinary editor. The CLI default depends on where it starts. |
 
-Setup would save the chosen folder as `defaultBundle`, so the app and the CLI
-open the same brain.
+**GitHub setup uses a fine-grained token for now.** There is no OAuth App or
+GitHub App client ID yet. Step 3 links to
+`https://github.com/settings/personal-access-tokens/new` and lists the
+permissions to set for the selected repositories: **Contents** read and
+write, **Pull requests** read and write, and **Metadata** read, which GitHub
+adds itself. **Issues** read is optional and fills the issue list.
+**Workflows** read and write is needed only to publish changes under
+`.github/workflows`. okbrain stores one token per user in per-user
+application data. The existing per-project tokens keep working and take
+precedence.
 
-**Is there an OAuth App or GitHub App client ID with device flow enabled for
-GitHub sign-in?**
-
-- If there is, setup step 3 shows **Sign in with GitHub**. The device flow
-  needs no client secret in the app: the user enters a short code at
-  github.com/login/device. A GitHub App is the better fit, because its user
-  tokens reach only the repositories where it is installed.
-- If there is not, step 3 links to
-  `https://github.com/settings/personal-access-tokens/new` and lists the
-  permissions to set for the selected repositories: **Contents** read and
-  write, **Pull requests** read and write, and **Metadata** read, which GitHub
-  adds itself. **Issues** read is optional and fills the issue list.
-  **Workflows** read and write is needed only to publish changes under
-  `.github/workflows`.
-
-Either way okbrain stores one token per user in per-user application data. The
-existing per-project tokens keep working and take precedence.
+Once a GitHub App client ID with device flow exists, step 3 can offer
+**Sign in with GitHub** instead, and nothing else changes. The device flow
+needs no client secret in the app: the user enters a short code at
+github.com/login/device. A GitHub App fits better than an OAuth App, because
+its user tokens reach only the repositories where it is installed.
 
 ## 2. Decision record
 
@@ -80,8 +82,8 @@ sections of CONTEXT.md and the guides change when the code does.
 
 ## 3. Defaults for sign-off
 
-The questions above are the only open ones. The plan also assumes these
-defaults, and each can change at sign-off.
+With both questions answered, the plan rests on these defaults. Each can
+still change at sign-off.
 
 1. **The isolated copy starts from the checkout's current commit.** Uncommitted
    changes stay out of it. Before the first message, the composer says so when
@@ -1122,7 +1124,7 @@ takes five screens and at most two typed values.
 │                                                                              │
 │ [Back]  [Skip]                                                   [Continue]* │
 └──────────────────────────────────────────────────────────────────────────────┘
-Back is disabled on the first step. The default folder is the first question for the maintainer.
+Back is disabled on the first step. ~/okbrain is the maintainer's choice. A brain the user already has stays where it is.
 ```
 
 ```text
@@ -1152,13 +1154,20 @@ Typed value 1 of at most 2. The check uses the existing provider check and shows
 │ okbrain lists your repositories and opens pull requests for you.             │
 │ The agent never receives the token.                                          │
 │                                                                              │
-│ [Sign in with GitHub]*                                                       │
-│ Then enter this code at github.com/login/device:   WDJB-MJHT  [Copy]         │
-│ Waiting for GitHub…                                                          │
+│ 1. [Open the GitHub token page]                                              │
+│ 2. Choose "Only select repositories", then set:                              │
+│      Contents        Read and write                                          │
+│      Pull requests   Read and write                                          │
+│      Metadata        Read (GitHub adds it)                                   │
+│      Issues          Read (optional, for the issue list)                     │
+│      Workflows       Read and write (only for .github/workflows)             │
+│ 3. Paste the token  [••••••••••••••••••]               [Check token]         │
+│    ✓ Signed in as @you. 14 repositories.                                     │
 │                                                                              │
-│ [Back]  [Skip]                                                    [Continue] │
+│ [Back]  [Skip]                                                   [Continue]* │
 └──────────────────────────────────────────────────────────────────────────────┘
-Variant A: an OAuth or GitHub App client ID with device flow exists. Nothing is typed.
+No client ID exists yet, so step 3 asks for a fine-grained token. Typed value 2 of at most 2.
+One token per user, stored in per-user application data.
 ```
 
 ```text
@@ -1166,18 +1175,16 @@ Variant A: an OAuth or GitHub App client ID with device flow exists. Nothing is 
 │ okbrain setup                                                  3 of 5  ●●●○○ │
 │                                                                              │
 │ Connect GitHub (optional)                                                    │
-│ 1. [Open the GitHub token page]                                              │
-│ 2. Choose "Only select repositories", then set:                              │
-│      Contents        Read and write                                          │
-│      Pull requests   Read and write                                          │
-│      Metadata        Read (GitHub adds it)                                   │
-│      Issues          Read (optional, for the issue list)                     │
-│ 3. Paste the token  [••••••••••••••••••]               [Check token]         │
-│    ✓ Signed in as @you. 14 repositories.                                     │
+│ okbrain lists your repositories and opens pull requests for you.             │
+│ The agent never receives the token.                                          │
 │                                                                              │
-│ [Back]  [Skip]                                                   [Continue]* │
+│ [Sign in with GitHub]*                                                       │
+│ Then enter this code at github.com/login/device:   WDJB-MJHT  [Copy]         │
+│ Waiting for GitHub…                                                          │
+│                                                                              │
+│ [Back]  [Skip]                                                    [Continue] │
 └──────────────────────────────────────────────────────────────────────────────┘
-Variant B: no client ID. Typed value 2 of at most 2. One token per user, stored in per-user application data.
+Later, once okbrain has a GitHub App client ID with device flow. Nothing is typed, and only this step changes.
 ```
 
 ```text

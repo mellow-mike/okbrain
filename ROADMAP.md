@@ -21,9 +21,10 @@ are in [the open items handoff](docs/plans/2026-11-23-open-items.md).
 2026-12-04 decisions, the navigation audit, the wireframes, and the measured
 budget baselines. Each phase is one pull request.
 
-- [~] Phase 0: rewrite the coding rules, audit every route, link, and Work
-  panel, draw the wireframes, and measure the baselines. Waiting for
-  maintainer sign-off.
+- [x] Phase 0: rewrite the coding rules, audit every route, link, and Work
+  panel, draw the wireframes, and measure the baselines. The maintainer chose
+  `~/okbrain` for new brains and a fine-grained GitHub token until a client
+  ID exists.
 - [ ] Phase 1: agent core with no interface. Worktree manager, confined
   environment, command policy, scrubbed shell, map tools, and recovery. An
   owner-only agent command beside `code_run`, driven from the CLI with the
@@ -1020,8 +1021,9 @@ Capture anything not yet placed in a stage; promote into a stage when picked up.
 Newest first. Each entry records changes and the next work.
 - 2026-12-04 — Recorded the decision that Work runs Pi's agent loop in an
   isolated copy, rewrote the coding rules, and added the interface plan with
-  the audit, wireframes, and measured baselines. Next: maintainer sign-off,
-  then the agent core.
+  the audit, wireframes, and measured baselines. The maintainer chose
+  `~/okbrain` for new brains and a fine-grained GitHub token until a client
+  ID exists. Next: the agent core.
 - 2026-11-27 — Applied the supplied Figma design to the Knowledge and Work
   workspaces, exposed typed operation options in Settings, added standalone
   map and orchestration workflows, and updated the user and architecture

@@ -1366,6 +1366,16 @@ the agent handles it:
 Append-only record of decisions and resolved questions (newest first). Keep the
 sections above as current truth; this log says *why/when*.
 
+- 2026-12-04 — **New brains default to `~/okbrain`, and GitHub setup uses a
+  fine-grained token.** The maintainer chose `~/okbrain` because it is
+  visible, the same on every platform, and outside the folders that cloud
+  services sync, where syncing the open SQLite index can damage it. Setup
+  saves it as `defaultBundle`, and existing brains stay where they are. There
+  is no GitHub OAuth App or GitHub App client ID yet, so setup asks for one
+  fine-grained token per user, stored in per-user application data. **Sign in
+  with GitHub** can replace that step once a GitHub App client ID with device
+  flow exists. [The interface plan](docs/plans/2026-12-04-interface.md#1-maintainer-answers)
+  compares the options.
 - 2026-12-04 — **Work runs Pi's agent loop in an isolated copy, and review
   is the main safeguard.** Pi Durable 1.0.0 ships the coding tools, an
   execution environment per tool call, tool hooks, subagents, and live views.
