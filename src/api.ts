@@ -17,11 +17,12 @@ import type { PlanOptions } from "./core/ai/chatgpt-plan.ts";
 import { providerKeyStatus, setProviderKey } from "./core/ai/local-keys.ts";
 import { AiError, providersFor } from "./core/ai/gateway.ts";
 import { CodingError, CodingHandoffError, CodingSessionMissingError } from "./core/coding/durable.ts";
-import { AgentError } from "./core/coding/agent/types.ts";
 import { CodingProjectProfileError } from "./core/coding/project-profile.ts";
 import { codingProjectCatalogPath, CodingProjectControl, ProjectControlError, readCodingTeamStartup, readCodingTeamStartupPort, type ProjectControlOptions } from "./core/coding/project-control.ts";
 import { RepositoryContextError } from "./core/coding/repository-context.ts";
 import { StandaloneCodingControl, StandaloneControlError } from "./core/coding/standalone-control.ts";
+import { AgentControl, AgentControlError } from "./core/coding/agent/control.ts";
+import type { AgentAttachment, AgentRuntimeOptions } from "./core/coding/agent/runtime.ts";
 import { CodingTeamListener, type TeamStatus } from "./core/coding/team-listener.ts";
 import { BrainMountError } from "./core/brain-mounts.ts";
 import { configForBrain, ConfigError, listBrains, loadConfig, resolveBrain, UnknownBrainError } from "./core/config.ts";
@@ -154,6 +155,8 @@ export interface ApiOptions {
   chatgpt?: Pick<PlanOptions, "path" | "fetch">;
   coding?: ProjectControlOptions;
   standaloneCoding?: ConstructorParameters<typeof StandaloneCodingControl>[0];
+  /** Agent session state and model access; tests point these at temporary folders and a faux provider. */
+  agentCoding?: AgentRuntimeOptions;
   notion?: NotionSourceOptions;
   liveSources?: LiveSourcesOptions;
   maintenance?: Pick<MaintenanceSchedulerOptions, "now" | "path" | "intervalMs">;
@@ -262,6 +265,7 @@ interface ServeState {
   mcp?: ManagedMcpHttp;
   coding?: () => CodingProjectControl;
   standalone?: StandaloneCodingControl;
+  agent?: AgentControl;
   notion?: NotionSource;
   liveSources?: LiveSources;
   team?: CodingTeamListener;
@@ -732,6 +736,43 @@ async function runJsonOp(
   }
 }
 
+/**
+ * One agent session's events as server-sent events: a snapshot, then Pi's
+ * batches, approvals, and status until the client disconnects or the session
+ * closes. A reconnect attaches again and starts from a fresh snapshot. No
+ * heartbeat: the connection is local and the server disables its idle timeout.
+ */
+function agentEvents(attachment: AgentAttachment, request: Request, cors: Hdrs): Response {
+  const enc = new TextEncoder();
+  let open = true;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const send = (event: string, data: unknown): void => {
+        if (!open) return;
+        try { controller.enqueue(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)); }
+        catch { open = false; }
+      };
+      const finish = async (): Promise<void> => {
+        if (!open) return;
+        open = false;
+        await attachment.stop();
+        try { controller.close(); } catch { /* The client already left. */ }
+      };
+      send("snapshot", attachment.snapshot);
+      attachment.start(send);
+      request.signal.addEventListener("abort", () => void finish(), { once: true });
+      void attachment.closed.then(() => { send("end", {}); return finish(); });
+    },
+    cancel() {
+      open = false;
+      void attachment.stop();
+    },
+  });
+  return new Response(stream, {
+    headers: { "content-type": "text/event-stream", "cache-control": "no-store", ...GUARD, ...cors },
+  });
+}
+
 function sse(local: LocalContext, request: Request,
   run: (send: (event: string, data: unknown) => void, signal: AbortSignal) => Promise<unknown>, cors: Hdrs = {}): Response {
   const enc = new TextEncoder();
@@ -1033,22 +1074,20 @@ async function codingRequest(req: Request, url: URL, opts: ServeState, cors: Hdr
     const standalone = path === "/standalone" || path.startsWith("/standalone/");
     if (standalone && (!opts.standalone || !owner || !tokenMatches(req.headers.get("x-okb-token"), opts.token)))
       return json(403, { error: "Standalone sessions are available to the local operator." }, headers);
+    // Agent runs belong to the local owner: project tokens, the team listener, and MCP never reach them.
+    const agent = path === "/agent" || path.startsWith("/agent/");
+    if (agent && (!opts.agent || !owner || !tokenMatches(req.headers.get("x-okb-token"), opts.token)))
+      return json(403, { error: "Agent sessions are available to the local operator." }, headers);
+    if (agent && req.method === "GET") {
+      const query = Object.fromEntries(url.searchParams);
+      if (path === "/agent/events") return agentEvents(await opts.agent!.attach(query), req, headers);
+      return json(200, { result: await opts.agent!.dispatch("GET", path.slice("/agent".length), query, () => false) }, headers);
+    }
     // Coding state is separate from bundles. When the browser chose a brain
     // mount, still respect its read-only policy before writing local state.
     const selected = owner ? scopeOf(req, url, opts) : undefined;
     const readonly = opts.readonly || selected?.readonly === true;
-    const agentEventsMatch = req.method === "GET" ? /^\/projects\/([a-f0-9-]{36})\/agent\/events$/.exec(path) : null;
-    if (agentEventsMatch) {
-      if (!owner || !tokenMatches(req.headers.get("x-okb-token") ?? bearer, opts.token))
-        return json(403, { error: "Coding agent event streams are available only to the local okbrain operator." }, headers);
-      const session = url.searchParams.get("session") ?? "";
-      if (!session) return json(400, { error: "Specify ?session=<name> for the agent event stream." }, headers);
-      return await opts.coding!().openAgentEventStream(agentEventsMatch[1]!, session, owner, bearer, req, { ...GUARD, ...cors });
-    }
     let body: Record<string, unknown> = {};
-    if (req.method === "GET" && /^\/projects\/[a-f0-9-]{36}\/agent\//.test(path)) {
-      body = Object.fromEntries(url.searchParams.entries());
-    }
     if (req.method === "POST") {
       if (req.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json")
         return json(415, { error: "Send a JSON object." }, headers);
@@ -1074,6 +1113,7 @@ async function codingRequest(req: Request, url: URL, opts: ServeState, cors: Hdr
       const result = await opts.standalone!.dispatch(req.method, path.slice("/standalone".length), body, canWrite);
       return json(200, { result }, headers);
     }
+    if (agent) return json(200, { result: await opts.agent!.dispatch("POST", path.slice("/agent".length), body, canWrite) }, headers);
     if ((path === "/team" || path === "/team/preferences") && opts.team) {
       if (!owner) return json(403, { error: "Only the local operator can manage the team listener." }, headers);
       const preferences = path === "/team/preferences";
@@ -1088,8 +1128,8 @@ async function codingRequest(req: Request, url: URL, opts: ServeState, cors: Hdr
     return json(200, { result }, headers);
   } catch (error) {
     if (error instanceof ProjectControlError) return json(error.status, errBody(error), headers);
-    if (error instanceof AgentError) return json(error.status, errBody(error), headers);
     if (error instanceof StandaloneControlError) return json(error.status, errBody(error), headers);
+    if (error instanceof AgentControlError) return json(error.status, { ...error.details, error: error.message }, headers);
     if (error instanceof CodingSessionMissingError) return json(404, errBody(error), headers);
     if (error instanceof UploadTooLarge) return json(413, errBody(error), headers);
     if (error instanceof CodingHandoffError) return json(400, errBody(error), headers);
@@ -1348,6 +1388,7 @@ export function createApiServer(opts: ApiOptions): ApiServer {
   const mcp = new ManagedMcpHttp();
   const watches = new Map<string | null, BundleWatcher>();
   const standalone = new StandaloneCodingControl(opts.standaloneCoding);
+  const agent = new AgentControl(opts.agentCoding);
   const { bundle, readonly = false } = opts;
   const maintenanceAllowed = (target: MaintenanceTarget): boolean => {
     if (readonly || !mountIsAvailable(target.path)) return false;
@@ -1394,7 +1435,8 @@ export function createApiServer(opts: ApiOptions): ApiServer {
         const path = new URL(req.url).pathname;
         if (path === "/api/plan/answer") listener.timeout(req, 150);
         if (path === "/api/ask/stream") listener.timeout(req, 0);
-        if (path.startsWith("/api/coding/")) listener.timeout(req, path.endsWith("/agent/events") ? 0 : 65);
+        if (path.startsWith("/api/coding/")) listener.timeout(req, 65);
+        if (path === "/api/coding/agent/events") listener.timeout(req, 0);
         if (path === "/api/op/sync" || path === "/api/op/sync_recovery") listener.timeout(req, 260);
         if (path === "/api/brains" && req.method === "POST") listener.timeout(req, 150);
         return handleRequest(req, state);
@@ -1426,7 +1468,7 @@ export function createApiServer(opts: ApiOptions): ApiServer {
   }
   const port = server.port!;
   state = { bundle, servedBrain: opts.servedBrain, watches, maintenance, maintenanceAllowed,
-    port, token, readonly, plan, askDrafts, coding, standalone, team, notion, liveSources, mcp };
+    port, token, readonly, plan, askDrafts, coding, standalone, agent, team, notion, liveSources, mcp };
   if (!readonly) maintenance.start();
   if (!readonly && existsSync(codingProjectCatalogPath(opts.coding?.stateDir))) {
     try { coding(); } catch { /* Leave personal routes available. The Coding API reports catalog errors. */ }
@@ -1445,7 +1487,7 @@ export function createApiServer(opts: ApiOptions): ApiServer {
       const teamStopped = team.stop();
       const closeCoding = () => controller?.close();
       const stopped = await Promise.allSettled([
-        server.stop(true), teamStopped, mcp.stop(), teamStopped.then(closeCoding, closeCoding), standalone.close(), maintenance.stop(),
+        server.stop(true), teamStopped, mcp.stop(), teamStopped.then(closeCoding, closeCoding), standalone.close(), agent.close(), maintenance.stop(),
         ...[...watches.values()].map((watcher) => watcher.stop()),
       ]);
       const failures = stopped.flatMap((result) => result.status === "rejected" ? [result.reason] : []);

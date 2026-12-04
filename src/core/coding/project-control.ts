@@ -45,8 +45,6 @@ import { maxWorkers } from "./orchestrator.ts";
 import { recordCodingOutcome } from "./outcomes.ts";
 import { RoutingError, validateRoutingPolicy, type RoutingPolicy } from "./router.ts";
 import { runCodingWorkerCheck } from "./worker-check.ts";
-import { AgentController, type AgentProjectDescriptor } from "./agent/controller.ts";
-import { AgentError } from "./agent/types.ts";
 
 type Json = Record<string, unknown>;
 type Actor = { id: string; owner: boolean; project?: string; memberId?: string };
@@ -313,7 +311,6 @@ export class CodingProjectControl {
   readonly #db: Database;
   readonly #lease: Database;
   readonly #evaluations: CodingEvaluations;
-  readonly #agent: AgentController;
   readonly #models: CodingDependencies["models"];
   readonly #githubFetch: GitHubFetch;
   readonly #providerCheckFetch: typeof fetch | undefined;
@@ -470,33 +467,6 @@ export class CodingProjectControl {
       db.exec("UPDATE runs SET status = 'interrupted' WHERE status = 'running'");
       this.#db = db;
       this.#evaluations = new CodingEvaluations(db);
-      this.#agent = new AgentController({
-        db,
-        stateDir: join(this.#directory, "agent"),
-        models: this.#models,
-        dockerWorker: this.#dockerWorker,
-        githubFetch: this.#githubFetch,
-        atlasForProject: (projectId) => this.#atlas(projectId),
-        audit: (projectId, kind, actor, session, requestId) => this.#audit(projectId, kind, actor, session, requestId),
-        githubBinding: (projectId) => this.#get<GitHubRow>("SELECT remote, repository, token FROM github_projects WHERE project = ?", projectId),
-        githubContentsToken: (projectId) => this.#githubContentsToken(projectId),
-        githubPublishToken: (projectId) => this.#githubPublishToken(projectId),
-        verifyGitHubRemote: async (descriptor, bound) => {
-          const row = this.#get<ProjectRow>("SELECT * FROM projects WHERE id = ?", descriptor.id);
-          if (!row) throw new ProjectControlError("Coding project not found.", 404);
-          await this.#checkGitHubRemote(row, bound);
-        },
-        verifyBranchConnection: async (descriptor, bound, token) => {
-          const row = this.#get<ProjectRow>("SELECT * FROM projects WHERE id = ?", descriptor.id);
-          if (!row) throw new ProjectControlError("Coding project not found.", 404);
-          await this.#verifyBranchConnection(row, bound, token);
-        },
-        canonicalWorkspace: async (descriptor) => {
-          const row = this.#get<ProjectRow>("SELECT * FROM projects WHERE id = ?", descriptor.id);
-          if (!row) throw new ProjectControlError("Coding project not found.", 404);
-          return this.#workspace(row);
-        },
-      });
       if (!this.#all<{ name: string }>("PRAGMA table_info(members)").some((column) => column.name === "expires"))
         db.exec("ALTER TABLE members ADD COLUMN expires TEXT");
       if (!this.#all<{ name: string }>("PRAGMA table_info(session_deletions)").some((column) => column.name === "automatic"))
@@ -528,7 +498,7 @@ export class CodingProjectControl {
     const active = [...this.#active.values()];
     for (const { stop } of active) stop?.();
     await Promise.allSettled([...active.map(({ promise }) => promise), ...this.#requests, this.#retentionSweep, benchmark?.promise,
-      this.#imports.close(), this.#agent.close()]);
+      this.#imports.close()]);
     try {
       this.#db.close(true);
     } finally {
@@ -2341,46 +2311,12 @@ export class CodingProjectControl {
   ): Promise<unknown> {
     if (this.#closing) throw new ProjectControlError("The coding server is shutting down.", 409);
     const request = this.#dispatch(method, path, body, localOwner, token, readonly, canWrite).catch((error: unknown) => {
-      if (error instanceof AgentError) throw new ProjectControlError(error.message, error.status);
       if (error instanceof CodingEvaluationError) throw new ProjectControlError(error.message, error.status);
       if (error instanceof PinnedEvaluationWorkspaceError) throw new ProjectControlError(error.message, 409);
       throw error;
     });
     this.#requests.add(request);
     return request.finally(() => { this.#requests.delete(request); });
-  }
-
-  #agentDescriptor(row: ProjectRow): AgentProjectDescriptor {
-    return {
-      id: row.id,
-      title: row.title,
-      workspace: row.workspace,
-      scopes: JSON.parse(row.scopes) as string[],
-      provider: row.provider,
-      model: row.model,
-      thinking: row.thinking,
-      apiKey: row.api_key,
-    };
-  }
-
-  async openAgentEventStream(
-    projectId: string,
-    session: string,
-    localOwner: boolean,
-    token: string | null,
-    request: Request,
-    headers: Record<string, string>,
-  ): Promise<Response> {
-    if (this.#closing) throw new ProjectControlError("The coding server is shutting down.", 409);
-    const actor = this.#identity(localOwner, token);
-    if (!actor.owner) throw new ProjectControlError("Coding agent event streams are available only to the local okbrain operator.", 403);
-    const project = this.#project(projectId, actor);
-    try {
-      return await this.#agent.openEventStream(this.#agentDescriptor(project), session, request, headers);
-    } catch (error) {
-      if (error instanceof AgentError) throw new ProjectControlError(error.message, error.status);
-      throw error;
-    }
   }
 
   async #dispatch(
@@ -2403,31 +2339,6 @@ export class CodingProjectControl {
       if (!actor.owner) throw new ProjectControlError("Benchmark checkout setup is available to the local okbrain operator.", 403);
       if (method === "GET") return pinnedEvaluationCheckout;
       if (method === "POST") return this.#checkout(body, actor, canWrite, true);
-    }
-    const agentMatch = /^\/projects\/([a-f0-9-]{36})\/agent\/([a-z-]+)$/.exec(path);
-    if (agentMatch) {
-      if (!actor.owner) throw new ProjectControlError("Coding agent sessions are available only to the local okbrain operator.", 403);
-      const project = this.#project(agentMatch[1]!, actor);
-      const descriptor = this.#agentDescriptor(project);
-      const agentAction = agentMatch[2]!;
-      if (method === "GET") {
-        if (agentAction === "consent") return this.#agent.getConsent(descriptor);
-        if (agentAction === "sessions") return this.#agent.listSessions(descriptor, body.includeArchived === true || body.includeArchived === "true");
-        if (agentAction === "status") return this.#agent.getStatus(descriptor, typeof body.session === "string" ? body.session : "");
-        if (agentAction === "diff") return this.#agent.getDiff(descriptor, typeof body.session === "string" ? body.session : "");
-      }
-      if (method === "POST") {
-        if (agentAction === "consent") return this.#agent.updateConsent(descriptor, body, actor.id, canWrite);
-        if (agentAction === "start") return this.#agent.startSession(descriptor, body, actor.id, canWrite);
-        if (agentAction === "message") return this.#agent.sendMessage(descriptor, body, actor.id, canWrite);
-        if (agentAction === "approval") return this.#agent.submitApproval(descriptor, body, actor.id, canWrite);
-        if (agentAction === "abort") return this.#agent.abortSession(descriptor, body, actor.id);
-        if (agentAction === "discard") return this.#agent.discardChanges(descriptor, body, actor.id, canWrite);
-        if (agentAction === "apply") return this.#agent.applyChanges(descriptor, body, actor.id, canWrite);
-        if (agentAction === "publish") return this.#agent.publishChanges(descriptor, body, actor.id, canWrite);
-        if (agentAction === "session") return this.#agent.manageSession(descriptor, body, actor.id, canWrite);
-      }
-      throw new ProjectControlError("Coding agent endpoint not found.", 404);
     }
     const match = /^\/projects\/([a-f0-9-]{36})\/([a-z-]+)$/.exec(path);
     if (!match) throw new ProjectControlError("Coding endpoint not found.", 404);

@@ -86,7 +86,8 @@ export async function browserRepositoryFiles(workspace: string, scopes: string[]
   }
 }
 
-async function declaredCommands(workspace: string, scopes: string[], location: AtlasLocation): Promise<CommandTool[]> {
+/** Commands the map import recorded for these folders, from files Git still tracks. */
+export async function declaredCommands(workspace: string, scopes: string[], location: AtlasLocation): Promise<CommandTool[]> {
   let atlas: Atlas;
   try { atlas = Atlas.open(workspace, location); }
   catch (error) {

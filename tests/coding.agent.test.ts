@@ -1,1201 +1,852 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import {
-  createModels,
-  fauxAssistantMessage,
-  fauxProvider,
-  fauxToolCall,
-  getCurrentTools,
-  type FauxModelDefinition,
-  type TranscriptContext,
-} from "@earendil-works/pi-ai";
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+// Phase 1 of the agent loop: Pi Durable's tools run in an isolated Git
+// worktree, behind a confined environment, a command policy, and a scrubbed
+// shell. These tests drive the real harness with a scripted faux provider:
+// in-process for the runtime and the local API, and through the CLI with a
+// Bun preload for the restart and kill cases.
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
+import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, type Models, type TranscriptContext } from "@earendil-works/pi-ai";
+import type { EntryRecord } from "@earendil-works/pi-durable";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import {
-  agentActor,
-  createConfinedExecutionEnv,
-  deleteAgentSession,
-  evaluateConsent,
-  gitLastCommitToolName,
-  isPublishingCommand,
-  mapChecksToolName,
-  mapFactsToolName,
-  mapSearchToolName,
-  openAgentHandle,
-  planDockerAgentCommand,
-  prepareAgentOrchestration,
-  prepareScrubbedShellEnv,
-  runAgentOrchestration,
-  runAgentSession,
-  submitPlanToolName,
-  type RunAgentResult,
-} from "../src/core/coding/agent/index.ts";
-import { importRepository } from "../src/core/coding/atlas/import.ts";
-import { planOrchestration } from "../src/core/coding/orchestrator.ts";
-import { mcpOps } from "../src/mcp/server.ts";
+import { createApiServer, type ApiServer } from "../src/api.ts";
+import { scrubbedShellEnvironment } from "../src/core/coding/agent/confined-env.ts";
+import { publishingCommand } from "../src/core/coding/agent/policy.ts";
+import { AgentRuntime, type AgentRunResult, type AgentRuntimeOptions } from "../src/core/coding/agent/runtime.ts";
+import { AgentConsentError, AgentError } from "../src/core/coding/agent/state.ts";
+import { operations } from "../src/core/operations.ts";
+import { createMcpServer } from "../src/mcp/server.ts";
 
-let tempRoot: string;
-let workspace: string;
+setDefaultTimeout(60_000);
+
+type Call = { tool: string; args: Record<string, unknown>; id?: string };
+type Step = { text: string; echo?: boolean } | Call | { tools: Call[] };
+type Script = (Step | ((context: TranscriptContext) => Step | Promise<Step>))[];
+
+const repoRoot = resolve(import.meta.dir, "..");
+const ownerToken = "agent-owner-test-token";
+const original = "export const zone = \"local\";\n";
+
+let root: string;
+let checkout: string;
 let stateDir: string;
-let atlasDir: string;
 
-async function git(cwd: string, args: string[]): Promise<string> {
-  const env = { ...process.env };
-  for (const key of Object.keys(env)) {
-    if (key.toUpperCase().startsWith("GIT_")) delete env[key];
-  }
-  const child = Bun.spawn(["git", ...args], {
-    cwd,
-    env: { ...env, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1" },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, stderr, status] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  if (status !== 0) {
-    throw new Error(`git ${args.join(" ")} failed (${status}): ${stderr}`);
-  }
-  return stdout.trim();
-}
-
-async function initGitRepo(dir: string): Promise<string> {
-  await mkdir(dir, { recursive: true });
-  await git(dir, ["init", "-b", "main"]);
-  await git(dir, ["config", "user.name", "Test User"]);
-  await git(dir, ["config", "user.email", "test@example.com"]);
-  await mkdir(join(dir, "src"), { recursive: true });
-  await mkdir(join(dir, "tests"), { recursive: true });
-  await writeFile(join(dir, "README.md"), "# Demo repo\n");
-  await writeFile(join(dir, "package.json"), JSON.stringify({
-    name: "demo-repo",
-    scripts: { test: "echo tests-ok", typecheck: "echo types-ok" },
-  }, null, 2) + "\n");
-  await writeFile(join(dir, "src", "date.ts"), "export function parseDate(input: string): string {\n  return input.trim();\n}\n");
-  await writeFile(join(dir, "tests", "date.test.ts"), "import { parseDate } from '../src/date';\nconsole.log(parseDate('2026-01-01'));\n");
-  await writeFile(join(dir, ".env"), "SECRET_TOKEN=super-secret-env-value\n");
-  await writeFile(join(dir, "package-lock.json"), "{ \"lockfileVersion\": 3 }\n");
-  await mkdir(join(dir, "node_modules", "pkg"), { recursive: true });
-  await writeFile(join(dir, "node_modules", "pkg", "index.js"), "module.exports = 1;\n");
-  await git(dir, ["add", "README.md", "package.json", "src/date.ts", "tests/date.test.ts", "package-lock.json"]);
-  await git(dir, ["commit", "-m", "Initial commit"]);
-  return git(dir, ["rev-parse", "HEAD"]);
-}
-
-function makeProvider(provider = "openai", model = "agent-test-model", limits: Omit<FauxModelDefinition, "id"> = {}) {
-  const models = createModels();
-  const faux = fauxProvider({ provider, models: [{ id: model, ...limits }] });
-  models.setProvider(faux.provider);
-  return { models, faux };
+function git(cwd: string, ...args: string[]): string {
+  const result = Bun.spawnSync(["git", "-c", "user.name=okbrain test", "-c", "user.email=test@okbrain.invalid", "-c", "commit.gpgsign=false", ...args],
+    { cwd, stdout: "pipe", stderr: "pipe" });
+  if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr.toString()}`);
+  return result.stdout.toString();
 }
 
 beforeEach(async () => {
-  tempRoot = await mkdtemp(join(tmpdir(), "okb-agent-test-"));
-  workspace = join(tempRoot, "repo");
-  stateDir = join(tempRoot, "state");
-  atlasDir = join(tempRoot, "atlas");
-  await initGitRepo(workspace);
+  root = await realpath(await mkdtemp(join(tmpdir(), "okb-agent-")));
+  checkout = join(root, "repo");
+  stateDir = join(root, "state");
+  await mkdir(join(checkout, "src"), { recursive: true });
+  await mkdir(join(checkout, "config"));
+  await writeFile(join(checkout, "src", "date.ts"), original);
+  await writeFile(join(checkout, "config", "secrets.json"), "{\"token\":\"never-share\"}\n");
+  await writeFile(join(checkout, ".env.example"), "TOKEN=never-share\n");
+  await writeFile(join(root, "outside.txt"), "outside the copy\n");
+  git(checkout, "init", "--quiet");
+  if (process.platform !== "win32") await symlink(root, join(checkout, "src", "out"));
+  git(checkout, "add", "--all");
+  git(checkout, "commit", "--quiet", "-m", "First commit");
 });
 
 afterEach(async () => {
-  await rm(tempRoot, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
 });
 
-test("worktree isolation keeps uncommitted checkout edits out and supports diff, discard, archive, and delete", async () => {
-  const { models, faux } = makeProvider();
-  await writeFile(join(workspace, "src", "date.ts"), "export const dirtyCheckout = true;\n");
-  await writeFile(join(workspace, "untracked.txt"), "not committed\n");
+function lastToolResult(context: TranscriptContext): string {
+  for (let index = context.messages.length - 1; index >= 0; index--) {
+    const message = context.messages[index]!;
+    if (message.role === "toolResult") return message.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n");
+  }
+  return "";
+}
 
-  let observedContent = "";
-  faux.setResponses([
-    () => fauxAssistantMessage(fauxToolCall("read", { path: "src/date.ts" }, { id: "r1" }), { stopReason: "toolUse" }),
-    (ctx) => {
-      const toolResult = ctx.messages.findLast((m) => m.role === "toolResult");
-      observedContent = toolResult && toolResult.role === "toolResult"
-        ? toolResult.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("")
-        : "";
-      return fauxAssistantMessage([
-        fauxToolCall("edit", {
-          path: "src/date.ts",
-          edits: [{ oldText: "return input.trim();", newText: "return input.trim().toUpperCase();" }],
-        }, { id: "e1" }),
-        fauxToolCall("write", { path: "src/helper.ts", content: "export const ok = true;\n" }, { id: "w1" }),
-      ], { stopReason: "toolUse" });
-    },
-    () => fauxAssistantMessage("Updated src/date.ts and added src/helper.ts."),
-  ]);
+/** A faux provider that answers request N with step N, counting the assistant messages already in the context. */
+function scripted(script: Script): { models: Models; calls: () => number } {
+  const models = createModels();
+  const faux = fauxProvider({ provider: "openai", models: [
+    { id: "faux-model", contextWindow: 200_000, maxTokens: 8_192 },
+    { id: "faux-model-2", contextWindow: 200_000, maxTokens: 8_192 },
+  ] });
+  models.setProvider(faux.provider);
+  const respond = async (context: TranscriptContext) => {
+    const index = context.messages.filter((message) => message.role === "assistant").length;
+    const entry = script[index] ?? { text: "Done." };
+    const step = typeof entry === "function" ? await entry(context) : entry;
+    if ("text" in step) return fauxAssistantMessage(step.echo ? `${step.text}\n${lastToolResult(context)}` : step.text);
+    const calls = "tools" in step ? step.tools : [step];
+    return fauxAssistantMessage(calls.map((call, position) => fauxToolCall(call.tool, call.args as never, { id: call.id ?? `call-${index}-${position}` })),
+      { stopReason: "toolUse" });
+  };
+  faux.setResponses(Array.from({ length: 200 }, () => respond));
+  return { models, calls: () => faux.state.callCount };
+}
 
-  const result = await runAgentSession(
-    {
-      workspace,
-      session: "fix-date",
-      requestId: "req-1",
-      provider: "openai",
-      model: "agent-test-model",
-      prompt: "Fix date parsing\nMake it uppercase",
-      consent: true,
-    },
-    { stateDir, models },
-  );
+/** A file Git checked out into the copy. The copy follows the user's line-ending settings, so a Windows runner writes CRLF. */
+async function checkedOut(path: string): Promise<string> {
+  return (await readFile(path, "utf8")).replaceAll("\r\n", "\n");
+}
 
-  expect(result.status).toBe("done");
-  expect(result.branch).toMatch(/^okb\/fix-date-parsing-[0-9a-f]{4}$/);
-  expect(observedContent).toContain("return input.trim();");
-  expect(observedContent).not.toContain("dirtyCheckout");
-  expect(await readFile(join(workspace, "src", "date.ts"), "utf8")).toBe("export const dirtyCheckout = true;\n");
-  expect(result.diff.hasChanges).toBe(true);
-  expect(result.diff.files.map((f) => f.path).sort()).toEqual(["src/date.ts", "src/helper.ts"]);
-  expect(result.diff.diff).toContain("return input.trim().toUpperCase();");
-  expect(result.diff.diff).toContain("new file mode 100644");
+function runtime(models: Models, options: Partial<AgentRuntimeOptions> = {}) {
+  return new AgentRuntime({ stateDir, models, sourceEnv: { PATH: process.env.PATH ?? "" }, ...options });
+}
 
-  const handle = await openAgentHandle(
-    { workspace, session: "fix-date", provider: "openai", model: "agent-test-model" },
-    { stateDir, models },
-    false,
-  );
+function start(agent: AgentRuntime, message: string, options: Partial<Parameters<AgentRuntime["start"]>[0]> = {}) {
+  return agent.start({ workspace: checkout, message, provider: "openai", model: "faux-model", consent: true, ...options }, { wait: true });
+}
+
+type ToolResult = { tool: string; error: boolean; text: string };
+
+async function toolResults(agent: AgentRuntime, session: string): Promise<ToolResult[]> {
+  const attachment = await agent.attach(checkout, session);
   try {
-    const inspected = await handle.inspect();
-    expect(inspected.dirtyCheckout).toBe(true);
-    expect(inspected.status).toBe("ready_for_review");
-    expect(inspected.title).toBe("Fix date parsing");
-
-    const afterOneDiscard = await handle.discard("src/helper.ts");
-    expect(afterOneDiscard.files.map((f) => f.path)).toEqual(["src/date.ts"]);
-
-    await handle.setArchived(true);
-    expect((await handle.inspect()).archived).toBe(true);
-    expect((await stat(result.worktreePath)).isDirectory()).toBe(true);
-
-    const afterAllDiscard = await handle.discard();
-    expect(afterAllDiscard.hasChanges).toBe(false);
-    expect((await handle.inspect()).status).toBe("done");
+    return (attachment.snapshot.entries as EntryRecord[]).flatMap((entry) => {
+      const message = entry.model?.[0];
+      if (message?.role !== "toolResult") return [];
+      return [{ tool: message.toolName, error: message.isError, text: message.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n") }];
+    });
   } finally {
-    await handle.close();
+    await attachment.stop();
   }
+}
 
-  await deleteAgentSession({ workspace, session: "fix-date", stateDir });
-  expect(await stat(result.worktreePath).then(() => true, () => false)).toBe(false);
-  const branches = await git(workspace, ["branch", "--list", result.branch]);
-  expect(branches).toBe("");
+test("the agent edits an isolated copy on its own branch and leaves the checkout untouched", async () => {
+  const { models } = scripted([
+    { tool: "read", args: { path: "src/date.ts" } },
+    { tool: "edit", args: { path: "src/date.ts", edits: [{ oldText: "\"local\"", newText: "\"UTC\"" }] } },
+    { tool: "write", args: { path: "src/zone.test.ts", content: "export const checked = true;\n" } },
+    { text: "Dates now read as UTC." },
+  ]);
+  const agent = runtime(models);
+  try {
+    const branchBefore = git(checkout, "rev-parse", "--abbrev-ref", "HEAD");
+    const result = await start(agent, "Fix the date zone\nIt should be UTC.");
+    expect(result).toMatchObject({ outcome: "done", text: "Dates now read as UTC.", status: "ready-for-review", changed: true, title: "Fix the date zone" });
+    expect(result.session).toMatch(/^fix-the-date-zone-[0-9a-f]{4}$/u);
+    expect(result.branch).toBe(`okb/${result.session}`);
+    expect(result.worktree.startsWith(join(stateDir, ""))).toBe(true);
+    expect(await checkedOut(join(result.worktree, "src", "date.ts"))).toBe("export const zone = \"UTC\";\n");
+    expect(await readFile(join(checkout, "src", "date.ts"), "utf8")).toBe(original);
+    expect(git(checkout, "status", "--porcelain")).toBe("");
+    expect(git(checkout, "rev-parse", "--abbrev-ref", "HEAD")).toBe(branchBefore);
+
+    const changes = await agent.changes(checkout, result.session);
+    expect(changes.files.map(({ path }) => path).sort()).toEqual(["src/date.ts", "src/zone.test.ts"]);
+    expect(changes).toMatchObject({ insertions: 2, deletions: 1, truncated: false, branch: result.branch });
+    expect(changes.diff).toContain("+export const zone = \"UTC\";");
+
+    expect((await agent.sessions(checkout)).map(({ session, status }) => ({ session, status })))
+      .toEqual([{ session: result.session, status: "ready-for-review" }]);
+    await agent.remove(checkout, result.session);
+    expect(existsSync(result.worktree)).toBe(false);
+    expect(git(checkout, "branch", "--list", "okb/*").trim()).toBe("");
+    expect(await agent.sessions(checkout)).toEqual([]);
+  } finally {
+    await agent.close();
+  }
 });
 
-test("confined environment refuses paths outside the copy, symlinks escaping, out-of-scope paths, and excludedPath files", async () => {
-  const outsideFile = join(tempRoot, "outside-secret.txt");
-  await writeFile(outsideFile, "top-secret-outside\n");
-  const outsideDir = join(tempRoot, "outside-dir");
-  await mkdir(outsideDir, { recursive: true });
-  await writeFile(join(outsideDir, "file.txt"), "outside-dir-secret\n");
-
-  const wtDir = join(tempRoot, "wt-confined");
-  await mkdir(join(wtDir, "src"), { recursive: true });
-  await writeFile(join(wtDir, "src", "ok.ts"), "export const ok = 1;\n");
-  await writeFile(join(wtDir, "README.md"), "readme\n");
-  await writeFile(join(wtDir, ".env"), "KEY=val\n");
-  await writeFile(join(wtDir, "package-lock.json"), "{}\n");
-  await writeFile(join(wtDir, "src", "secrets.json"), "{}\n");
-  await writeFile(join(wtDir, "src", "cert.pem"), "PEM\n");
-  await mkdir(join(wtDir, "node_modules", "dep"), { recursive: true });
-  await writeFile(join(wtDir, "node_modules", "dep", "a.js"), "1\n");
-  if (process.platform !== "win32") {
-    await symlink(outsideFile, join(wtDir, "src", "escape-link.txt"));
-    await symlink(outsideDir, join(wtDir, "src", "escape-dir"));
-    await symlink(join(wtDir, ".env"), join(wtDir, "src", "link-to-env.txt"));
-    await symlink(join(wtDir, "README.md"), join(wtDir, "src", "link-to-readme.txt"));
-    await symlink(join(tempRoot, "does-not-exist"), join(wtDir, "src", "dangling-link.txt"));
+test("a repository needs a first commit before the agent can copy it", async () => {
+  const empty = join(root, "empty");
+  await mkdir(empty);
+  git(empty, "init", "--quiet");
+  const agent = runtime(scripted([]).models);
+  try {
+    await expect(agent.start({ workspace: empty, message: "Do something", provider: "openai", model: "faux-model", consent: true }))
+      .rejects.toThrow(/first commit/u);
+  } finally {
+    await agent.close();
   }
+});
 
-  const { env } = await createConfinedExecutionEnv({
-    worktreeRoot: wtDir,
-    permittedScopes: ["src"],
-    projectHomeDir: join(stateDir, "home"),
-    sessionTmpDir: join(stateDir, "tmp"),
-    commandPolicy: "ask",
-  });
-
-  const refusedCases: Array<[string, RegExp]> = [
-    ["~/secret.txt", /path confinement/i],
-    ["~", /path confinement/i],
-    [outsideFile, /path confinement/i],
-    ["../outside-secret.txt", /path confinement/i],
-    ["src/../../outside-secret.txt", /path confinement/i],
-    [`file://${outsideFile}`, /path confinement/i],
-    ["README.md", /permitted directories/i],
-    [".env", /excludedPath/i],
-    ...(process.platform !== "win32" ? [
-      ["src/escape-link.txt", /symlink confinement/i] as [string, RegExp],
-      ["src/escape-dir/new-file.txt", /symlink confinement/i] as [string, RegExp],
-      ["src/dangling-link.txt", /symlink confinement/i] as [string, RegExp],
-      ["src/link-to-readme.txt", /permitted directories/i] as [string, RegExp],
-      ["src/link-to-env.txt", /excludedPath/i] as [string, RegExp],
-    ] : []),
-    ["package-lock.json", /excludedPath/i],
-    ["src/secrets.json", /excludedPath/i],
-    ["src/cert.pem", /excludedPath/i],
-    ["node_modules/dep/a.js", /excludedPath/i],
+test("file tools refuse paths outside the copy, kept files, Git metadata, home paths, and links that leave the copy", async () => {
+  const reads = [
+    "../../../../../../../../../../outside.txt", join(root, "outside.txt"), join(checkout, "src", "date.ts"),
+    "config/secrets.json", "~/.ssh/id_rsa", "file:///etc/hostname", ...(process.platform === "win32" ? [] : ["src/out/outside.txt"]),
   ];
-
-  if (process.platform === "darwin" || process.platform === "win32") {
-    refusedCases.push([".ENV", /excludedPath/i], ["SRC/SECRETS.JSON", /excludedPath/i]);
-  }
-
-  for (const [target, rulePattern] of refusedCases) {
-    const readRes = await env.readTextFile(target, BACKGROUND_CONTEXT);
-    expect(readRes.ok, `expected read refusal for ${target}`).toBe(false);
-    if (!readRes.ok) expect(readRes.error.message).toMatch(rulePattern);
-
-    const writeRes = await env.writeFile(target, "attempt", BACKGROUND_CONTEXT);
-    expect(writeRes.ok, `expected write refusal for ${target}`).toBe(false);
-    if (!writeRes.ok) expect(writeRes.error.message).toMatch(rulePattern);
-  }
-
-  const allowedRead = await env.readTextFile("src/ok.ts", BACKGROUND_CONTEXT);
-  expect(allowedRead.ok).toBe(true);
-  if (allowedRead.ok) expect(allowedRead.value).toBe("export const ok = 1;\n");
-
-  const allowedWrite = await env.writeFile("src/nested/created.ts", "export const created = 2;\n", BACKGROUND_CONTEXT);
-  expect(allowedWrite.ok).toBe(true);
-  expect(await readFile(join(wtDir, "src", "nested", "created.ts"), "utf8")).toBe("export const created = 2;\n");
-
-  const { models, faux } = makeProvider();
-  const toolErrors: string[] = [];
-  faux.setResponses([
-    () => fauxAssistantMessage([
-      fauxToolCall("read", { path: "../outside-secret.txt" }, { id: "bad-outside" }),
-      fauxToolCall("read", { path: "package-lock.json" }, { id: "bad-lock" }),
-      fauxToolCall("edit", { path: "package-lock.json", edits: [{ oldText: "3", newText: "4" }] }, { id: "bad-edit" }),
-    ], { stopReason: "toolUse" }),
-    (ctx) => {
-      for (const message of ctx.messages) {
-        if (message.role === "toolResult" && message.isError) {
-          toolErrors.push(message.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join(""));
-        }
-      }
-      return fauxAssistantMessage("Refusals observed.");
-    },
+  const { models } = scripted([
+    { tools: [
+      ...reads.map((path) => ({ tool: "read", args: { path } })),
+      { tool: "edit", args: { path: ".env.example", edits: [{ oldText: "never-share", newText: "changed" }] } },
+      { tool: "write", args: { path: ".git/config", content: "[core]\n" } },
+      { tool: "write", args: { path: join(root, "planted.txt"), content: "planted\n" } },
+    ] },
+    { text: "Checked." },
   ]);
-
-  const run = await runAgentSession(
-    {
-      workspace,
-      session: "confined-tool-check",
-      requestId: "req-1",
-      provider: "openai",
-      model: "agent-test-model",
-      prompt: "Attempt forbidden reads",
-      scopes: ["src"],
-      consent: true,
-    },
-    { stateDir, models },
-  );
-  expect(run.status).toBe("done");
-  expect(toolErrors.length).toBe(3);
-  expect(toolErrors.some((msg) => /path confinement/i.test(msg))).toBe(true);
-  expect(toolErrors.filter((msg) => /excludedPath/i.test(msg)).length).toBe(2);
-});
-
-test("scrubbed shell strips all credentials, uses per-project HOME and per-session TMPDIR, and disables git credential helpers", async () => {
-  const projectHomeDir = join(stateDir, "proj-home");
-  const sessionTmpDir = join(stateDir, "sess-tmp");
-  const scrubbed = await prepareScrubbedShellEnv({
-    projectHomeDir,
-    sessionTmpDir,
-    sourceEnv: {
-      PATH: process.env.PATH ?? "/usr/bin:/bin",
-      LANG: "en_US.UTF-8",
-      LC_ALL: "en_US.UTF-8",
-      TERM: "xterm-256color",
-      USER: "tester",
-      OPENAI_API_KEY: "sk-openai-secret",
-      ANTHROPIC_API_KEY: "sk-ant-secret",
-      GEMINI_API_KEY: "gemini-secret",
-      OPENROUTER_API_KEY: "or-secret",
-      GH_TOKEN: "ghp_secret",
-      GITHUB_TOKEN: "github_pat_secret",
-      SSH_AUTH_SOCK: "/tmp/ssh-agent.sock",
-      AWS_ACCESS_KEY_ID: "AKIASECRET",
-      AWS_SECRET_ACCESS_KEY: "aws-secret",
-      OKB_SERVE_TOKEN: "okb-server-secret",
-      OKB_TOKEN: "okb-token-secret",
-    },
-  });
-
-  expect(scrubbed.HOME).toBe(projectHomeDir);
-  expect(scrubbed.TMPDIR).toBe(sessionTmpDir);
-  expect(scrubbed.GIT_TERMINAL_PROMPT).toBe("0");
-  expect(scrubbed.GIT_CONFIG_NOSYSTEM).toBe("1");
-  expect(scrubbed.GIT_CONFIG_GLOBAL).toBe(join(projectHomeDir, ".gitconfig"));
-  for (const forbidden of [
-    "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY",
-    "GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK", "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY", "OKB_SERVE_TOKEN", "OKB_TOKEN",
-  ]) {
-    expect(scrubbed[forbidden]).toBeUndefined();
-  }
-
-  const { models, faux } = makeProvider();
-  let shellOutput = "";
-  faux.setResponses([
-    () => fauxAssistantMessage(
-      fauxToolCall("bash", { command: "env; echo '---GIT---'; git config --global --list" }, { id: "env-check" }),
-      { stopReason: "toolUse" },
-    ),
-    (ctx) => {
-      const tr = ctx.messages.findLast((m) => m.role === "toolResult");
-      shellOutput = tr && tr.role === "toolResult"
-        ? tr.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("")
-        : "";
-      return fauxAssistantMessage("Checked env.");
-    },
-  ]);
-
-  const approved = new Set(["env; echo '---GIT---'; git config --global --list"]);
-  const run = await runAgentSession(
-    {
-      workspace,
-      session: "scrubbed-shell",
-      requestId: "req-1",
-      provider: "openai",
-      model: "agent-test-model",
-      prompt: "Inspect shell env",
-      commandPolicy: "ask",
-      consent: true,
-    },
-    {
-      stateDir,
-      models,
-      approvedCommands: () => approved,
-      sourceEnv: {
-        ...process.env,
-        OPENAI_API_KEY: "sk-leaked-openai",
-        ANTHROPIC_API_KEY: "sk-leaked-anthropic",
-        GH_TOKEN: "ghp_leaked_token",
-        GITHUB_TOKEN: "ghp_leaked_github",
-        SSH_AUTH_SOCK: "/tmp/leaked-ssh.sock",
-        AWS_SECRET_ACCESS_KEY: "leaked-aws-secret",
-        OKB_SERVE_TOKEN: "leaked-okb-serve-token",
-      },
-    },
-  );
-
-  expect(run.status).toBe("done");
-  expect(shellOutput).not.toContain("sk-leaked-openai");
-  expect(shellOutput).not.toContain("sk-leaked-anthropic");
-  expect(shellOutput).not.toContain("ghp_leaked_token");
-  expect(shellOutput).not.toContain("ghp_leaked_github");
-  expect(shellOutput).not.toContain("leaked-ssh.sock");
-  expect(shellOutput).not.toContain("leaked-aws-secret");
-  expect(shellOutput).not.toContain("leaked-okb-serve-token");
-  expect(shellOutput).toContain("GIT_TERMINAL_PROMPT=0");
-  expect(shellOutput).toContain("GIT_CONFIG_NOSYSTEM=1");
-  expect(shellOutput).toContain("credential.helper=");
-});
-
-test("command policy enforces exact matching, compound rejection, publishing refusal, long-wait approvals, and Docker automatic checks", async () => {
-  // Publishing command checks across every mode and shell form
-  for (const cmd of [
-    "git push",
-    "git push origin main",
-    "git -C . push --force",
-    "echo ok && git push",
-    "bash -c 'git push origin main'",
-    "$(git push)",
-    "gh pr create --title test",
-    "npm publish",
-    "bun publish",
-    "cargo publish",
-    "docker push my/img:latest",
-  ]) {
-    expect(isPublishingCommand(cmd).refused, `expected refusal for ${cmd}`).toBe(true);
-  }
-  for (const safe of ["bun test", "git status", "git diff", "echo pushing", "grep push src/date.ts"]) {
-    expect(isPublishingCommand(safe).refused, `expected allowed for ${safe}`).toBe(false);
-  }
-
-  // Automatic mode refused without Docker worker
-  await expect(
-    runAgentSession(
-      {
-        workspace,
-        session: "no-docker",
-        requestId: "req-1",
-        provider: "openai",
-        model: "agent-test-model",
-        prompt: "Test automatic",
-        commandPolicy: "automatic",
-        consent: true,
-      },
-      { stateDir, models: makeProvider().models },
-    ),
-  ).rejects.toThrow("Docker worker");
-
-  // Docker agent command planner verifies all hardening flags from docker-worker.ts
-  const planned = planDockerAgentCommand(
-    { image: "sha256:" + "a".repeat(64), network: "none" },
-    "/var/lib/okbrain/worktrees/s1",
-    "bun test",
-    { uid: 1000, gid: 1000 },
-  );
-  expect(planned.argv).toContain("--read-only");
-  expect(planned.argv).toContain("--cap-drop");
-  expect(planned.argv).toContain("ALL");
-  expect(planned.argv).toContain("no-new-privileges");
-  expect(planned.argv).toContain("--pids-limit");
-  expect(planned.argv).toContain("--cpus");
-  expect(planned.argv).toContain("--memory");
-  expect(planned.argv).toContain("--network");
-  expect(planned.argv).toContain("none");
-  expect(planned.argv).toContain("type=bind,source=/var/lib/okbrain/worktrees/s1,target=/workspace,bind-recursive=disabled");
-
-  // Live long-wait beforeTool approval: allow_once, allow_always (exact match only!), compound rejected without approval, deny with note, and git push refused
-  const { models, faux } = makeProvider();
-  const approvedSet = new Set<string>();
-  const prompted: string[] = [];
-  let capturedResults: { id: string; text: string; isError: boolean }[] = [];
-
-  faux.setResponses([
-    () => fauxAssistantMessage([
-      fauxToolCall("bash", { command: "git push origin main" }, { id: "c-push" }),
-      fauxToolCall("bash", { command: "echo first-once" }, { id: "c-once" }),
-    ], { stopReason: "toolUse" }),
-    () => fauxAssistantMessage([
-      fauxToolCall("bash", { command: "echo always-cmd" }, { id: "c-always-1" }),
-    ], { stopReason: "toolUse" }),
-    () => fauxAssistantMessage([
-      fauxToolCall("bash", { command: "echo always-cmd" }, { id: "c-always-2" }),
-      fauxToolCall("bash", { command: "echo always-cmd && echo compound" }, { id: "c-compound" }),
-    ], { stopReason: "toolUse" }),
-    (ctx) => {
-      capturedResults = ctx.messages
-        .filter((m) => m.role === "toolResult")
-        .map((m) => ({
-          id: m.toolCallId,
-          isError: m.isError,
-          text: m.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join(""),
-        }));
-      return fauxAssistantMessage("All command policy checks completed.");
-    },
-  ]);
-
-  let handleRef: Awaited<ReturnType<typeof openAgentHandle>> | undefined;
-  handleRef = await openAgentHandle(
-    {
-      workspace,
-      session: "policy-live",
-      provider: "openai",
-      model: "agent-test-model",
-      commandPolicy: "ask",
-    },
-    {
-      stateDir,
-      models,
-      approvedCommands: () => approvedSet,
-      onAlwaysAllow: (cmd) => { approvedSet.add(cmd); },
-      onApprovalRequested: (pending) => {
-        prompted.push(`${pending.toolCallId}:${pending.command}`);
-        // Confirm beforeTool waits cleanly before receiving a delayed async decision
-        setTimeout(() => {
-          if (pending.toolCallId === "c-once") {
-            void handleRef!.decideApproval("c-once", "allow_once");
-          } else if (pending.toolCallId === "c-always-1") {
-            void handleRef!.decideApproval("c-always-1", "allow_always");
-          } else if (pending.toolCallId === "c-compound") {
-            void handleRef!.decideApproval("c-compound", "deny", "No compound shell commands");
-          }
-        }, 60);
-      },
-    },
-    true,
-  );
-
+  const agent = runtime(models);
   try {
-    const sub = await handleRef.submitMessage({ requestId: "policy-1", prompt: "Test command policy" });
-    const settled = await sub.wait();
-    expect(settled.status).toBe("done");
-
-    // c-always-2 ran WITHOUT prompting because c-always-1 was saved via allow_always!
-    expect(prompted).toEqual([
-      "c-once:echo first-once",
-      "c-always-1:echo always-cmd",
-      "c-compound:echo always-cmd && echo compound",
-    ]);
-    expect(approvedSet.has("echo always-cmd")).toBe(true);
-    expect(approvedSet.has("echo first-once")).toBe(false);
-
-    const byId = new Map(capturedResults.map((r) => [r.id, r]));
-    expect(byId.get("c-push")?.isError).toBe(true);
-    expect(byId.get("c-push")?.text).toContain("publishing policy");
-    expect(byId.get("c-once")?.isError).toBe(false);
-    expect(byId.get("c-once")?.text).toContain("first-once");
-    expect(byId.get("c-always-1")?.isError).toBe(false);
-    expect(byId.get("c-always-2")?.isError).toBe(false);
-    expect(byId.get("c-compound")?.isError).toBe(true);
-    expect(byId.get("c-compound")?.text).toContain("No compound shell commands");
-  } finally {
-    await handleRef.close();
-  }
-});
-
-test("allow_approved policy auto-runs exact recorded checks from the repository map and asks for anything else", async () => {
-  await importRepository({ workspace }, { stateDir: atlasDir });
-  const { models, faux } = makeProvider();
-  const asked: string[] = [];
-
-  faux.setResponses([
-    () => fauxAssistantMessage([
-      fauxToolCall("map_checks", {}, { id: "mc-1" }),
-      fauxToolCall("map_search", { query: "parseDate" }, { id: "ms-1" }),
-      fauxToolCall("map_facts", { paths: ["src/date.ts"] }, { id: "mf-1" }),
-      fauxToolCall("git_last_commit", {}, { id: "gc-1" }),
-    ], { stopReason: "toolUse" }),
-    (ctx) => {
-      const checksMsg = ctx.messages.find((m) => m.role === "toolResult" && m.toolCallId === "mc-1");
-      const checksText = checksMsg && checksMsg.role === "toolResult"
-        ? checksMsg.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("")
-        : "";
-      const parsed = JSON.parse(checksText) as { checks: { command: string }[] };
-      const recordedTestCmd = parsed.checks.find((c) => c.command.includes("test"))?.command ?? "npm run test";
-      return fauxAssistantMessage([
-        fauxToolCall("bash", { command: recordedTestCmd }, { id: "run-recorded" }),
-        fauxToolCall("bash", { command: `${recordedTestCmd} && echo extra` }, { id: "run-unapproved" }),
-      ], { stopReason: "toolUse" });
-    },
-    () => fauxAssistantMessage("Inspected map and ran checks."),
-  ]);
-
-  let handleRef: Awaited<ReturnType<typeof openAgentHandle>> | undefined;
-  handleRef = await openAgentHandle(
-    {
-      workspace,
-      session: "atlas-checks",
-      provider: "openai",
-      model: "agent-test-model",
-      commandPolicy: "allow_approved",
-    },
-    {
-      stateDir,
-      models,
-      atlas: { stateDir: atlasDir },
-      onApprovalRequested: (pending) => {
-        asked.push(pending.toolCallId);
-        setTimeout(() => {
-          void handleRef!.decideApproval(pending.toolCallId, "deny", "Compound command not approved");
-        }, 20);
-      },
-    },
-    true,
-  );
-
-  try {
-    const sub = await handleRef.submitMessage({ requestId: "atlas-1", prompt: "Inspect map and run tests" });
-    const settled = await sub.wait();
-    expect(settled.status).toBe("done");
-    expect(asked).toEqual(["run-unapproved"]);
-
-    const view = await handleRef.conversation.context(BACKGROUND_CONTEXT);
-    const searchRes = view.entries
-      .flatMap((e) => e.model ?? [])
-      .find((m) => m.role === "toolResult" && m.toolCallId === "ms-1");
-    const searchText = searchRes && searchRes.role === "toolResult"
-      ? searchRes.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("")
-      : "";
-    expect(searchText).toContain("src/date.ts");
-    expect(searchText).not.toContain(".env");
-
-    const commitRes = view.entries
-      .flatMap((e) => e.model ?? [])
-      .find((m) => m.role === "toolResult" && m.toolCallId === "gc-1");
-    const commitText = commitRes && commitRes.role === "toolResult"
-      ? commitRes.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("")
-      : "";
-    expect(commitText).toContain("Initial commit");
-    expect(commitText).toContain("src/date.ts");
-    expect(commitText).not.toContain("package-lock.json");
-
-    const inspected = await handleRef.inspect();
-    expect(inspected.checks.some((c) => c.actor === agentActor && c.toolCallId === "run-recorded")).toBe(true);
-  } finally {
-    await handleRef.close();
-  }
-});
-
-test("plan mode terminates on submit_plan and approving switches to agent mode with the plan checklist", async () => {
-  const { models, faux } = makeProvider();
-  const seenTools: string[][] = [];
-  const seenPrompts: string[] = [];
-
-  faux.setResponses([
-    (ctx: TranscriptContext) => {
-      seenTools.push(getCurrentTools(ctx.messages).map((t) => t.name).sort());
-      return fauxAssistantMessage(
-        fauxToolCall(submitPlanToolName, {
-          title: "Normalize date strings",
-          summary: "Trim and uppercase dates in src/date.ts.",
-          steps: ["Edit src/date.ts", "Verify output"],
-          files: ["src/date.ts"],
-          checks: ["echo tests-ok"],
-        }, { id: "plan-1" }),
-        { stopReason: "toolUse" },
-      );
-    },
-    (ctx: TranscriptContext) => {
-      seenTools.push(getCurrentTools(ctx.messages).map((t) => t.name).sort());
-      seenPrompts.push(JSON.stringify(ctx.messages));
-      return fauxAssistantMessage("Executed the approved plan.");
-    },
-  ]);
-
-  const handle = await openAgentHandle(
-    {
-      workspace,
-      session: "plan-session",
-      provider: "openai",
-      model: "agent-test-model",
-      mode: "plan",
-    },
-    { stateDir, models },
-    true,
-  );
-
-  try {
-    const first = await handle.submitMessage({ requestId: "p-1", prompt: "Plan a change to date.ts" });
-    const settled1 = await first.wait();
-    expect(settled1.status).toBe("done");
-    expect(faux.state.callCount).toBe(1);
-
-    // Plan mode has read + map tools + submit_plan, NO write/edit/bash
-    expect(seenTools[0]).toEqual([
-      gitLastCommitToolName,
-      mapChecksToolName,
-      mapFactsToolName,
-      mapSearchToolName,
-      "read",
-      submitPlanToolName,
-    ].sort());
-
-    const inspected1 = await handle.inspect();
-    expect(inspected1.plan.status).toBe("proposed");
-    expect(inspected1.status).toBe("needs_approval");
-
-    await handle.decidePlan("approve", "Looks great", "p-2");
-    const settled2 = await handle.resumePending("p-2");
-    expect(settled2?.status).toBe("done");
-    expect(faux.state.callCount).toBe(2);
-
-    // Switched to agent mode with write/edit/bash and approved plan rendered in system prompt
-    expect(seenTools[1]).toContain("write");
-    expect(seenTools[1]).toContain("edit");
-    expect(seenTools[1]).toContain("bash");
-    expect(seenTools[1]).not.toContain(submitPlanToolName);
-    expect(seenPrompts[0]).toContain("Normalize date strings");
-    expect(seenPrompts[0]).toContain("1. Edit src/date.ts");
-    expect((await handle.inspect()).plan.status).toBe("approved");
-    expect((await handle.inspect()).mode).toBe("agent");
-  } finally {
-    await handle.close();
-  }
-});
-
-test("killing the process mid-command resumes without repeating the command, while read replays safely", async () => {
-  const counterFile = join(tempRoot, "command-runs.txt");
-  const bashCounter = counterFile.replaceAll("\\", "/");
-  const script = `
-    import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
-    import { runAgentSession } from "./src/core/coding/agent/index.ts";
-    const { workspace, stateDir, bashCounter } = JSON.parse(process.argv.at(-1));
-    const models = createModels();
-    const faux = fauxProvider({ provider: "openai", models: [{ id: "agent-test-model" }] });
-    models.setProvider(faux.provider);
-    const cmd = \`echo ran >> "\${bashCounter}" && echo command-started && sleep 30\`;
-    faux.setResponses([
-      () => fauxAssistantMessage(fauxToolCall("bash", { command: cmd }, { id: "kill-cmd-1" }), { stopReason: "toolUse" }),
-    ]);
-    const keepAlive = setInterval(() => {}, 1000);
-    try {
-      await runAgentSession({
-        workspace,
-        session: "crash-cmd",
-        requestId: "req-crash-1",
-        provider: "openai",
-        model: "agent-test-model",
-        prompt: "Run a slow command",
-        consent: true,
-      }, {
-        stateDir,
-        models,
-        approvedCommands: () => new Set([cmd]),
-      });
-    } finally {
-      clearInterval(keepAlive);
+    const result = await start(agent, "Look around");
+    expect(result.outcome).toBe("done");
+    const results = await toolResults(agent, result.session);
+    expect(results).toHaveLength(reads.length + 3);
+    for (const { error, text } of results) {
+      expect(error).toBe(true);
+      expect(text).toContain("okbrain refused");
+      expect(text).not.toContain("never-share");
+      expect(text).not.toContain("outside the copy");
     }
-  `;
-
-  const child = Bun.spawn(
-    [process.execPath, "-e", script, "--", JSON.stringify({ workspace, stateDir, bashCounter })],
-    { cwd: resolve(import.meta.dir, ".."), stdout: "ignore", stderr: "inherit" },
-  );
-
-  // Wait until the bash command has actually executed and written its side-effect line
-  const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline) {
-    const content = await readFile(counterFile, "utf8").catch(() => "");
-    if (content.includes("ran")) break;
-    await Bun.sleep(40);
+    expect(results.map(({ text }) => text).join("\n")).toMatch(/secrets, keys, lock files/u);
+    expect(results.map(({ text }) => text).join("\n")).toMatch(/Git metadata is not available/u);
+    expect(existsSync(join(root, "planted.txt"))).toBe(false);
+    expect(await checkedOut(join(result.worktree, ".env.example"))).toBe("TOKEN=never-share\n");
+    expect(git(result.worktree, "status", "--porcelain")).toBe("");
+  } finally {
+    await agent.close();
   }
-  expect((await readFile(counterFile, "utf8")).trim()).toBe("ran");
+});
 
-  child.kill("SIGKILL");
-  await child.exited;
+test("the last commit tool shows only files the agent may read, whatever their names", async () => {
+  await writeFile(join(checkout, "config", "secrets.json"), "{\"token\":\"rotated-never-share\"}\n");
+  await writeFile(join(checkout, "src", "café.ts"), "export const cafe = true;\n");
+  // Git would read this name as a pathspec matching every file. Windows does not allow it.
+  if (process.platform !== "win32") await writeFile(join(checkout, ":(glob)**"), "a name that looks like a pathspec\n");
+  git(checkout, "add", "--all");
+  git(checkout, "commit", "--quiet", "-m", "Rotate the token");
+  const { models } = scripted([{ tool: "last_commit", args: {} }, { text: "The last commit:", echo: true }]);
+  const agent = runtime(models);
+  try {
+    const result = await start(agent, "Review my last commit", { mode: "ask" });
+    expect(result.outcome).toBe("done");
+    expect(result.text).toContain("Rotate the token");
+    expect(result.text).toContain("src/café.ts");
+    expect(result.text).toContain("export const cafe = true;");
+    if (process.platform !== "win32") expect(result.text).toContain("a name that looks like a pathspec");
+    expect(result.text).toContain("1 changed file is outside what the agent may read.");
+    expect(result.text).not.toContain("never-share");
+  } finally {
+    await agent.close();
+  }
+});
 
-  // Resume the session: the interrupted bash tool must surface as interrupted and NEVER run a second time
-  const { models, faux } = makeProvider();
-  let sawInterruptedResult = false;
-  faux.setResponses([
-    (ctx) => {
-      const toolResult = ctx.messages.find((m) => m.role === "toolResult" && m.toolCallId === "kill-cmd-1");
-      const text = toolResult && toolResult.role === "toolResult"
-        ? toolResult.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("")
-        : "";
-      sawInterruptedResult = Boolean(toolResult?.role === "toolResult" && toolResult.isError && /interrupted/i.test(text));
-      return fauxAssistantMessage("Observed that the command was interrupted and did not re-run.");
-    },
+test("an unapproved command waits for the user, and a denied command never runs", async () => {
+  const { models } = scripted([
+    { tool: "bash", args: { command: "touch ran.txt", reason: "Record that the command ran." } },
+    { text: "The command was answered.", echo: true },
   ]);
+  const agent = runtime(models);
+  try {
+    const waiting = await start(agent, "Run the marker command");
+    expect(waiting).toMatchObject({ outcome: "needs-approval", status: "needs-approval" });
+    expect(waiting.approvals).toHaveLength(1);
+    expect(waiting.approvals[0]).toMatchObject({ command: "touch ran.txt", reason: "Record that the command ran.", decision: null });
+    expect(existsSync(join(waiting.worktree, "ran.txt"))).toBe(false);
 
-  const resumed = await runAgentSession(
-    {
-      workspace,
-      session: "crash-cmd",
-      requestId: "req-crash-1",
-      provider: "openai",
-      model: "agent-test-model",
-    },
-    { stateDir, models },
-  );
+    const denied = await agent.decide({ workspace: checkout, session: waiting.session, approval: waiting.approvals[0]!.id, decision: "deny",
+      note: "Edit the file instead." }, { wait: true });
+    expect(denied.outcome).toBe("done");
+    expect(denied.text).toContain("The user denied this command: Edit the file instead.");
+    expect(existsSync(join(waiting.worktree, "ran.txt"))).toBe(false);
+    expect((await agent.summary(checkout, waiting.session)).approvals).toEqual([]);
+    await expect(agent.decide({ workspace: checkout, session: waiting.session, approval: waiting.approvals[0]!.id, decision: "allow-once" }))
+      .rejects.toThrow(/already answered/u);
+  } finally {
+    await agent.close();
+  }
+});
 
-  expect(resumed.status).toBe("done");
-  expect(sawInterruptedResult).toBe(true);
-  // Side-effect counter MUST STILL have only 1 line!
-  const lines = (await readFile(counterFile, "utf8")).trim().split("\n");
-  expect(lines).toEqual(["ran"]);
-  expect(resumed.commands.some((c) => c.toolCallId === "kill-cmd-1" && c.status === "interrupted")).toBe(true);
-}, 20_000);
+test("every command call needs its own answer, even when the provider reuses call IDs", async () => {
+  const { models } = scripted([
+    { tool: "bash", args: { command: "touch first.txt" }, id: "call-reused" },
+    { text: "The first command ran." },
+    { tool: "bash", args: { command: "touch second.txt" }, id: "call-reused" },
+    { text: "The second command was answered." },
+  ]);
+  const agent = runtime(models);
+  try {
+    const first = await start(agent, "Run the first command");
+    expect(first.outcome).toBe("needs-approval");
+    const approved = await agent.decide({ workspace: checkout, session: first.session, approval: first.approvals[0]!.id, decision: "allow-once" },
+      { wait: true });
+    expect(approved.outcome).toBe("done");
+    expect(existsSync(join(first.worktree, "first.txt"))).toBe(true);
 
+    const second = await agent.message({ workspace: checkout, session: first.session, message: "Run the second command" }, { wait: true });
+    expect(second.outcome).toBe("needs-approval");
+    expect(second.approvals).toHaveLength(1);
+    expect(second.approvals[0]).toMatchObject({ command: "touch second.txt", decision: null });
+    expect(second.approvals[0]!.id).not.toBe(first.approvals[0]!.id);
+    expect(existsSync(join(first.worktree, "second.txt"))).toBe(false);
+  } finally {
+    await agent.close();
+  }
+});
 
-test("killing the process mid-read safely replays the read tool on recovery", async () => {
-  const readyFile = join(tempRoot, "read-started.txt");
-  const script = `
-    import { writeFileSync } from "node:fs";
-    import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
-    import { ConfinedExecutionEnv, runAgentSession } from "./src/core/coding/agent/index.ts";
-    const { workspace, stateDir, readyFile } = JSON.parse(process.argv.at(-1));
-    const models = createModels();
-    const faux = fauxProvider({ provider: "openai", models: [{ id: "agent-test-model" }] });
-    models.setProvider(faux.provider);
-    faux.setResponses([
-      () => fauxAssistantMessage(fauxToolCall("read", { path: "src/date.ts" }, { id: "kill-read-1" }), { stopReason: "toolUse" }),
-    ]);
-    const originalRead = ConfinedExecutionEnv.prototype.readBinaryFile;
-    ConfinedExecutionEnv.prototype.readBinaryFile = async function (path, ctx) {
-      if (String(path).endsWith("date.ts")) {
-        writeFileSync(readyFile, "reading");
-        await new Promise(() => {});
+test("publishing commands are refused in every mode, and automatic commands need the container worker", async () => {
+  const { models } = scripted([
+    { tool: "bash", args: { command: "git push origin HEAD" } },
+    { tool: "bash", args: { command: "FOO=1 sh -c 'npm publish --tag next'" } },
+    { text: "Could not publish.", echo: true },
+  ]);
+  const agent = runtime(models);
+  try {
+    await expect(start(agent, "Ship it", { policy: "automatic" })).rejects.toThrow(/container worker/u);
+    const result = await start(agent, "Ship it", { policy: "approved" });
+    expect(result).toMatchObject({ outcome: "done", approvals: [] });
+    const results = await toolResults(agent, result.session);
+    expect(results.map(({ error }) => error)).toEqual([true, true]);
+    expect(results[0]!.text).toContain("okbrain never lets the agent publish (git push)");
+    expect(results[1]!.text).toContain("okbrain never lets the agent publish (npm publish)");
+  } finally {
+    await agent.close();
+  }
+});
+
+test("publishing detection sees through wrappers, shells, and Git options but allows reading", () => {
+  const refused = [
+    "git push", "git -C repo push --force", "cd x && git push origin main", "env GIT_DIR=x git push", "sudo -u me git push",
+    "bash -lc \"git push\"", "eval 'git push'", "gh pr create --fill", "gh release create v1", "npm publish", "pnpm publish",
+    "bunx npm publish", "cargo publish", "twine upload dist/*", "docker push image", "vsce publish", "git send-email x.patch",
+    "timeout 30 git push", "echo ok; git push", "$(git push)",
+  ];
+  for (const command of refused) expect(publishingCommand(command), command).toBeDefined();
+  const allowed = ["git status", "git log --oneline -5", "gh pr view 12", "gh run list", "npm test", "bun run build", "cargo test",
+    "docker build .", "echo push", "grep -r publish src"];
+  for (const command of allowed) expect(publishingCommand(command), command).toBeUndefined();
+});
+
+test("the shell sees no credential, no inherited environment, and no Git credential helper", async () => {
+  const secrets: Record<string, string> = {
+    OPENAI_API_KEY: "sk-fixture-openai", ANTHROPIC_API_KEY: "sk-fixture-anthropic", GEMINI_API_KEY: "fixture-gemini",
+    OPENROUTER_API_KEY: "fixture-openrouter", GITHUB_TOKEN: "ghp_fixture", GH_TOKEN: "gho_fixture", SSH_AUTH_SOCK: join(root, "agent.sock"),
+    AWS_SECRET_ACCESS_KEY: "fixture-aws", NPM_TOKEN: "npm_fixture", OKB_TOKEN: "okb-fixture", GOOGLE_APPLICATION_CREDENTIALS: join(root, "gcp.json"),
+  };
+  const saved = Object.fromEntries(Object.keys(secrets).map((name) => [name, process.env[name]]));
+  Object.assign(process.env, secrets);
+  const { models } = scripted([
+    { tool: "bash", args: { command: "env; echo \"helper=[$(git config --get credential.helper)]\"", reason: "Inspect the shell." } },
+    { text: "Environment:", echo: true },
+  ]);
+  const agent = new AgentRuntime({ stateDir, models });
+  try {
+    const waiting = await start(agent, "Inspect the shell");
+    expect(waiting.outcome).toBe("needs-approval");
+    const result = await agent.decide({ workspace: checkout, session: waiting.session, approval: waiting.approvals[0]!.id, decision: "allow-once" },
+      { wait: true });
+    expect(result.outcome).toBe("done");
+    for (const [name, value] of Object.entries(secrets)) {
+      expect(result.text).not.toContain(`${name}=`);
+      expect(result.text).not.toContain(value);
+    }
+    expect(result.text).toContain("helper=[]");
+    expect(result.text).toContain("GIT_TERMINAL_PROMPT=0");
+    expect(result.text).not.toMatch(new RegExp(`^HOME=${process.env.HOME?.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}$`, "mu"));
+  } finally {
+    await agent.close();
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
+test("the scrubbed shell environment keeps only an allowlist, on POSIX and Windows", () => {
+  const paths = { home: "/agent/home", tmp: "/agent/tmp", gitConfig: "/agent/gitconfig" };
+  const source = { PATH: "/usr/bin", LANG: "C.UTF-8", LC_ALL: "C", OPENAI_API_KEY: "sk", GITHUB_TOKEN: "ghp", SSH_AUTH_SOCK: "/s", HOME: "/home/me" };
+  const posix = scrubbedShellEnvironment(paths, source, "linux");
+  expect(posix).toMatchObject({ PATH: "/usr/bin", LANG: "C.UTF-8", LC_ALL: "C", HOME: "/agent/home", TMPDIR: "/agent/tmp",
+    GIT_CONFIG_GLOBAL: "/agent/gitconfig", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" });
+  for (const name of ["OPENAI_API_KEY", "GITHUB_TOKEN", "SSH_AUTH_SOCK"]) expect(posix[name]).toBeUndefined();
+  const windows = scrubbedShellEnvironment(paths, { Path: "C:\\Windows", SystemRoot: "C:\\Windows", USERPROFILE: "C:\\Users\\me", GH_TOKEN: "x" }, "win32");
+  expect(windows).toMatchObject({ PATH: "C:\\Windows", SystemRoot: "C:\\Windows", USERPROFILE: "/agent/home", TEMP: "/agent/tmp", TMP: "/agent/tmp" });
+  expect(Object.keys(windows).some((name) => name.toUpperCase() === "GH_TOKEN")).toBe(false);
+  expect(posix).toMatchObject({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "credential.helper", GIT_CONFIG_VALUE_0: "" });
+  const crlf = scrubbedShellEnvironment({ ...paths, lineEndings: { autocrlf: "true", eol: "crlf" } }, source, "win32");
+  expect(crlf).toMatchObject({ GIT_CONFIG_COUNT: "3", GIT_CONFIG_KEY_0: "credential.helper", GIT_CONFIG_VALUE_0: "",
+    GIT_CONFIG_KEY_1: "core.autocrlf", GIT_CONFIG_VALUE_1: "true", GIT_CONFIG_KEY_2: "core.eol", GIT_CONFIG_VALUE_2: "crlf" });
+});
+
+test("the agent's Git reads line endings as the user's Git checked the copy out", async () => {
+  // A user-level setting, as Git for Windows sets core.autocrlf system-wide. The agent's Git reads neither level.
+  const userConfig = join(root, "user.gitconfig");
+  await writeFile(userConfig, "[core]\n\tautocrlf = true\n");
+  const saved = process.env.GIT_CONFIG_GLOBAL;
+  process.env.GIT_CONFIG_GLOBAL = userConfig;
+  const { models } = scripted([
+    { tool: "bash", args: { command: "git status --porcelain" } },
+    { text: "Status:", echo: true },
+  ]);
+  const agent = runtime(models);
+  try {
+    const waiting = await start(agent, "Show the status");
+    expect(waiting.outcome).toBe("needs-approval");
+    expect(await readFile(join(waiting.worktree, "src", "date.ts"), "utf8")).toBe(original.replace("\n", "\r\n"));
+    const result = await agent.decide({ workspace: checkout, session: waiting.session, approval: waiting.approvals[0]!.id, decision: "allow-once" },
+      { wait: true });
+    expect(result.outcome).toBe("done");
+    for (const file of ["src/date.ts", ".env.example", "config/secrets.json"]) expect(result.text).not.toContain(file);
+  } finally {
+    await agent.close();
+    if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = saved;
+  }
+});
+
+test("a waiting approval survives a restart, and Always allow saves the exact command for the project", async () => {
+  const { models } = scripted([
+    { tool: "bash", args: { command: "echo run >> runs.txt", reason: "Count runs." } },
+    { text: "First run finished." },
+    { tool: "bash", args: { command: "echo run >> runs.txt" } },
+    { tool: "bash", args: { command: "echo other >> runs.txt" } },
+    { text: "Second run finished." },
+  ]);
+  const first = runtime(models);
+  let session: string;
+  let worktree: string;
+  let approval: string;
+  try {
+    const waiting = await start(first, "Count the runs");
+    expect(waiting.outcome).toBe("needs-approval");
+    ({ session, worktree } = waiting);
+    approval = waiting.approvals[0]!.id;
+  } finally {
+    await first.close();
+  }
+  const second = runtime(models);
+  try {
+    const reopened = await second.summary(checkout, session);
+    expect(reopened.status).toBe("needs-approval");
+    expect(reopened.approvals.map(({ id }) => id)).toEqual([approval]);
+    const done = await second.decide({ workspace: checkout, session, approval, decision: "allow-always" }, { wait: true });
+    expect(done).toMatchObject({ outcome: "done", text: "First run finished." });
+    expect(await readFile(join(worktree, "runs.txt"), "utf8")).toBe("run\n");
+
+    // The saved command runs without asking; a different one still asks.
+    const next = await second.message({ workspace: checkout, session, message: "Again" }, { wait: true });
+    expect(next.outcome).toBe("needs-approval");
+    expect(next.approvals.map(({ command }) => command)).toEqual(["echo other >> runs.txt"]);
+    expect(await readFile(join(worktree, "runs.txt"), "utf8")).toBe("run\nrun\n");
+    await second.abort(checkout, session);
+    const stopped = await second.summary(checkout, session);
+    expect(stopped.approvals).toEqual([]);
+    expect(await readFile(join(worktree, "runs.txt"), "utf8")).toBe("run\nrun\n");
+  } finally {
+    await second.close();
+  }
+});
+
+test("consent is asked on first use and again when the provider, model, folders, or a looser policy change", async () => {
+  const { models } = scripted([]);
+  const agent = runtime(models);
+  try {
+    const consentFor = async (input: Partial<Parameters<AgentRuntime["start"]>[0]>) => {
+      try {
+        await agent.start({ workspace: checkout, message: "Inspect", provider: "openai", model: "faux-model", mode: "ask", ...input }, { wait: true });
+        return [];
+      } catch (error) {
+        if (error instanceof AgentConsentError) return error.changes;
+        throw error;
       }
-      return originalRead.call(this, path, ctx);
     };
-    const keepAlive = setInterval(() => {}, 1000);
-    try {
-      await runAgentSession({
-        workspace,
-        session: "crash-read",
-        requestId: "req-read-1",
-        provider: "openai",
-        model: "agent-test-model",
-        prompt: "Read src/date.ts",
-        consent: true,
-      }, { stateDir, models });
-    } finally {
-      clearInterval(keepAlive);
-    }
-  `;
-
-  const child = Bun.spawn(
-    [process.execPath, "-e", script, "--", JSON.stringify({ workspace, stateDir, readyFile })],
-    { cwd: resolve(import.meta.dir, ".."), stdout: "ignore", stderr: "inherit" },
-  );
-
-  const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline) {
-    const content = await readFile(readyFile, "utf8").catch(() => "");
-    if (content === "reading") break;
-    await Bun.sleep(40);
+    expect(await consentFor({})).toEqual(["first run"]);
+    expect(await consentFor({ consent: true })).toEqual([]);
+    expect(await consentFor({})).toEqual([]);
+    expect(await consentFor({ policy: "approved" })).toEqual(["command policy"]);
+    expect(await consentFor({ policy: "approved", consent: true })).toEqual([]);
+    // A stricter policy applies at once.
+    expect(await consentFor({ policy: "ask" })).toEqual([]);
+    expect((await agent.consent(checkout)).consent?.policy).toBe("ask");
+    expect(await consentFor({ folders: ["src"] })).toEqual(["folders"]);
+    expect(await consentFor({ model: "faux-model-2" })).toEqual(["model"]);
+    await expect(agent.start({ workspace: checkout, message: "Inspect", folders: ["../outside"], consent: true })).rejects.toThrow(AgentError);
+  } finally {
+    await agent.close();
   }
-  expect(await readFile(readyFile, "utf8")).toBe("reading");
-
-  child.kill("SIGKILL");
-  await child.exited;
-
-  const { models, faux } = makeProvider();
-  let sawFileContent = false;
-  faux.setResponses([
-    (ctx) => {
-      const tr = ctx.messages.find((m) => m.role === "toolResult" && m.toolCallId === "kill-read-1");
-      const text = tr && tr.role === "toolResult"
-        ? tr.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("")
-        : "";
-      sawFileContent = Boolean(tr?.role === "toolResult" && !tr.isError && text.includes("export function parseDate"));
-      return fauxAssistantMessage("Read replayed cleanly after restart.");
-    },
-  ]);
-
-  const resumed = await runAgentSession(
-    {
-      workspace,
-      session: "crash-read",
-      requestId: "req-read-1",
-      provider: "openai",
-      model: "agent-test-model",
-    },
-    { stateDir, models },
-  );
-  expect(resumed.status).toBe("done");
-  expect(sawFileContent).toBe(true);
-}, 20_000);
-
-test("restart while waiting for command approval re-prompts the same pending record and runs once approved", async () => {
-  const { models, faux } = makeProvider();
-  faux.setResponses([
-    () => fauxAssistantMessage(fauxToolCall("bash", { command: "echo approved-after-restart" }, { id: "wait-1" }), { stopReason: "toolUse" }),
-  ]);
-
-  // First open: hits approval and closes cleanly without aborting the task
-  const paused = await runAgentSession(
-    {
-      workspace,
-      session: "restart-approval",
-      requestId: "req-1",
-      provider: "openai",
-      model: "agent-test-model",
-      prompt: "Run echo after approval",
-      consent: true,
-      pauseOnApproval: true,
-    },
-    { stateDir, models },
-  );
-  expect(paused.status).toBe("needs_approval");
-  expect(paused.pendingApprovals).toHaveLength(1);
-  expect(paused.pendingApprovals[0]?.toolCallId).toBe("wait-1");
-  expect(paused.pendingApprovals[0]?.command).toBe("echo approved-after-restart");
-
-  // Reopen WITHOUT deciding yet: must surface the exact same pending record without re-calling the model!
-  const { models: models2, faux: faux2 } = makeProvider();
-  const pausedAgain = await runAgentSession(
-    {
-      workspace,
-      session: "restart-approval",
-      requestId: "req-1",
-      provider: "openai",
-      model: "agent-test-model",
-      pauseOnApproval: true,
-    },
-    { stateDir, models: models2 },
-  );
-  expect(pausedAgain.status).toBe("needs_approval");
-  expect(pausedAgain.pendingApprovals[0]?.toolCallId).toBe("wait-1");
-  expect(pausedAgain.pendingApprovals[0]?.requestedAt).toBe(paused.pendingApprovals[0]?.requestedAt);
-  expect(faux2.state.callCount).toBe(0);
-
-  // Reopen WITH approval: runs the command and finishes!
-  let sawEcho = false;
-  faux2.setResponses([
-    (ctx) => {
-      const tr = ctx.messages.find((m) => m.role === "toolResult" && m.toolCallId === "wait-1");
-      const text = tr && tr.role === "toolResult" ? tr.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("") : "";
-      sawEcho = text.includes("approved-after-restart");
-      return fauxAssistantMessage("Command succeeded after restart.");
-    },
-  ]);
-
-  const completed = await runAgentSession(
-    {
-      workspace,
-      session: "restart-approval",
-      requestId: "req-1",
-      provider: "openai",
-      model: "agent-test-model",
-      approveToolCallId: "wait-1",
-    },
-    { stateDir, models: models2 },
-  );
-  expect(completed.status).toBe("done");
-  expect(sawEcho).toBe(true);
-  expect(completed.text).toBe("Command succeeded after restart.");
 });
 
-test("code_agent CLI runs end-to-end with the faux provider via Bun preload and stays excluded from MCP", async () => {
-  // MCP never lists code_agent (untrusted or trusted)
-  expect(mcpOps(false).some((op) => op.name === "code_agent")).toBe(false);
-  expect(mcpOps(true).some((op) => op.name === "code_agent")).toBe(false);
-
-  const preloadPath = join(tempRoot, "faux-preload.ts");
-  const scriptFile = join(tempRoot, "faux-responses.json");
-  await writeFile(scriptFile, JSON.stringify({ step: 0 }));
-
-  await writeFile(preloadPath, `
-import { readFileSync, writeFileSync } from "node:fs";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
-
-const scriptPath = process.env.TEST_FAUX_STATE;
-const faux = fauxProvider({ provider: "openai", models: [{ id: "cli-agent-model" }] });
-faux.setResponses([
-  () => {
-    const state = JSON.parse(readFileSync(scriptPath, "utf8"));
-    const step = state.step++;
-    writeFileSync(scriptPath, JSON.stringify(state));
-    if (step === 0) {
-      return fauxAssistantMessage([
-        fauxToolCall("edit", {
-          path: "src/date.ts",
-          edits: [{ oldText: "return input.trim();", newText: "return input.trim() + 'Z';" }],
-        }, { id: "cli-edit-1" }),
-        fauxToolCall("bash", { command: "echo cli-cmd-ran" }, { id: "cli-bash-1" }),
-      ], { stopReason: "toolUse" });
-    }
-    return fauxAssistantMessage("CLI agent finished after approval.");
-  },
-  () => fauxAssistantMessage("CLI agent finished after approval."),
-]);
-
-Bun.plugin({
-  name: "okb-cli-faux-provider",
-  setup(build) {
-    build.onLoad({ filter: /providers[\\\\/]openai\\.(js|ts)$/ }, () => ({
-      contents: "export const openaiProvider = () => globalThis.__okbTestFauxProvider;",
-      loader: "js",
-    }));
-  },
+test("folders limit what the agent may read and change", async () => {
+  await mkdir(join(checkout, "docs"));
+  await writeFile(join(checkout, "docs", "guide.md"), "# Guide\n");
+  git(checkout, "add", "--all");
+  git(checkout, "commit", "--quiet", "-m", "Add docs");
+  const { models } = scripted([
+    { tools: [{ tool: "read", args: { path: "docs/guide.md" } }, { tool: "read", args: { path: "src/date.ts" } }] },
+    { text: "Read." },
+  ]);
+  const agent = runtime(models);
+  try {
+    const result = await start(agent, "Read the guide", { folders: ["src"] });
+    const [docs, source] = await toolResults(agent, result.session);
+    expect(docs).toMatchObject({ error: true });
+    expect(docs!.text).toContain("this project allows the agent to use only src");
+    expect(source).toMatchObject({ error: false });
+    expect(source!.text).toContain("export const zone");
+  } finally {
+    await agent.close();
+  }
 });
-(globalThis as Record<string, unknown>).__okbTestFauxProvider = faux.provider;
-`);
 
-  const xdgData = join(tempRoot, "cli-xdg-data");
-  const xdgConfig = join(tempRoot, "cli-xdg-config");
-  const runCli = async (args: string[]) => {
-    const child = Bun.spawn(
-      [process.execPath, "--preload", preloadPath, "src/cli.ts", ...args],
-      {
-        cwd: resolve(import.meta.dir, ".."),
-        env: {
-          ...process.env,
-          XDG_DATA_HOME: xdgData,
-          XDG_CONFIG_HOME: xdgConfig,
-          LOCALAPPDATA: xdgData,
-          APPDATA: xdgConfig,
-          OPENAI_API_KEY: "test-placeholder-key",
-          TEST_FAUX_STATE: scriptFile,
-        },
-        stdout: "pipe",
-        stderr: "pipe",
-      },
-    );
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
-    return { stdout, stderr, code };
+test("narrowing the project's folders applies at once to sessions that are already open", async () => {
+  await mkdir(join(checkout, "docs"));
+  await writeFile(join(checkout, "docs", "guide.md"), "Outside the narrowed folders.\n");
+  git(checkout, "add", "--all");
+  git(checkout, "commit", "--quiet", "-m", "Add docs");
+  const { models } = scripted([
+    { text: "Ready." },
+    { tool: "read", args: { path: "docs/guide.md" } },
+    { text: "Read:", echo: true },
+  ]);
+  // One runtime, as in the local server, where a session stays open after its run.
+  const agent = runtime(models);
+  try {
+    const wide = await start(agent, "Wait for the next message");
+    expect(wide.outcome).toBe("done");
+    await expect(start(agent, "Work in src only", { folders: ["src"], consent: false })).rejects.toBeInstanceOf(AgentConsentError);
+    expect((await start(agent, "Work in src only", { folders: ["src"] })).outcome).toBe("done");
+
+    const after = await agent.message({ workspace: checkout, session: wide.session, message: "Read the guide" }, { wait: true });
+    expect(after.outcome).toBe("done");
+    expect(after.text).toContain("this project allows the agent to use only src");
+    expect(after.text).not.toContain("Outside the narrowed folders.");
+  } finally {
+    await agent.close();
+  }
+});
+
+test("a running session stops using tools once the project's consent moves to another model", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const asked = (context: TranscriptContext, text: string) => context.messages.some((message) => message.role === "user"
+    && (typeof message.content === "string" ? message.content : message.content.map((block) => block.type === "text" ? block.text : "").join("")).includes(text));
+  const { models } = scripted([
+    async (context) => {
+      if (!asked(context, "long task")) return { text: "Ready." };
+      await gate;
+      return { tool: "read", args: { path: "src/date.ts" } };
+    },
+    { text: "Read:", echo: true },
+  ]);
+  const agent = runtime(models);
+  try {
+    const running = await agent.start({ workspace: checkout, message: "Run the long task", provider: "openai", model: "faux-model", consent: true },
+      { wait: false });
+    expect(running.outcome).toBe("working");
+    // Another task moves the project's consent to a different model while the first run waits on its model.
+    expect((await start(agent, "Another task", { model: "faux-model-2" })).outcome).toBe("done");
+    release();
+    for (let attempt = 0; attempt < 200 && (await agent.summary(checkout, running.session)).status === "working"; attempt++) await Bun.sleep(50);
+
+    const results = await toolResults(agent, running.session);
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ tool: "read", error: true });
+    expect(results[0]!.text).toContain("no longer covers this session's provider and model");
+    expect(results[0]!.text).not.toContain("export const zone");
+  } finally {
+    release();
+    await agent.close();
+  }
+});
+
+test("a start retried with the same request ID continues its session instead of copying the project again", async () => {
+  const { models, calls } = scripted([{ text: "Started once." }]);
+  let session = "";
+  const agent = runtime(models);
+  try {
+    const first = await start(agent, "Fix the date test", { requestId: "start-1" });
+    expect(first).toMatchObject({ outcome: "done", text: "Started once." });
+    session = first.session;
+    const requests = calls();
+    const retry = await start(agent, "Fix the date test", { requestId: "start-1" });
+    expect(retry).toMatchObject({ session, outcome: "done", text: "Started once." });
+    expect(calls()).toBe(requests);
+    await expect(start(agent, "Fix a different test", { requestId: "start-1" })).rejects.toThrow(/already started session .* for a different task/u);
+  } finally {
+    await agent.close();
+  }
+
+  // A restarted server, or a second CLI run, finds the same session.
+  const restarted = runtime(models);
+  try {
+    expect((await start(restarted, "Fix the date test", { requestId: "start-1" })).session).toBe(session);
+    expect((await restarted.sessions(checkout)).map((summary) => summary.session)).toEqual([session]);
+    expect(git(checkout, "worktree", "list", "--porcelain").match(/^worktree /gmu)).toHaveLength(2);
+  } finally {
+    await restarted.close();
+  }
+});
+
+test("Plan mode submits a plan, and approving it runs the plan in Agent mode", async () => {
+  const { models } = scripted([
+    { tool: "submit_plan", args: { plan: "1. Change the zone to UTC.\n2. Run the tests." } },
+    { tool: "edit", args: { path: "src/date.ts", edits: [{ oldText: "\"local\"", newText: "\"UTC\"" }] } },
+    { text: "Plan carried out." },
+  ]);
+  const agent = runtime(models);
+  try {
+    const planned = await start(agent, "Plan the zone fix", { mode: "plan" });
+    expect(planned).toMatchObject({ outcome: "done", status: "needs-approval", mode: "plan", changed: false });
+    expect(planned.plan?.plan).toBe("1. Change the zone to UTC.\n2. Run the tests.");
+    const ran = await agent.approvePlan(checkout, planned.session, { wait: true });
+    expect(ran).toMatchObject({ outcome: "done", text: "Plan carried out.", mode: "agent", status: "ready-for-review" });
+    expect(ran.plan?.approved).toBeString();
+    await expect(agent.approvePlan(checkout, planned.session, { wait: true })).rejects.toThrow(/already approved/u);
+  } finally {
+    await agent.close();
+  }
+});
+
+// The CLI runs in a child process so a test can kill it. The preload swaps
+// Pi's OpenAI provider for the scripted faux provider.
+async function cli(args: string[], script: Step[], extraEnv: Record<string, string> = {}) {
+  const scriptPath = join(root, `script-${Bun.hash(JSON.stringify(script)).toString(16)}.json`);
+  await writeFile(scriptPath, JSON.stringify({ steps: script }));
+  const env: Record<string, string> = {
+    ...Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
+    XDG_DATA_HOME: join(root, "data"), LOCALAPPDATA: join(root, "data"), OPENAI_API_KEY: "sk-fixture-cli", OKB_TEST_AGENT_SCRIPT: scriptPath,
+    ...extraEnv,
   };
+  return Bun.spawn([process.execPath, "--preload", join(repoRoot, "tests", "fixtures", "agent-faux.ts"), join(repoRoot, "src", "cli.ts"), ...args],
+    { cwd: root, env, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+}
 
-  // Without --consent -> refused!
-  const noConsent = await runCli([
-    "code", "agent",
-    "--workspace", workspace,
-    "--session", "cli-sess",
-    "--request-id", "cli-1",
-    "--provider", "openai",
-    "--model", "cli-agent-model",
-    "--prompt", "Add UTC suffix",
-    "--json",
+async function finished(child: ReturnType<typeof Bun.spawn>) {
+  const [code, stdout, stderr] = await Promise.all([
+    child.exited, new Response(child.stdout as ReadableStream).text(), new Response(child.stderr as ReadableStream).text(),
   ]);
-  expect(noConsent.code).toBe(1);
-  expect(noConsent.stderr).toContain("--consent");
+  return { code, stdout, stderr };
+}
 
-  // With --consent -> edits file and pauses on unapproved bash command
-  const firstRun = await runCli([
-    "code", "agent",
-    "--workspace", workspace,
-    "--session", "cli-sess",
-    "--request-id", "cli-1",
-    "--provider", "openai",
-    "--model", "cli-agent-model",
-    "--prompt", "Add UTC suffix",
-    "--consent",
-    "--json",
-  ]);
-  expect(firstRun.code, firstRun.stderr).toBe(0);
-  const firstJson = JSON.parse(firstRun.stdout) as RunAgentResult;
-  expect(firstJson.status).toBe("needs_approval");
-  expect(firstJson.pendingApprovals[0]?.toolCallId).toBe("cli-bash-1");
+test("okb code agent asks for consent, waits for approvals, and reports status and changes from the CLI", async () => {
+  const script: Step[] = [
+    { tool: "edit", args: { path: "src/date.ts", edits: [{ oldText: "\"local\"", newText: "\"UTC\"" }] } },
+    { tool: "bash", args: { command: "git diff --stat", reason: "Show the change." } },
+    { text: "Changed the zone.", echo: true },
+  ];
+  const base = ["code", "agent", "--workspace", checkout];
+  const refused = await finished(await cli([...base, "--provider", "openai", "--model", "faux-model", "Fix the zone"], script));
+  expect(refused.code).toBe(1);
+  expect(refused.stderr).toContain("Before the agent works on this project");
+  expect(refused.stderr).toContain("--consent");
 
-  // Approve command and resume via CLI
-  const resumedRun = await runCli([
-    "code", "agent",
-    "--workspace", workspace,
-    "--session", "cli-sess",
-    "--request-id", "cli-1",
-    "--provider", "openai",
-    "--model", "cli-agent-model",
-    "--approve", "cli-bash-1",
-    "--json",
-  ]);
-  expect(resumedRun.code, resumedRun.stderr).toBe(0);
-  const resumedJson = JSON.parse(resumedRun.stdout) as RunAgentResult;
-  expect(resumedJson.status).toBe("done");
-  expect(resumedJson.text).toBe("CLI agent finished after approval.");
-  expect(resumedJson.diff.diff).toContain("return input.trim() + 'Z';");
+  const waiting = await finished(await cli([...base, "--provider", "openai", "--model", "faux-model", "--consent", "--stream", "Fix the zone"], script));
+  expect(waiting.code).toBe(3);
+  expect(waiting.stdout).toContain("› Edit src/date.ts");
+  expect(waiting.stdout).toContain("The agent is waiting for approval to run:\n  git diff --stat");
+  const session = /--session (\S+)/u.exec(waiting.stdout)![1]!;
+  const approval = /--approval ([0-9a-f]+)/u.exec(waiting.stdout)![1]!;
 
-  // Inspect diff via CLI
-  const diffRun = await runCli([
-    "code", "agent",
-    "--workspace", workspace,
-    "--session", "cli-sess",
-    "--provider", "openai",
-    "--model", "cli-agent-model",
-    "--diff",
-    "--json",
-  ]);
-  expect(diffRun.code, diffRun.stderr).toBe(0);
-  expect(JSON.parse(diffRun.stdout).diff.hasChanges).toBe(true);
+  const status = await finished(await cli([...base.slice(0, 2), "status", "--workspace", checkout], script));
+  expect(status.code).toBe(0);
+  expect(status.stdout).toContain(`${session}  ! Needs approval  Fix the zone`);
 
-  // User checkout is STILL untouched!
-  expect(await readFile(join(workspace, "src", "date.ts"), "utf8")).not.toContain("+ 'Z'");
+  const approved = await finished(await cli(["code", "agent", "approve", "--workspace", checkout, "--session", session, "--approval", approval,
+    "--decision", "allow-once", "--json"], script));
+  expect(approved.code).toBe(0);
+  const result = JSON.parse(approved.stdout) as AgentRunResult;
+  expect(result).toMatchObject({ outcome: "done", status: "ready-for-review", changed: true });
+  expect(result.text).toContain("src/date.ts | 2 +-");
 
-  // Delete session via CLI
-  const deleteRun = await runCli([
-    "code", "agent",
-    "--workspace", workspace,
-    "--session", "cli-sess",
-    "--provider", "openai",
-    "--model", "cli-agent-model",
-    "--delete-session",
-    "--json",
-  ]);
-  expect(deleteRun.code, deleteRun.stderr).toBe(0);
-  expect(JSON.parse(deleteRun.stdout)).toEqual({ deleted: true, session: "cli-sess" });
-}, 20_000);
+  const diff = await finished(await cli(["code", "agent", "diff", "--workspace", checkout, "--session", session], script));
+  expect(diff.code).toBe(0);
+  expect(diff.stdout).toContain("1 file changed on okb/");
+  expect(diff.stdout).toContain("+export const zone = \"UTC\";");
 
-test("consent helper requires fresh consent on provider, model, scope, or looser policy changes, while stricter policy applies immediately", () => {
-  const base = {
-    provider: "openai",
-    model: "m1",
-    scopes: ["src"],
-    commandPolicy: "allow_approved" as const,
-    consentedAt: "2026-12-04T00:00:00.000Z",
-    actor: "owner",
-  };
-  expect(evaluateConsent({ provider: "openai", model: "m1", scopes: ["src"], commandPolicy: "allow_approved" }, null))
-    .toEqual({ required: true, reasons: ["initial"], stricterPolicyOnly: false });
-  expect(evaluateConsent({ provider: "openai", model: "m1", scopes: ["src"], commandPolicy: "allow_approved" }, base))
-    .toEqual({ required: false, reasons: [], stricterPolicyOnly: false });
-  expect(evaluateConsent({ provider: "openai", model: "m1", scopes: ["src"], commandPolicy: "ask" }, base))
-    .toEqual({ required: false, reasons: [], stricterPolicyOnly: true });
-  expect(evaluateConsent({ provider: "openai", model: "m1", scopes: ["src"], commandPolicy: "automatic" }, base))
-    .toEqual({ required: true, reasons: ["command_policy"], stricterPolicyOnly: false });
-  expect(evaluateConsent({ provider: "anthropic", model: "m2", scopes: ["."], commandPolicy: "allow_approved" }, base))
-    .toEqual({ required: true, reasons: ["provider", "model", "scopes"], stricterPolicyOnly: false });
+  const kept = await finished(await cli(["code", "agent", "delete", "--workspace", checkout, "--session", session], script));
+  expect(kept.code).toBe(2);
+  const deleted = await finished(await cli(["code", "agent", "delete", "--workspace", checkout, "--session", session, "--confirm-destructive"], script));
+  expect(deleted.code).toBe(0);
+  expect(git(checkout, "branch", "--list", "okb/*").trim()).toBe("");
 });
 
-test("agent orchestration gives each work order its own isolated confined worktree and tool set", async () => {
-  const mono = join(tempRoot, "monorepo");
-  await mkdir(join(mono, "packages", "alpha"), { recursive: true });
-  await mkdir(join(mono, "packages", "beta"), { recursive: true });
-  await git(mono, ["init", "-b", "main"]);
-  await git(mono, ["config", "user.name", "Test"]);
-  await git(mono, ["config", "user.email", "test@example.com"]);
-  await writeFile(join(mono, "packages", "alpha", "package.json"), JSON.stringify({ name: "alpha" }));
-  await writeFile(join(mono, "packages", "alpha", "auth.ts"), "export function alphaRefreshToken(id: string) { return id + '-a'; }\nexport function validateRefreshToken(id: string) { return id.length > 0; }\n");
-  await writeFile(join(mono, "packages", "alpha", "session.ts"), "import { alphaRefreshToken, validateRefreshToken } from './auth';\nexport function refreshTokenSession(id: string) { return validateRefreshToken(id) ? alphaRefreshToken(id) : ''; }\n");
-  await writeFile(join(mono, "packages", "beta", "package.json"), JSON.stringify({ name: "beta" }));
-  await writeFile(join(mono, "packages", "beta", "cache.ts"), "export function betaRefreshToken(id: string) { return id + '-b'; }\nexport function cacheRefreshToken(id: string) { return id; }\n");
-  await writeFile(join(mono, "packages", "beta", "store.ts"), "import { betaRefreshToken, cacheRefreshToken } from './cache';\nexport function refreshTokenStore(id: string) { return cacheRefreshToken(betaRefreshToken(id)); }\n");
-  await git(mono, ["add", "."]);
-  await git(mono, ["commit", "-m", "Init monorepo"]);
+test("a process killed during a command resumes without running the command again", async () => {
+  const script: Step[] = [
+    { tool: "bash", args: { command: "echo run >> runs.txt && sleep 3", reason: "Count runs, then wait." } },
+    { text: "Resumed.", echo: true },
+  ];
+  const base = ["code", "agent", "--workspace", checkout];
+  const waiting = await finished(await cli([...base, "--provider", "openai", "--model", "faux-model", "--consent", "Count the runs"], script));
+  expect(waiting.code).toBe(3);
+  const session = /--session (\S+)/u.exec(waiting.stdout)![1]!;
+  const approval = /--approval ([0-9a-f]+)/u.exec(waiting.stdout)![1]!;
+  const status = JSON.parse((await finished(await cli([...base.slice(0, 2), "status", "--workspace", checkout, "--session", session, "--json"], script))).stdout) as
+    { sessions: { worktree: string }[] };
+  const counter = join(status.sessions[0]!.worktree, "runs.txt");
 
-  const monoAtlas = join(tempRoot, "mono-atlas");
-  await importRepository({ workspace: mono }, { stateDir: monoAtlas });
+  const running = await cli(["code", "agent", "approve", "--workspace", checkout, "--session", session, "--approval", approval, "--decision", "allow-once"], script);
+  const deadline = Date.now() + 30_000;
+  while (!existsSync(counter) || !(await readFile(counter, "utf8")).includes("run")) {
+    if (Date.now() > deadline) throw new Error(`The command never started: ${(await finished(running)).stderr}`);
+    await Bun.sleep(20);
+  }
+  running.kill("SIGKILL");
+  await running.exited;
 
-  const { plan, input } = await planOrchestration(
-    mono,
-    "Update refreshToken across alphaRefreshToken validateRefreshToken refreshTokenSession betaRefreshToken cacheRefreshToken refreshTokenStore",
-    "orch-1",
-    { workers: 2, tokenBudget: 1500 },
-    {
-      session: { provider: "openai", model: "agent-test-model" },
-      prices: () => undefined,
-      credentialed: () => true,
-    },
-    { stateDir: monoAtlas },
-  );
-  expect(plan.mode).toBe("fan-out");
-  expect(plan.orders.length).toBe(2);
+  const resumed = await finished(await cli([...base, "--session", session, "--json"], script));
+  expect(resumed.code).toBe(0);
+  const result = JSON.parse(resumed.stdout) as AgentRunResult;
+  expect(result.outcome).toBe("done");
+  expect(result.text).toContain("Resumed.");
+  expect(result.text).toMatch(/interrupted/iu);
+  await Bun.sleep(3500);
+  expect(await readFile(counter, "utf8")).toBe("run\n");
+});
 
-  const prepared = await prepareAgentOrchestration({
-    workspace: mono,
-    projectKey: "mono-test",
-    session: "orch-sess",
-    stateDir,
-    input,
-  });
-  expect(prepared.workOrders.length).toBe(2);
-  expect(prepared.workOrders[0]!.agentScope.worktreePath).not.toBe(prepared.workOrders[1]!.agentScope.worktreePath);
+async function json<T>(response: Response): Promise<T> {
+  return await response.json() as T;
+}
 
-  const { models, faux } = makeProvider();
-  const crossScopeErrors: string[] = [];
+test("agent routes are owner-only: project tokens, the team listener, MCP, and the op routes cannot start a run", async () => {
+  const { models, calls } = scripted([{ text: "Should not run." }]);
+  const server = createApiServer({ bundle: checkout, port: 0, token: ownerToken, coding: { stateDir: join(root, "coding"), models },
+    agentCoding: { stateDir, models } });
+  const body = JSON.stringify({ workspace: checkout, message: "Start", provider: "openai", model: "faux-model", consent: true });
+  const post = (url: string | URL, headers: Record<string, string>) => fetch(url, { method: "POST", headers: { "content-type": "application/json", ...headers }, body });
+  try {
+    const startUrl = new URL("api/coding/agent/start", server.url);
+    expect((await post(startUrl, {})).status).toBe(401);
+    expect((await post(startUrl, { authorization: `Bearer okbp_${"a".repeat(43)}` })).status).toBe(403);
+    expect((await post(startUrl, { authorization: `Bearer ${ownerToken}` })).status).toBe(403);
+    expect((await post(new URL("api/op/code_agent", server.url), { "x-okb-token": ownerToken })).status).toBe(404);
+    const ops = await json<{ ops: { name: string }[] } | { name: string }[]>(await fetch(new URL("api/ops", server.url), { headers: { "x-okb-token": ownerToken } }));
+    const names = (Array.isArray(ops) ? ops : ops.ops).map(({ name }) => name);
+    expect(names.some((name) => name.startsWith("code_agent"))).toBe(false);
 
-  const handler = (ctx: TranscriptContext) => {
-    const firstUser = ctx.messages.find((m) => m.role === "user");
-    const content = typeof firstUser?.content === "string" ? firstUser.content : "";
-    let parsed: { workOrder?: { scope?: string; id?: string } } = {};
-    try { parsed = JSON.parse(content); } catch { /* synthesis prompt is plain text */ }
-    if (!parsed.workOrder?.scope) {
-      return fauxAssistantMessage("Combined work order report.");
+    // The team listener serves project tokens only.
+    const owner = (path: string, data: unknown) => fetch(new URL("api/coding" + path, server.url), {
+      method: "POST", headers: { "content-type": "application/json", "x-okb-token": ownerToken }, body: JSON.stringify(data),
+    });
+    const project = (await json<{ result: { id: string } }>(await owner("/projects", {
+      title: "Agent boundary", workspace: checkout, scopes: ["src"], provider: "openai", model: "faux-model", apiKey: "fixture-key",
+    }))).result;
+    const member = (await json<{ result: { token: string } }>(await owner(`/projects/${project.id}/members`, { name: "reviewer" }))).result;
+    const team = (await json<{ result: { url: string } }>(await owner("/team", { action: "start", port: 0 }))).result;
+    const teamStart = await post(new URL("api/coding/agent/start", team.url), { authorization: `Bearer ${member.token}` });
+    expect(teamStart.status).toBe(403);
+    const teamOwner = await post(new URL("api/coding/agent/start", team.url), { "x-okb-token": ownerToken });
+    expect([401, 403]).toContain(teamOwner.status);
+    const teamEvents = await fetch(new URL(`api/coding/agent/events?workspace=${encodeURIComponent(checkout)}&session=x`, team.url),
+      { headers: { authorization: `Bearer ${member.token}` } });
+    expect(teamEvents.status).toBe(403);
+    await owner("/team", { action: "stop" });
+
+    // MCP lists no agent tool, even when trusted, and refuses one by name.
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await createMcpServer({ bundle: checkout, trusted: true }).connect(serverTransport);
+    const client = new Client({ name: "agent-boundary", version: "0.0.0" });
+    await client.connect(clientTransport);
+    try {
+      const tools = (await client.listTools()).tools.map(({ name }) => name);
+      expect(tools.some((name) => name.startsWith("code_"))).toBe(false);
+      const called = await client.callTool({ name: "code_agent", arguments: { workspace: checkout, message: "Start" } }).catch((error: unknown) => error);
+      expect(called instanceof Error || (called as { isError?: boolean }).isError === true).toBe(true);
+    } finally {
+      await client.close();
     }
-    const toolResults = ctx.messages.filter((m) => m.role === "toolResult");
-    if (toolResults.length === 0) {
-      const isAlpha = parsed.workOrder.scope === "packages/alpha";
-      const ownFile = isAlpha ? "packages/alpha/auth.ts" : "packages/beta/cache.ts";
-      const foreignFile = isAlpha ? "packages/beta/cache.ts" : "packages/alpha/auth.ts";
-      return fauxAssistantMessage([
-        fauxToolCall("write", { path: foreignFile, content: "forbidden\n" }, { id: `cross-${parsed.workOrder.id}` }),
-        fauxToolCall("write", { path: ownFile, content: `// updated ${ownFile}\n` }, { id: `own-${parsed.workOrder.id}` }),
-      ], { stopReason: "toolUse" });
-    }
-    for (const m of toolResults) {
-      if (m.isError) {
-        crossScopeErrors.push(m.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join(""));
+    expect(operations.filter(({ name }) => name.startsWith("code_agent")).every(({ localOnly }) => localOnly === true)).toBe(true);
+    expect(calls()).toBe(0);
+    expect(existsSync(join(stateDir))).toBe(false);
+  } finally {
+    await server.stop();
+  }
+});
+
+/** Read server-sent events until `until` returns true for the events so far. */
+async function readEvents(response: Response, until: (events: { event: string; data: any }[]) => boolean, timeoutMs = 20_000) {
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  const events: { event: string; data: any }[] = [];
+  let buffer = "";
+  const deadline = Date.now() + timeoutMs;
+  try {
+    while (!until(events)) {
+      if (Date.now() > deadline) throw new Error(`Timed out after events: ${events.map(({ event }) => event).join(", ")}`);
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let end: number;
+      while ((end = buffer.indexOf("\n\n")) !== -1) {
+        const block = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        const event = /^event: (.+)$/mu.exec(block)?.[1];
+        const data = /^data: (.+)$/mu.exec(block)?.[1];
+        if (event && data) events.push({ event, data: JSON.parse(data) });
       }
     }
-    return fauxAssistantMessage(`Worker report for ${parsed.workOrder.scope} complete.`);
-  };
-  faux.setResponses([handler, handler, handler, handler, handler]);
-
-  const handle = await openAgentHandle(
-    { workspace: mono, projectKey: "mono-test", session: "orch-sess", provider: "openai", model: "agent-test-model" },
-    { stateDir, models, atlas: { stateDir: monoAtlas } },
-    true,
-  );
-  try {
-    const out = await runAgentOrchestration(handle, prepared);
-    expect(out.receipt.status).toBe("done");
-    expect(crossScopeErrors.length).toBe(2);
-    expect(crossScopeErrors.every((msg) => /permitted directories/i.test(msg))).toBe(true);
-    const allChanged = Object.values(out.diffs).flatMap((d) => d.files.map((f) => f.path)).sort();
-    expect(allChanged).toEqual(["packages/alpha/auth.ts", "packages/beta/cache.ts"]);
-    // User checkout untouched
-    expect(await readFile(join(mono, "packages/alpha/auth.ts"), "utf8")).not.toContain("// updated");
   } finally {
-    await handle.close();
-    await prepared.cleanup();
+    await reader.cancel().catch(() => {});
   }
-}, 20_000);
+  return events;
+}
+
+test("the event stream relays a run from a snapshot and starts again from a fresh snapshot on reconnect", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const { models } = scripted([
+    async () => { await gate; return { tool: "read", args: { path: "src/date.ts" } }; },
+    { text: "Streamed answer." },
+  ]);
+  const server: ApiServer = createApiServer({ bundle: checkout, port: 0, token: ownerToken, coding: { stateDir: join(root, "coding") },
+    agentCoding: { stateDir, models } });
+  const headers = { "x-okb-token": ownerToken };
+  const call = async <T>(path: string, data?: unknown) => {
+    const response = await fetch(new URL("api/coding/agent" + path, server.url), data === undefined ? { headers } : {
+      method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(data),
+    });
+    const payload = await response.json() as { result: T; error?: string; code?: string };
+    if (!response.ok) throw Object.assign(new Error(payload.error), { status: response.status, payload });
+    return payload.result;
+  };
+  try {
+    const refusal = await call("/start", { workspace: checkout, message: "Stream a run", provider: "openai", model: "faux-model" })
+      .catch((error: { status: number; payload: { code: string; changes: string[] } }) => error);
+    expect(refusal).toMatchObject({ status: 409, payload: { code: "consent_required", changes: ["first run"] } });
+    const started = await call<AgentRunResult>("/start", { workspace: checkout, message: "Stream a run", provider: "openai", model: "faux-model", consent: true });
+    expect(started).toMatchObject({ outcome: "working", status: "working" });
+    const query = `workspace=${encodeURIComponent(checkout)}&session=${started.session}`;
+    expect((await fetch(new URL(`api/coding/agent/events?${query}`, server.url))).status).toBe(401);
+    const missing = await fetch(new URL(`api/coding/agent/events?workspace=${encodeURIComponent(checkout)}&session=missing-0000`, server.url), { headers });
+    expect(missing.status).toBe(404);
+
+    const first = await fetch(new URL(`api/coding/agent/events?${query}`, server.url), { headers });
+    expect(first.headers.get("content-type")).toBe("text/event-stream");
+    let released = false;
+    const events = await readEvents(first, (seen) => {
+      if (!released && seen.some(({ event }) => event === "snapshot")) { released = true; release(); }
+      return seen.some(({ event, data }) => event === "session" && data.status === "done");
+    });
+    expect(events[0]).toMatchObject({ event: "snapshot", data: { type: "snapshot", run: {}, session: { session: started.session, status: "working" } } });
+    const relayed = events.filter(({ event }) => event === "events").flatMap(({ data }) => data as { type: string; toolName?: string }[]);
+    expect(relayed.some(({ type, toolName }) => type === "tool_execution_start" && toolName === "read")).toBe(true);
+    expect(relayed.some(({ type }) => type === "run_end")).toBe(true);
+
+    const second = await fetch(new URL(`api/coding/agent/events?${query}`, server.url), { headers });
+    const again = await readEvents(second, (seen) => seen.length > 0);
+    expect(again[0]!.event).toBe("snapshot");
+    expect(again[0]!.data.run).toBeUndefined();
+    expect(again[0]!.data.session.status).toBe("done");
+    const texts = (again[0]!.data.entries as EntryRecord[]).flatMap((entry) => entry.model ?? [])
+      .flatMap((message) => message.role === "assistant" ? message.content : []).flatMap((block) => block.type === "text" ? [block.text] : []);
+    expect(texts).toContain("Streamed answer.");
+
+    expect((await call<{ sessions: { session: string }[] }>(`/sessions?workspace=${encodeURIComponent(checkout)}`)).sessions.map(({ session }) => session))
+      .toEqual([started.session]);
+    expect((await call<{ files: unknown[] }>(`/changes?${query}`)).files).toEqual([]);
+    expect(await call("/delete", { workspace: checkout, session: started.session })).toEqual({ session: started.session, deleted: true });
+  } finally {
+    release();
+    await server.stop();
+  }
+});
+
+test("a read-only brain mount refuses agent changes from the local app", async () => {
+  const { models, calls } = scripted([{ text: "Should not run." }]);
+  const server = createApiServer({ bundle: checkout, port: 0, token: ownerToken, readonly: true, coding: { stateDir: join(root, "coding") },
+    agentCoding: { stateDir, models } });
+  try {
+    const response = await fetch(new URL("api/coding/agent/start", server.url), {
+      method: "POST", headers: { "content-type": "application/json", "x-okb-token": ownerToken },
+      body: JSON.stringify({ workspace: checkout, message: "Start", provider: "openai", model: "faux-model", consent: true }),
+    });
+    expect(response.status).toBe(403);
+    expect(calls()).toBe(0);
+  } finally {
+    await server.stop();
+  }
+});

@@ -18,12 +18,12 @@ import { createHash } from "node:crypto";
 import type { Context } from "@earendil-works/chord";
 import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
 import {
-  AssistantEntry, configure, defineDocFamily, defineExtension, defineTask, UsageDoc, type Conversation, type Harness, type HarnessInspection,
-  type TaskId, type TaskOutcome,
+  AssistantEntry, configure, defineDoc, defineDocFamily, defineExtension, defineTask, UsageDoc, type Conversation, type Harness, type HarnessInspection,
+  type JsonObject, type TaskId, type TaskOutcome,
 } from "@earendil-works/pi-durable";
 import { selectAtlasContext, type AtlasContext } from "./atlas/context.ts";
 import { Atlas, AtlasError, type AtlasLocation } from "./atlas/store.ts";
-import { AgentWorkOrderEnvDoc, type AgentMode } from "./agent/types.ts";
+import type { AgentMode } from "./agent/state.ts";
 import type { RepositoryContextExcerpt, RepositoryContextManifest } from "./repository-context.ts";
 import {
   chooseRoute, routeKey, type OpenRouterPreferences, type RouteCandidate, type RouteDecision, type RoutePrices, type RouteStats, type RoutingPolicy,
@@ -43,6 +43,30 @@ export interface OrchestrationOptions {
   tokenBudget?: number;
   projects?: string[];
 }
+
+export interface AgentWorkOrderEnvState extends JsonObject {
+  worktreePath: string;
+  scopes: string[];
+  baseCommit: string;
+  branch: string;
+  mode: AgentMode;
+}
+
+/** Per-conversation work-order confinement metadata read by `HarnessOptions.env`. */
+export const AgentWorkOrderEnvDoc = defineDoc<AgentWorkOrderEnvState>({
+  kind: "okb.agent.workorder-env",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "initial",
+  initial: () => ({
+    worktreePath: "",
+    scopes: ["."],
+    baseCommit: "",
+    branch: "",
+    mode: "agent",
+  }),
+});
 
 export interface WorkOrderAgentScope {
   worktreePath: string;

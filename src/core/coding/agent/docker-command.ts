@@ -1,67 +1,13 @@
 import type { Context } from "@earendil-works/chord";
 import { ExecutionError, err, ok, toError, type Result, type ShellExecOptions, type ShellExecResult } from "@earendil-works/pi-durable/env";
-import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { chmod, lstat, mkdir, realpath, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { realpath } from "node:fs/promises";
 import type { DockerWorkerConfig } from "../docker-worker.ts";
-import { AgentError } from "./types.ts";
+import { AgentError } from "./state.ts";
 
 const dockerCommand = ["docker", "--host", "unix:///var/run/docker.sock"] as const;
-const exactAllowlist = new Set(["PATH", "LANG", "TERM", "SHELL", "USER", "LOGNAME"]);
-const windowsAllowlist = new Set(["Path", "PATHEXT", "SystemRoot", "ComSpec", "WINDIR"]);
-const localeKeyPattern = /^LC_[A-Z0-9_]+$/u;
 const maxTimeoutMs = 2_147_483_647;
-
-async function ensurePrivateDir(directory: string): Promise<void> {
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  const info = await lstat(directory);
-  if (!info.isDirectory()) throw new AgentError("Agent shell directory must be a directory.", 409);
-  if (process.platform !== "win32" && (info.mode & 0o077) !== 0) {
-    await chmod(directory, 0o700);
-  }
-}
-
-export async function prepareScrubbedShellEnv(options: {
-  projectHomeDir: string;
-  sessionTmpDir: string;
-  sourceEnv?: NodeJS.ProcessEnv;
-}): Promise<Record<string, string>> {
-  const source = options.sourceEnv ?? process.env;
-  await ensurePrivateDir(options.projectHomeDir);
-  await ensurePrivateDir(options.sessionTmpDir);
-
-  const gitConfigPath = join(options.projectHomeDir, ".gitconfig");
-  const gitConfigContent = "[credential]\n\thelper =\n[core]\n\tfsmonitor = false\n";
-  await writeFile(gitConfigPath, gitConfigContent, { mode: 0o600 });
-  if (process.platform !== "win32") {
-    await chmod(gitConfigPath, 0o600);
-  }
-
-  const scrubbed: Record<string, string> = {};
-  for (const [key, value] of Object.entries(source)) {
-    if (typeof value !== "string") continue;
-    if (
-      exactAllowlist.has(key)
-      || localeKeyPattern.test(key)
-      || (process.platform === "win32" && windowsAllowlist.has(key))
-    ) {
-      scrubbed[key] = value;
-    }
-  }
-
-  if (!scrubbed.TERM) scrubbed.TERM = "dumb";
-  scrubbed.HOME = options.projectHomeDir;
-  scrubbed.TMPDIR = options.sessionTmpDir;
-  if (process.platform === "win32") {
-    scrubbed.TMP = options.sessionTmpDir;
-    scrubbed.TEMP = options.sessionTmpDir;
-  }
-  scrubbed.GIT_TERMINAL_PROMPT = "0";
-  scrubbed.GIT_CONFIG_NOSYSTEM = "1";
-  scrubbed.GIT_CONFIG_GLOBAL = gitConfigPath;
-  return scrubbed;
-}
 
 export interface PlannedDockerCommand {
   name: string;
@@ -69,6 +15,11 @@ export interface PlannedDockerCommand {
   cleanup: () => Promise<void>;
 }
 
+/**
+ * Build the hardened `docker run` invocation for one agent command under the
+ * `automatic` policy: only the isolated copy is mounted read-write, with the
+ * same container hardening flags as `docker-worker.ts`.
+ */
 export function planDockerAgentCommand(
   config: DockerWorkerConfig,
   realWorktreePath: string,
@@ -76,12 +27,12 @@ export function planDockerAgentCommand(
   ids: { uid?: number; gid?: number } = {},
 ): PlannedDockerCommand {
   if (/[,"\r\n]/.test(realWorktreePath)) {
-    throw new AgentError("Worktree path cannot contain commas, quotes, or line breaks for Docker execution.", 409);
+    throw new AgentError("The isolated copy path cannot contain commas, quotes, or line breaks for Docker execution.");
   }
   const uid = ids.uid ?? process.getuid?.();
   const gid = ids.gid ?? process.getgid?.();
   if (!uid || !gid) {
-    throw new AgentError("Docker command execution requires a non-root Linux service account.", 409);
+    throw new AgentError("Docker command execution requires a non-root Linux service account.");
   }
   const name = `okbrain-agent-cmd-${randomUUID()}`;
   const argv = [
@@ -190,10 +141,7 @@ export async function execInDockerWorker(
     let timedOut = false;
     let callbackError: ExecutionError | undefined;
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
-    const child = spawn(binary!, args, {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-
+    const child = spawn(binary!, args, { stdio: ["ignore", "pipe", "pipe"] });
     const stdoutDecoder = new TextDecoder();
     const stderrDecoder = new TextDecoder();
 
@@ -206,17 +154,11 @@ export async function execInDockerWorker(
     };
 
     const killContainer = () => {
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // Process already exited.
-      }
+      try { child.kill("SIGKILL"); } catch { /* already exited */ }
       void planned.cleanup().catch(() => {});
     };
 
-    const onAbort = () => {
-      killContainer();
-    };
+    const onAbort = () => killContainer();
 
     const emit = (text: string) => {
       if (settled || !text || !options?.onOutput || callbackError) return;
@@ -236,15 +178,9 @@ export async function execInDockerWorker(
       }, timeoutMs);
     }
 
-    child.stdout?.on("data", (chunk: Buffer) => {
-      emit(stdoutDecoder.decode(chunk, { stream: true }));
-    });
-    child.stderr?.on("data", (chunk: Buffer) => {
-      emit(stderrDecoder.decode(chunk, { stream: true }));
-    });
-    child.once("error", (error) => {
-      finish(err(new ExecutionError("spawn_error", error.message, error)));
-    });
+    child.stdout?.on("data", (chunk: Buffer) => emit(stdoutDecoder.decode(chunk, { stream: true })));
+    child.stderr?.on("data", (chunk: Buffer) => emit(stderrDecoder.decode(chunk, { stream: true })));
+    child.once("error", (error) => finish(err(new ExecutionError("spawn_error", error.message, error))));
     child.once("close", (code) => {
       const restOut = stdoutDecoder.decode();
       const restErr = stderrDecoder.decode();

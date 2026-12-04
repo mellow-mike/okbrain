@@ -240,7 +240,7 @@ export async function canonicalWorkspace(path: string): Promise<string> {
   throw new CodingError(`The coding workspace ${path} must be a directory.`);
 }
 
-function acquireSession(directory: string, name: string): Database {
+export function acquireSession(directory: string, name: string): Database {
   // Pi Durable lets one process own its storage. A separate SQLite connection
   // holds this lease for the lifetime of the harness and releases it on a crash.
   ensureExtensionCapableSqlite();
@@ -479,12 +479,13 @@ function hasRouteCredential(name: string, provider: CodingProvider, dependencies
  * Every coding provider's catalog, with credentials resolved narrowly: the
  * session's provider uses the given key, and any other provider only its own
  * explicitly selected credential or, when allowed, its own environment variable.
+ * A key given as a function is read at each request.
  */
-function apiKeyModels(provider?: CodingProvider, key?: string, dependencies?: CodingDependencies): Models {
+export function apiKeyModels(provider?: CodingProvider, key?: string | (() => string | undefined), dependencies?: CodingDependencies): Models {
   const models = createModels({
     authContext: {
       env: async (name) => {
-        if (provider && name === providers[provider].key) return key;
+        if (provider && name === providers[provider].key) return typeof key === "function" ? key() : key;
         const other = dependencies && codingProviders.find((candidate) => providers[candidate].key === name);
         return other ? otherProviderKey(other, dependencies) : undefined;
       },

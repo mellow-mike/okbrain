@@ -43,34 +43,18 @@ selection. Recovery reads the saved input. When the operator opts in, Pi can
 look up bounded line ranges in the current request's saved selection. OpenAI,
 Anthropic, Google Gemini, and OpenRouter use Pi's model catalogs and explicit
 credentials.
-Local owners can also run the Pi Durable coding agent loop (`src/core/coding/agent/`)
-in an isolated Git worktree created from the checkout's current commit on its
-own `okb/<slug>-<4hex>` branch under per-user application data. The owner
-consents per project to the provider, model, permitted directories, and command
-policy (`ask` by default, `allow_approved` seeded from map-recorded checks, or
-`automatic` only when the hardened Docker worker is configured); changing the
-provider, model, or directories or loosening the policy requires fresh consent,
-while tightening applies immediately. A `ConfinedExecutionEnv` wraps Pi's
-`NodeExecutionEnv` and refuses tilde paths, paths or symlinks escaping the
-worktree, paths outside permitted directories, and `excludedPath` matches, with
-case-insensitive checks on macOS and Windows. `bash` runs with `inheritEnv: false`
-and an allowlisted environment (per-project `HOME` with credential helpers
-disabled, per-session `TMPDIR`, `GIT_TERMINAL_PROMPT=0`, `GIT_CONFIG_NOSYSTEM=1`),
-and a `ToolTask` `beforeTool` hook enforces command approvals in durable
-`AgentApprovalDoc` storage while refusing publishing commands in every mode.
-Agent mode exposes `read` (wrapped `replay: "safe"`), `write`, `edit`, `bash`,
-and four `replay: "safe"` read-only map tools (`map_search`, `map_facts`,
-`map_checks`, `git_last_commit`); Plan mode exposes `read`, map tools, and
-`submit_plan`; Ask mode exposes `read` and map tools. Interrupted `write`,
-`edit`, or `bash` calls surface as interrupted on recovery and never run twice.
-Orchestrated work orders can run in their own confined worktrees via
-per-conversation `HarnessOptions.env` lookup. The CLI drives `code_agent`
-(`localOnly`, `ownerOnly`, excluded from API `/api/op` and MCP discovery), and
-the local server exposes owner-only `/api/coding/projects/:id/agent/*` routes
-(consent, sessions, start, message, approval, abort, status, diff, discard,
-apply via `approved-patch.ts`, publish via GitHub approvals, session
-rename/archive/delete, and a `watchEvents` SSE stream with snapshot on connect
-and reconnect and no heartbeat). Team tokens and MCP callers are refused.
+
+Agent sessions (`okb code agent`, `src/core/coding/agent/`) run Pi Durable's
+agent loop on a project. Each session has its own Git worktree and `okb/`
+branch under `coding/agent/<project>/` in per-user application data, its own
+transcript, and a harness whose file tools see only a confined environment:
+the copy's permitted folders, never `excludedPath`, Git metadata, `~`, or a
+link that leaves the copy. A `beforeTool` hook applies the project's command
+policy, keeps pending approvals in a durable document, and refuses publishing
+commands. Commands run with an allowlisted environment that holds no provider
+keys or tokens. The user consents per checkout to the provider, model,
+folders, and policy. Agent operations are `localOnly`, and the local app
+reaches them only through owner-only `/api/coding/agent/` routes. Read-only map tools (`map_search`, `map_facts`, `map_checks`, `last_commit`) stay bounded and follow live confinement. Check commands the agent runs are recorded under `okb-agent/<version>` in `AgentChecksDoc`. Owner-only `/api/coding/agent/` routes also cover per-file or full `discard`, `rename`, and reviewed `apply` via `approved-patch.ts`, while `automatic` command execution routes through the hardened Docker worker when configured. Orchestrated work orders can also run in per-order isolated copies with confined tool sets through `AgentWorkOrderEnvDoc`.
 The app, editor, and CLI report the active context estimate and model limits
 from Pi session status. Run history shows recorded usage for the selected
 request and the full session, including main and child conversation totals.
@@ -1305,6 +1289,8 @@ okbrain/
 │   │   ├── ai/                  # gateway, recipes
 │   │   ├── coding/              # Pi Durable sessions, project control plane, workers,
 │   │   │   │                    #   previews, router, orchestrator, review outcomes
+│   │   │   ├── agent/           # agent loop: worktrees, confined env, command policy,
+│   │   │   │                    #   tools, runtime, owner-only routes, CLI rendering
 │   │   │   └── atlas/           # repository map: scan, structure, packages, store,
 │   │   │                        #   import, readout, knowledge, learn, skills
 │   │   ├── retrieval/           # chunk, hybrid (rrf), relational, rerank, profiles
@@ -1394,17 +1380,31 @@ the agent handles it:
 Append-only record of decisions and resolved questions (newest first). Keep the
 sections above as current truth; this log says *why/when*.
 
-- 2026-12-04 — **Phase 1 agent core confirms long-wait `beforeTool` approvals,
-  sequential tool execution, and Bun preload test injection.** Pi Durable 1.0.0
-  imposes no timeout on task phase handlers, so the `beforeTool` command policy
-  hook commits pending approvals to `AgentApprovalDoc` and awaits decisions via
-  `harness.documentState` without polling; sealing the harness keeps
-  `ToolTask` at `phase: "call"` so restarts and one-shot CLI pause/resume
-  re-present the exact pending approval. Agent conversations run with
-  `toolExecution: "sequential"` so a `bash` tool call in the same round never
-  races with a preceding `edit`/`write` or leaves an edit half-committed when
-  command approval pauses. CLI tests inject the faux provider through a Bun
-  `--preload` plugin so `src/` and compiled `bin/okb` carry no provider switch.
+- 2026-12-04 — **The agent core runs from the CLI first, and approvals wait
+  inside the tool hook.** Phase 1 builds the agent with no interface. A
+  pending approval is a record in the session's transcript, and the
+  `beforeTool` hook waits for its answer. Closing the harness while it waits
+  ends that attempt without a write, so the CLI exits with status 3 and the
+  next process runs the hook again, finds the answer, and continues. An
+  approval matches one exact command string. **Always allow** saves it for the
+  project, and a saved command runs without asking under Ask before commands
+  and Allow approved commands. Allow approved commands also runs the tests,
+  type checks, and lint checks the map import recorded. Consent belongs to
+  the checkout and is asked again when the provider, model, or folders
+  change or the policy gets looser; a stricter policy applies at once. Open
+  sessions read the project's consent at every tool call, so a change of
+  folders or policy reaches running sessions too, and a session whose
+  provider and model the consent no longer covers has its tool calls
+  refused. A session records the request ID that started it, so a retried
+  start returns that session instead of copying the project again.
+  Publishing commands are refused under every policy, and Automatic is
+  refused until the container worker is connected. Agent runs use Pi's own
+  compaction instead of the 32K budget of previewed requests, because the
+  agent reads files as it goes. The local app gets owner-only routes under
+  `/api/coding/agent/` and a server-sent event stream that starts each
+  connection from a fresh snapshot, with no heartbeat on the local
+  connection. Tests swap Pi's OpenAI provider for a scripted one through a
+  Bun preload, so the shipped binary has no provider switch.
 - 2026-12-04 — **New brains default to `~/okbrain`, and GitHub setup uses a
   fine-grained token.** The maintainer chose `~/okbrain` because it is
   visible, the same on every platform, and outside the folders that cloud

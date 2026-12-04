@@ -94,61 +94,6 @@ Use **okbrain: Inspect and Review Team Coding Runs** to see progress and results
 
 For a local registered project, choose **okbrain: Preview Repository Coding Request** to create a one-off request from tracked excerpts. Enter the task and repository query, choose the permitted directories, and review the exact task and source in the read-only preview before sending. The active-file command also uses a read-only preview and requires a fresh review if the selected file or workspace changes before approval or retry.
 
-## Run a coding agent in an isolated copy
-
-The local owner can run Pi Durable's coding agent loop directly in an isolated
-Git worktree under per-user application data. Each session branches from the
-checkout's current `HEAD` commit (`okb/<slug>-<4hex>`) so uncommitted changes
-in your checkout stay untouched until you review the diff and choose Apply or
-Publish.
-
-```sh
-okb code agent --workspace ./my-project --session fix-date --request-id turn-1 \
-  --provider openai --model gpt-5-mini --projects src,tests \
-  --policy ask --consent \
-  --prompt 'Fix the flaky date test and explain the root cause.'
-```
-
-- **Consent.** The first run for a workspace (or any change to provider, model,
-  permitted directories, or a looser command policy) requires explicit
-  `--consent`. Tightening the command policy applies immediately.
-- **Modes.** Pass `--mode agent` (default: `read`, `write`, `edit`, `bash`,
-  and the read-only map tools), `--mode plan` (`read`, map tools, and
-  `submit_plan`, which ends the turn so you can resume with `--approve-plan`),
-  or `--mode ask` (`read` and map tools only).
-- **Confinement.** File tools run inside a `ConfinedExecutionEnv` that
-  canonicalises every path, resolves symlinks, keeps reads and writes inside
-  the worktree and permitted directories, and refuses `excludedPath` matches
-  (`.env*`, lock files, `node_modules`, build outputs, secrets, and `.git`).
-- **Command policy and scrubbed shell.** `--policy ask` (default) records every
-  shell command in durable approval state and pauses for `--approve <id>`,
-  `--always-allow <id>` (exact whole-command match only — never a prefix or
-  compound command), or `--deny <id> --deny-note "..."`. `--policy allow_approved`
-  auto-runs exact matches of verification checks recorded by `okb code import`
-  plus always-allowed commands. `--policy automatic` is available only when the
-  hardened Linux Docker worker is configured. Publishing commands such as
-  `git push`, `gh pr create`, and `npm publish` are refused in every mode, and
-  `bash` runs with `inheritEnv: false`, a per-project `HOME` with Git
-  credential helpers disabled, a per-session `TMPDIR`, and no provider keys,
-  GitHub tokens, SSH sockets, cloud credentials, or okbrain server tokens.
-- **Map tools and recovery.** `read`, `map_search`, `map_facts`, `map_checks`,
-  and `git_last_commit` are marked `replay: "safe"` and replay cleanly after a
-  crash. Interrupted `write`, `edit`, and `bash` calls surface as interrupted
-  and never run twice.
-- **Diff, discard, and cleanup.** Inspect changes with `--diff`, revert one
-  file with `--discard-path <path>` or all worktree changes with `--discard`,
-  and remove the transcript, worktree, and `okb/*` branch with
-  `--delete-session`.
-- **Owner-only API and event stream.** `code_agent` is `localOnly` and
-  `ownerOnly` (never listed or dispatched by `/api/op` or MCP). For registered
-  projects, the local server exposes owner-only routes under
-  `/api/coding/projects/<id>/agent/` (`consent`, `sessions`, `start`,
-  `message`, `approval`, `abort`, `status`, `diff`, `discard`, `apply`,
-  `publish`, `session`) and a `GET .../agent/events?session=<name>` SSE stream
-  relaying Pi Durable `watchEvents` batches (sending a fresh snapshot on
-  connect, reconnect, or >100-event lag, with no polling or heartbeat). Team
-  tokens are refused on every agent route.
-
 ## Start a request in the CLI
 
 Set `OPENAI_API_KEY` in your environment and choose an exact model ID from Pi 1.0's OpenAI catalog. For Anthropic, set `ANTHROPIC_API_KEY` and use `--provider anthropic --model claude-sonnet-4-6`. For Gemini, set `GEMINI_API_KEY` and use `--provider google --model gemini-3.5-flash-lite`. For OpenRouter, set `OPENROUTER_API_KEY` and use `--provider openrouter` with a model ID such as `anthropic/claude-sonnet-4.6`. Coding sessions use provider API keys and their billing accounts. [Gemini API keys](https://ai.google.dev/gemini-api/docs/api-key), [Gemini 3.5 Flash-Lite](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite)
@@ -161,6 +106,42 @@ okb code run --workspace ./my-project --session app-review --request-id review-1
 ```
 
 `--files` takes a comma-separated list of workspace-relative UTF-8 text files. Each file must resolve inside the workspace. A request can attach up to 12 files, with a maximum of 32 KiB per file and 64 KiB combined. The prompt can be up to 16 KiB. Review the returned text before applying any suggested changes.
+
+## Give the coding agent a task
+
+`okb code agent` runs Pi Durable's agent loop on your project. The agent reads files, edits them, and runs checks in an isolated copy of the repository, and every change waits for your review. The Work interface for agent sessions is still being built, so for now you drive the agent from the CLI.
+
+```sh
+okb code agent --workspace ./my-project --provider openai --model gpt-5-mini --stream \
+  'Fix the flaky date test and run it'
+```
+
+Each task gets its own Git worktree on a new branch, `okb/` plus a slug of the task's first line and four hex characters. The session takes the same name. The copy starts from your checkout's current commit, so uncommitted changes are left out, and okbrain tells you when that happens. Your folder, index, and branch stay untouched. The repository needs at least one commit.
+
+**Consent.** The first task in a project shows what the agent may use: the provider and model that receive the files it reads and your messages, the folders it may read and change (`--folders src,docs`, default the whole repository), and the command policy. Run the command again with `--consent` to agree. okbrain asks again when the provider, model, or folders change, or when the policy gets looser. A stricter policy applies at once. Your choices become the defaults for the next task. Every session follows the project's consent as it is now, including a session that is running: it uses only the folders and policy you allow now, and its tools stop if the consent moves to another provider or model.
+
+The first run needs `--provider` and `--model`. A start retried with the same `--request-id`, for example after a lost connection, returns the session that request began instead of making another copy. The same ID with a different task is refused.
+
+**Commands.** With `--policy ask`, the default, every command waits for your answer. The CLI stops with exit status 3 and prints the command, the agent's reason, and the approval ID:
+
+```sh
+okb code agent approve --workspace ./my-project --session fix-the-flaky-date-test-3fa2 \
+  --approval 9c1e0b7a2d4f6e81 --decision allow-once
+```
+
+**allow-always** also saves that exact command for the project, so it runs without asking next time. A command matches only itself, so a compound command needs its own approval. **deny** sends your `--note` to the agent instead. With `--policy approved`, saved commands and the tests, type checks, and lint checks the [repository map](#import-a-repository) recorded run without asking, and anything else still asks. An approved check runs the project's own code on this computer, and the agent can change that code, so an approval is not a sandbox. The agent can never publish: `git push`, `gh pr create`, `npm publish`, and similar commands are refused under every policy. Automatic commands need the container worker, which is not connected yet.
+
+**Modes.** `--mode agent`, the default, changes files and runs commands. `--mode plan` explores and submits numbered steps. Approve them with `okb code agent approve ... --plan`, which switches the session to Agent and carries the plan out, or reply with changes. `--mode ask` answers questions and changes nothing.
+
+**Follow-ups.** Add `--session <name>` and a message to continue a session. Add `--steer` to add the message to running work instead of queueing it. `--session <name>` with no message continues work that a closed or killed process left pending. `okb code agent stop` stops pending work so it does not continue.
+
+**Review.** `okb code agent status --workspace ./my-project` lists sessions with their status: Working, Needs approval, Ready for review, Interrupted, or Done. `okb code agent diff` shows everything the agent changed against the base commit, new files included. `okb code agent delete --confirm-destructive` removes the session's transcript, isolated copy, and branch. Applying the reviewed diff to your folder and publishing it arrive with the Work interface, each with its own approval.
+
+**What the agent can reach.** The file tools work only inside the isolated copy and its permitted folders. They refuse paths outside the copy, `~` and other absolute paths, links that lead out of the copy, Git metadata, and files that are kept from every model, such as secrets, keys, lock files, dependencies, and build output. A refusal comes back to the agent as a tool error that names the rule. Commands run in the copy with an allowlisted environment: `PATH`, locale settings, a per-project `HOME`, a per-session `TMPDIR`, and a Git configuration with no credential helper. That Git keeps your line-ending settings (`core.autocrlf` and `core.eol`), so it reads the copy as your Git checked it out. Provider keys, GitHub tokens, `SSH_AUTH_SOCK`, cloud credentials, and okbrain's own token never reach the shell. A command you approve still has your file access, so read it before you allow it.
+
+**Recovery.** Reads and the map tools run again safely after an interruption. An interrupted edit, write, or command is reported to the agent as interrupted and never runs twice. An approval that was waiting when the process ended is still waiting when the session opens again.
+
+The CLI exits with 0 when the run finishes, 3 when it waits for an approval or a plan decision, 1 when it fails or stops, and 2 for a usage error. `--json` prints the session summary with the answer.
 
 ## Scope context in a monorepo
 
@@ -563,6 +544,8 @@ The transcript stores prompts, selected source, and responses as local SQLite da
 
 A repository map imported with `okb code import` lives in `coding/atlas/<id>/` within the same per-user application data. The directory holds the derived index (`atlas.sqlite` and its vector files), the learned state (`learning.sqlite`), and the `knowledge/` bundle. For each unit the index stores its path, line range, declaration names, declaration line, first comment sentence, and distinctive words. It does not store whole files, and excerpts are always read from the checkout. Protect the directory like the source it describes. Removing the index files and importing again rebuilds the index. The learned state and the notes you wrote in the bundle exist only there, so include them in backups you rely on.
 
+Agent sessions live in `coding/agent/<project>/` within the same per-user application data, one folder per checkout. `project.sqlite` holds the project's consent, saved commands, and session list. Each session keeps its transcript, with pending approvals and plans, in `sessions/<name>/`, its isolated copy in `worktrees/<name>/`, and its temporary files in `tmp/<name>/`. The agent's shell uses `home/` and a `gitconfig` without credential helpers. The local app reaches agent sessions only through owner-only routes under `/api/coding/agent/`, which need the local app token and refuse project tokens, the team workspace, and MCP. `GET /api/coding/agent/events` streams one session as server-sent events: a snapshot first, then Pi's event batches, approvals, and status. A reconnect starts again from a fresh snapshot. Additional owner-only routes cover `discard` (one file or all changes in the isolated copy), `rename`, and reviewed `apply` (preview and apply via `approved-patch.ts`, leaving uncommitted changes in the checkout). Read-only map tools include `map_search`, `map_facts`, `map_checks`, and `last_commit`; agent-run checks are recorded under `okb-agent/<version>`, `automatic` policy executes commands inside the hardened Docker worker when configured, and orchestrated work orders can run in isolated per-order copies with confined tool sets.
+
 Browser, Mac and IDE projects use a separate `coding-projects` directory within the same per-user application data. Each project has its own transcript directory and its own repository map under `project-<id>/atlas/`. Two projects on one checkout share nothing: each imports its own permitted directories and learns only from its own reviews. The project database holds the run index, review state, metadata-only audit, hashed team tokens, and any provider credentials the operator saved. Workers receive one scoped request and the selected provider credential over their private input pipe. They report admission and completion separately. A server restart leaves unsettled work available by the same request ID. An interrupted provider attempt can still have incurred upstream charges.
 
 ### Run isolated workers on Linux
@@ -632,8 +615,8 @@ The preview includes a Markdown comment that links GitHub's receipt to the local
 
 ## Validation status
 
-The coding agent tests (`tests/coding.agent.test.ts` and `tests/api.coding-agent.test.ts`) exercise isolated worktrees, path and symlink confinement, `excludedPath` refusals, scrubbed shell isolation, exact-match command approvals and publishing refusals, map tools and Plan mode, subprocess `SIGKILL` recovery (verifying interrupted `bash` calls never repeat while `read` replays safely), approval persistence across restarts, confined work-order orchestration, end-to-end CLI execution with the faux provider via Bun `--preload`, owner-only HTTP apply/publish routes, live `watchEvents` SSE streaming and reconnect snapshots, and 403/404 refusals for team tokens, `/api/op`, and MCP.
-
 The HTTP tests exercise admission, interruption, recovery, cancellation, project authorization, retention, review and approved patch replay. The map tests also cover narrowed directories, untracked files, interrupted imports, stale approvals, project isolation, review learning, and forgetting learned episodes during transcript deletion. Scripted orchestration tests cover provider fallback, a failed combining call, cancellation, and recovery after the process is stopped during generation and the checkout and map are removed. The Chromium smoke covers map import in the project UI, preview and send for map and plan requests, copying the plan manifest, and inspecting saved source and work reports. The packaged macOS smoke exercises the same embedded app through the native wrapper.
+
+The agent tests drive Pi's real agent loop with a scripted provider, in process and through the CLI with a test-only preload. They check that paths outside the copy, kept files, and unapproved commands are refused, that the shell sees no credential, that a waiting approval survives a restart, that a process killed during a command resumes without running it again, and that project tokens, the team workspace, and MCP cannot start an agent run.
 
 Tests verify OpenRouter key lookup with a fixture and capture the approved provider preferences from Pi's Chat Completions and Messages serializers. Live generation still needs an approved provider account, and evaluating accepted results also needs independent human reviews. Selection quality was measured on generated repositories. A local HTTPS reverse proxy was exercised in Chromium with a project token. The Linux Docker drill exercises offline Pi admission, the worker boundary, fail-closed launch, and backup and restore with disposable state. The intended enterprise host, its provider egress, backup policy and access controls still need verification. [Roadmap](../ROADMAP.md)
