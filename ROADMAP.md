@@ -15,6 +15,29 @@ The [product plan](docs/PRODUCT-PLAN.md) builds from that base in two directions
 The maintainer decisions of 2026-11-23 and the plan for the remaining items
 are in [the open items handoff](docs/plans/2026-11-23-open-items.md).
 
+### Interface and agent loop
+
+[The interface plan](docs/plans/2026-12-04-interface.md) records the
+2026-12-04 decisions, the navigation audit, the wireframes, and the measured
+budget baselines. Each phase is one pull request.
+
+- [~] Phase 0: rewrite the coding rules, audit every route, link, and Work
+  panel, draw the wireframes, and measure the baselines. Waiting for
+  maintainer sign-off.
+- [ ] Phase 1: agent core with no interface. Worktree manager, confined
+  environment, command policy, scrubbed shell, map tools, and recovery. An
+  owner-only agent command beside `code_run`, driven from the CLI with the
+  faux provider, and an owner-only event stream.
+- [ ] Phase 2: shared shell, workspace switch, palette, shortcuts sheet, icon
+  helper, breakpoints, and on-demand loading. Setup at `#setup` with an
+  owner-only `GET /api/setup`.
+- [ ] Phase 3: Work interface. Sidebar, thread, composer, inline approvals,
+  Changes, Checks, Commands, Context, consent, More, and New project.
+- [ ] Phase 4: Knowledge interface. Five sidebar items, one Ask and Note
+  composer, the right pane, and a search index built after the first save.
+- [ ] Phase 5: keyboard, 375 px, theme, and reduced-motion pass. Delete unused
+  code, re-measure the budgets, add Work usability tasks, and update guides.
+
 ### v0.1.0 release
 
 - [ ] Sign `SHA256SUMS.txt` with a dedicated release GPG key from a protected
@@ -995,6 +1018,10 @@ Capture anything not yet placed in a stage; promote into a stage when picked up.
 ## Progress Log
 
 Newest first. Each entry records changes and the next work.
+- 2026-12-04 — Recorded the decision that Work runs Pi's agent loop in an
+  isolated copy, rewrote the coding rules, and added the interface plan with
+  the audit, wireframes, and measured baselines. Next: maintainer sign-off,
+  then the agent core.
 - 2026-11-27 — Applied the supplied Figma design to the Knowledge and Work
   workspaces, exposed typed operation options in Settings, added standalone
   map and orchestration workflows, and updated the user and architecture

@@ -1366,6 +1366,27 @@ the agent handles it:
 Append-only record of decisions and resolved questions (newest first). Keep the
 sections above as current truth; this log says *why/when*.
 
+- 2026-12-04 — **Work runs Pi's agent loop in an isolated copy, and review
+  is the main safeguard.** Pi Durable 1.0.0 ships the coding tools, an
+  execution environment per tool call, tool hooks, subagents, and live views.
+  Work installed none of them, so the model could only look up lines inside
+  source the operator had previewed. The agent now reads the project itself.
+  The user consents once per project to the provider, model, readable
+  directories, and command policy. Each session runs on its own branch in a
+  Git worktree under per-user application data, and every file path is
+  canonicalised and kept inside the permitted directories and outside
+  `excludedPath`. Imports still never run the commands they record. The agent
+  may run commands under the project policy, which asks before each command
+  by default and runs them automatically only in the Docker worker. The shell
+  gets no provider keys or GitHub tokens, and the agent never pushes. The
+  human review boundary is unchanged and now carries the weight: nothing
+  reaches the user's checkout or GitHub until they review the diff and
+  choose Apply or Publish. Team tokens, MCP, and the editor extension keep
+  the previewed flow as Manual context. Coding sessions stay separate from
+  personal bundles, credentials stay in per-user application data, the
+  repository map still only decides where to look, and learned state still
+  changes only on accepted reviews. The audit, wireframes, and budget
+  baselines are in [the interface plan](docs/plans/2026-12-04-interface.md).
 - 2026-11-27 — **Knowledge and Work share the Figma workspace shell.**
   The maintainer’s design export informs both live workspaces. Knowledge
   keeps portable notes and source controls. Work puts durable task activity
