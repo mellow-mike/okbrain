@@ -62,10 +62,17 @@ final class Okbrain: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         } else {
             do {
                 let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                          appropriateFor: nil, create: true)
-                let folder = support.appendingPathComponent("okbrain/Brain", isDirectory: true)
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                start(folder)
+                                                          appropriateFor: nil, create: false)
+                let legacy = support.appendingPathComponent("okbrain/Brain", isDirectory: true)
+                if FileManager.default.fileExists(atPath: legacy.path) {
+                    start(legacy)
+                } else {
+                    let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("okbrain", isDirectory: true)
+                    let initialized = FileManager.default.fileExists(atPath: folder.appendingPathComponent("index.md").path)
+                    if !initialized { page = "setup" }
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    start(folder)
+                }
             } catch { show(error.localizedDescription) }
         }
     }
@@ -87,9 +94,10 @@ final class Okbrain: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
         let file = NSMenuItem()
         file.submenu = NSMenu(title: "File")
         for (title, action, key) in [("Open Brain Folder…", #selector(openBrain), "o"),
-                                     ("Personal Brain", #selector(home), "1"),
-                                     ("Coding Workspace", #selector(coding), "2"),
-                                     ("Add Coding Project…", #selector(openProject), ""),
+                                     ("Knowledge", #selector(home), "1"),
+                                     ("Work", #selector(coding), "2"),
+                                     ("New Session", #selector(newSession), "n"),
+                                     ("New Project…", #selector(openProject), ""),
                                      ("Open in Browser", #selector(browser), "b")] {
             let item = file.submenu?.addItem(withTitle: title, action: action, keyEquivalent: key)
             item?.target = self
@@ -120,6 +128,7 @@ final class Okbrain: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
 
     @objc private func home() { navigate("home") }
     @objc private func coding() { navigate("coding") }
+    @objc private func newSession() { navigate("coding") }
     @objc private func openProject() {
         let panel = NSOpenPanel()
         panel.title = "Choose a Coding Project Folder"

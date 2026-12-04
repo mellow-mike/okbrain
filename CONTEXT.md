@@ -6,6 +6,8 @@ The Decisions Log records the evolution of the design.
 
 ## Product boundaries
 
+The local browser and Mac app share one responsive shell (`src/gui/shell.js`, `src/gui/shell.css`) with a **Knowledge | Work** workspace switch, a collapsible 260 px sidebar (drawer below 800 px), a five-item Knowledge sidebar plus a **More** popover, a Settings sidebar mode, a command palette popover combobox (`Cmd/Ctrl+K`), a resizable right pane that hosts the keyboard shortcuts sheet (`Cmd/Ctrl+/`) and overlays at 800–1199 px or opens as a full-screen sheet below 800 px, a single SVG icon helper (`src/gui/icons.js`), and an on-demand route loader (`src/gui/loader.js`). A five-step full-window setup flow at `#setup` (`src/gui/setup.js`) uses owner-only `GET/POST /api/setup`, `GET /api/setup/folders`, and `/api/github-token` routes alongside `/api/brains`, `/api/provider-keys`, `/api/plan/*`, and `/api/coding/projects`. The per-user fine-grained GitHub token lives in a private SQLite store (`dataDir()/github/token.sqlite`, 0600 on Unix), is never echoed back to callers or passed to coding agents, and is also manageable in **Settings → Connections** (per-project tokens keep precedence). On macOS, brand-new launches default to `~/okbrain` and open `#setup`, while existing saved folders and legacy `Application Support/okbrain/Brain` bundles keep opening. `scripts/measure-interface.ts` measures static and runtime Chromium budgets against the compiled `bin/okb`.
+
 The personal brain stores canonical knowledge in open Markdown and YAML. OKF
 v0.2 remains the interchange baseline and its reference bundle verifies
 compatibility. Product-specific fields and concepts can evolve alongside it.
@@ -1380,6 +1382,7 @@ the agent handles it:
 Append-only record of decisions and resolved questions (newest first). Keep the
 sections above as current truth; this log says *why/when*.
 
+- 2026-12-04 — **Shared shell, non-blocking route transitions, eager `marked.js`, and owner-only `#setup`.** Phase 2 replaces the separate 52 px workspace rail with one collapsible sidebar containing the **Knowledge | Work** switch, five primary Knowledge items, a **More** popover, and Settings/Theme controls at the bottom, plus a popover combobox palette (`Cmd/Ctrl+K`) and a resizable right pane for shortcuts (`Cmd/Ctrl+/`). Route switches dropped `document.startViewTransition` in favor of a 150 ms non-blocking CSS fade (cut from 453 ms median to 15 ms median with zero swallowed input). On-demand loading defers Cytoscape, Work, Sources, Accounts, MCP/Advanced Settings, Focused Map, Computation, and Setup; `marked.js` stays eager because measured Home startup scripts are 354 KB (well under the 400 KB budget) and eager Markdown avoids loading flicker on notes and Ask. Replacing chrome Unicode symbols with `src/gui/icons.js` eliminated the 76.6 KB `RecursiveSans-VF.woff2` fallback download on Home. `GET /api/setup` sets `shouldOpen` only when setup is `in_progress` or no brain directory exists, so unfinished setups resume across restarts while explicit `okb serve --bundle` invocations still open Home directly.
 - 2026-12-04 — **The agent core runs from the CLI first, and approvals wait
   inside the tool hook.** Phase 1 builds the agent with no interface. A
   pending approval is a record in the session's transcript, and the

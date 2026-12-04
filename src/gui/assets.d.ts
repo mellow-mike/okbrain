@@ -60,6 +60,22 @@ declare module "*/computation.js" {
   const text: string;
   export default text;
 }
+declare module "*/icons.js" {
+  const text: string;
+  export default text;
+}
+declare module "*/loader.js" {
+  const text: string;
+  export default text;
+}
+declare module "*/shell.js" {
+  const text: string;
+  export default text;
+}
+declare module "*/setup.js" {
+  const text: string;
+  export default text;
+}
 // `with { type: "file" }`: a path — on disk in dev, in the binary once compiled.
 declare module "*.woff2" {
   const path: string;

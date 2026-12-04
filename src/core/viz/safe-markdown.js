@@ -58,7 +58,15 @@
     return function (markdown) { return md.parse(String(markdown == null ? '' : markdown)); };
   }
 
-  global.okbMarkdown = build(global.marked.Marked);
+  var compiled = global.marked && global.marked.Marked ? build(global.marked.Marked) : null;
+  global.okbMarkdown = function (markdown) {
+    if (!compiled) {
+      if (!global.marked || !global.marked.Marked)
+        throw new Error("Markdown renderer is still loading.");
+      compiled = build(global.marked.Marked);
+    }
+    return compiled(markdown);
+  };
   // Exported for the unit tests, which load this file outside a browser.
   global.okbSafeUrl = safeUrl;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

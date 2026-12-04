@@ -12,6 +12,9 @@
 // touch an operations.ts binding at module top level (ESM cycle).
 
 import { existsSync, realpathSync, statSync } from "node:fs";
+import { basename } from "node:path";
+import { checkUserGitHubToken, listUserGitHubBranches, listUserGitHubRepos, savedUserGitHubToken, setUserGitHubToken, UserGitHubTokenError, userGitHubTokenStatus, validateGitHubRepositorySlug } from "./core/github-token.ts";
+import { checkSetupProviderKey, configureSetupBrain, getSetupState, listSetupFolders, probeLocalAiServers, saveSetupProgress, SetupError, type SetupOptions } from "./core/setup.ts";
 import { BrowserPlanInputError, createBrowserPlan, type BrowserPlan, type PlanConversation } from "./core/ai/browser-plan.ts";
 import type { PlanOptions } from "./core/ai/chatgpt-plan.ts";
 import { providerKeyStatus, setProviderKey } from "./core/ai/local-keys.ts";
@@ -97,6 +100,12 @@ import guiKnowledgeJs from "./gui/knowledge.js" with { type: "text" };
 import guiKnowledgeCss from "./gui/knowledge.css" with { type: "text" };
 import indexHtmlAsset from "./gui/index.html" with { type: "text" };
 import guiStyleCss from "./gui/style.css" with { type: "text" };
+import guiIconsJs from "./gui/icons.js" with { type: "text" };
+import guiLoaderJs from "./gui/loader.js" with { type: "text" };
+import guiShellJs from "./gui/shell.js" with { type: "text" };
+import guiShellCss from "./gui/shell.css" with { type: "text" };
+import guiSetupJs from "./gui/setup.js" with { type: "text" };
+import guiSetupCss from "./gui/setup.css" with { type: "text" };
 
 // Bun's wildcard HTML declaration describes its HTML loader. The explicit
 // text loader used here returns the original asset even in compiled builds.
@@ -139,6 +148,12 @@ const GUI_ASSETS: Record<string, readonly [string | Blob, string]> = {
   "/gui/marked.js": [markedJs, JS],
   "/gui/safe-markdown.js": [safeMarkdownJs, JS],
   "/gui/render.js": [renderJs, JS],
+  "/gui/icons.js": [guiIconsJs, JS],
+  "/gui/loader.js": [guiLoaderJs, JS],
+  "/gui/shell.js": [guiShellJs, JS],
+  "/gui/shell.css": [guiShellCss, CSS],
+  "/gui/setup.js": [guiSetupJs, JS],
+  "/gui/setup.css": [guiSetupCss, CSS],
   ...Object.fromEntries(fontAssets),
 };
 
@@ -160,6 +175,7 @@ export interface ApiOptions {
   notion?: NotionSourceOptions;
   liveSources?: LiveSourcesOptions;
   maintenance?: Pick<MaintenanceSchedulerOptions, "now" | "path" | "intervalMs">;
+  setup?: SetupOptions;
 }
 
 export interface ApiServer {
@@ -280,6 +296,8 @@ interface ServeState {
   readonly: boolean;
   plan?: BrowserPlan;
   askDrafts?: AskDraftReceipts;
+  setup?: SetupOptions;
+  codingStateDir?: string;
 }
 
 /** The bundle a request addresses: the served one, or a named brain mount. */
@@ -509,6 +527,195 @@ async function managedMcpRequest(req: Request, opts: ServeState, scope: Scope, c
   } catch (error) {
     const status = error instanceof ManagedMcpHttpError ? error.status : error instanceof UploadTooLarge ? 413 : 500;
     return json(status, status === 500 ? { error: "Could not change the MCP HTTP listener." } : errBody(error), headers);
+  }
+}
+
+function codingProviderAlias(name: string | null): string | null {
+  if (!name) return null;
+  if (name === "gemini") return "google";
+  return name;
+}
+
+async function setupRequest(req: Request, url: URL, opts: ServeState, scope: Scope, cors: Hdrs): Promise<Response> {
+  const headers = { ...cors, "cache-control": "no-store" };
+  if (!tokenMatches(req.headers.get("x-okb-token"), opts.token))
+    return json(401, { error: "missing or invalid local app token" }, headers);
+  if (req.headers.has("origin") && !cors["access-control-allow-origin"])
+    return json(403, { error: "Setup requests must come from the local app." }, headers);
+  try {
+    if (req.method === "GET" && url.pathname === "/api/setup/folders") {
+      return json(200, { result: listSetupFolders(url.searchParams.get("path"), opts.setup?.home) }, headers);
+    }
+    if (req.method === "GET" && url.pathname === "/api/setup") {
+      let planStatus: { connected: boolean; account?: string | null; email?: string | null } | undefined;
+      if (opts.plan) {
+        try { planStatus = await opts.plan.status(); } catch { /* ignore unavailable plan status */ }
+      }
+      let projects: Array<{ id: string; title: string }> = [];
+      if (opts.coding && existsSync(codingProjectCatalogPath(opts.codingStateDir))) {
+        try {
+          const listing = await opts.coding().dispatch("GET", "/projects", {}, true, null, scope.readonly, () => false);
+          if (Array.isArray(listing)) projects = listing.map(({ id, title }: { id: string; title: string }) => ({ id, title }));
+        } catch { /* Leave project readiness empty if catalog cannot be read. */ }
+      }
+      const state = getSetupState({
+        bundle: scope.bundle,
+        brain: scope.brain ?? scope.servedBrain ?? null,
+        readonly: opts.readonly || scope.readonly,
+        planStatus,
+        projects,
+        home: opts.setup?.home,
+      });
+      return json(200, { result: state }, headers);
+    }
+    if (req.method !== "POST" || url.pathname !== "/api/setup")
+      return json(405, { error: "Method not allowed." }, headers);
+    if (req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+      return json(415, { error: "Send a JSON object." }, headers);
+    const raw = await readUpload(req, 16 * 1024, "Setup request exceeds 16 KiB.");
+    let parsed: unknown;
+    try { parsed = JSON.parse(raw.toString("utf8")); } catch { parsed = null; }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return json(400, { error: "Send a JSON object." }, headers);
+    const body = parsed as Record<string, unknown>;
+    const action = body.action;
+    if (action === "check-key") {
+      return json(200, { result: await checkSetupProviderKey(body.provider, body.key, opts.setup?.fetch) }, headers);
+    }
+    if (action === "probe-local") {
+      return json(200, { result: await probeLocalAiServers(opts.setup?.fetch) }, headers);
+    }
+    const current = scopeOf(req, url, opts);
+    const isReadonly = opts.readonly || current.readonly;
+    if (isReadonly)
+      return json(403, { error: "Open a writable brain to change setup settings." }, headers);
+    if (action === "progress") {
+      const status = body.status;
+      if (status !== "in_progress" && status !== "completed" && status !== "skipped")
+        return json(400, { error: "Choose a valid setup status." }, headers);
+      return json(200, { result: saveSetupProgress({ status, step: body.step }) }, headers);
+    }
+    if (action === "brain") {
+      const result = configureSetupBrain({ mode: body.mode, path: body.path, name: body.name }, opts.setup?.home);
+      return json(200, { result }, headers);
+    }
+    if (action === "project") {
+      if (!opts.coding) return json(404, { error: "Coding projects are unavailable." }, headers);
+      const canWrite = () => {
+        try {
+          const latest = scopeOf(req, url, opts);
+          return !opts.readonly && !latest.readonly && latest.bundle === current.bundle;
+        } catch { return false; }
+      };
+      const controller = opts.coding();
+      let workspace: string;
+      let title: string;
+      if (body.source === "github") {
+        let repoUrl: string;
+        if (typeof body.repository === "string" && body.repository.trim()) {
+          const slug = validateGitHubRepositorySlug(body.repository);
+          repoUrl = `https://github.com/${slug}`;
+          title = slug;
+        } else if (typeof body.url === "string" && body.url.trim()) {
+          repoUrl = body.url.trim();
+          title = repoUrl.replace(/^https:\/\/github\.com\//i, "").replace(/\.git$/i, "").replace(/\/$/, "");
+        } else {
+          return json(400, { error: "Choose a GitHub repository or enter its URL." }, headers);
+        }
+        const branch = typeof body.branch === "string" && body.branch.trim() ? body.branch.trim() : "main";
+        const savedToken = savedUserGitHubToken();
+        const checkoutBody: Record<string, unknown> = { url: repoUrl, branch };
+        if (savedToken?.token && savedToken.login) {
+          checkoutBody.login = savedToken.login;
+          checkoutBody.token = savedToken.token;
+        }
+        const checkout = await controller.dispatch("POST", "/github-checkouts", checkoutBody, true, null, false, canWrite) as {
+          workspace: string; repository: string;
+        };
+        workspace = checkout.workspace;
+        title = checkout.repository || title;
+      } else if (body.source === "local") {
+        if (typeof body.workspace !== "string" || !body.workspace.trim())
+          return json(400, { error: "Choose a local project folder." }, headers);
+        workspace = body.workspace.trim();
+        title = typeof body.title === "string" && body.title.trim() ? body.title.trim() : basename(workspace) || "Project";
+      } else {
+        return json(400, { error: "Choose a GitHub or local project source." }, headers);
+      }
+      const catalogInfo = await controller.dispatch("GET", "/models", {}, true, null, false, () => false);
+      const catalog = Array.isArray(catalogInfo)
+        ? (catalogInfo as Array<{ provider: string; models: Array<{ id: string }> }>)
+        : [];
+      const cfg = loadConfig();
+      const preferredProvider = codingProviderAlias(cfg.ai?.provider ?? null);
+      const preferredEntry = catalog.find((entry) => entry.provider === preferredProvider && entry.models.length > 0)
+        ?? catalog.find((entry) => entry.models.length > 0);
+      if (!preferredEntry || !preferredEntry.models[0])
+        return json(409, { error: "No coding models are available to register this project." }, headers);
+      const modelId = preferredEntry.models.some((m) => m.id === cfg.ai?.model) ? cfg.ai!.model! : preferredEntry.models[0].id;
+      const project = await controller.dispatch("POST", "/projects", {
+        title, workspace, scopes: ["."], provider: preferredEntry.provider, model: modelId,
+      }, true, null, false, canWrite);
+      return json(200, { result: project }, headers);
+    }
+    return json(400, { error: "Unknown setup action." }, headers);
+  } catch (error) {
+    if (error instanceof SetupError) return json(error.status, errBody(error), headers);
+    if (error instanceof UserGitHubTokenError) return json(error.status, errBody(error), headers);
+    if (error instanceof ProjectControlError) return json(error.status, errBody(error), headers);
+    if (error instanceof UploadTooLarge) return json(413, errBody(error), headers);
+    if (error instanceof ConfigError) return json(400, errBody(error), headers);
+    return json(500, { error: "Could not complete this setup request." }, headers);
+  }
+}
+
+async function githubTokenRequest(req: Request, url: URL, opts: ServeState, cors: Hdrs): Promise<Response> {
+  const headers = { ...cors, "cache-control": "no-store" };
+  if (!tokenMatches(req.headers.get("x-okb-token"), opts.token))
+    return json(401, { error: "missing or invalid local app token" }, headers);
+  if (req.headers.has("origin") && !cors["access-control-allow-origin"])
+    return json(403, { error: "GitHub token requests must come from the local app." }, headers);
+  try {
+    if (req.method === "GET" && url.pathname === "/api/github-token") {
+      return json(200, { result: userGitHubTokenStatus() }, headers);
+    }
+    if (req.method === "GET" && url.pathname === "/api/github-token/repos") {
+      return json(200, { result: await listUserGitHubRepos(opts.setup?.fetch) }, headers);
+    }
+    if (req.method === "GET" && url.pathname === "/api/github-token/branches") {
+      return json(200, { result: await listUserGitHubBranches(url.searchParams.get("repo"), opts.setup?.fetch) }, headers);
+    }
+    if (req.method !== "POST" || url.pathname !== "/api/github-token")
+      return json(405, { error: "Method not allowed." }, headers);
+    if (req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+      return json(415, { error: "Send a JSON object." }, headers);
+    const current = scopeOf(req, url, opts);
+    if (opts.readonly || current.readonly)
+      return json(403, { error: "Open a writable brain to change the saved GitHub token." }, headers);
+    const raw = await readUpload(req, 4096, "GitHub token request exceeds 4 KiB.");
+    let parsed: unknown;
+    try { parsed = JSON.parse(raw.toString("utf8")); } catch { parsed = null; }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return json(400, { error: "Send a JSON object." }, headers);
+    const body = parsed as Record<string, unknown>;
+    if (body.action === "remove") {
+      return json(200, { result: setUserGitHubToken(null) }, headers);
+    }
+    if (body.action === "save") {
+      const checked = await checkUserGitHubToken(body.token, opts.setup?.fetch);
+      setUserGitHubToken(body.token, checked.login);
+      return json(200, { result: { saved: true, ...checked } }, headers);
+    }
+    if (body.action === "check") {
+      const checked = await checkUserGitHubToken(body.token, opts.setup?.fetch);
+      return json(200, { result: checked }, headers);
+    }
+    return json(400, { error: "Choose save, check, or remove." }, headers);
+  } catch (error) {
+    if (error instanceof UserGitHubTokenError) return json(error.status, errBody(error), headers);
+    if (error instanceof UploadTooLarge) return json(413, errBody(error), headers);
+    if (error instanceof ConfigError) return json(400, errBody(error), headers);
+    return json(409, { error: "Could not use the local GitHub token store." }, headers);
   }
 }
 
@@ -1292,7 +1499,12 @@ export async function handleRequest(req: Request, opts: ServeState): Promise<Res
     return askStream(req, url, scope, cors ?? {}, opts.askDrafts, () => scopeOf(req, url, opts));
   }
 
-  if ((url.pathname.startsWith("/api/plan/") && opts.plan) || url.pathname === "/api/provider-keys") {
+  if (url.pathname === "/api/setup" || url.pathname === "/api/setup/folders")
+    return setupRequest(req, url, opts, scope, cors ?? {});
+  if (url.pathname === "/api/github-token" || url.pathname === "/api/github-token/repos" || url.pathname === "/api/github-token/branches")
+    return githubTokenRequest(req, url, opts, cors ?? {});
+
+    if ((url.pathname.startsWith("/api/plan/") && opts.plan) || url.pathname === "/api/provider-keys") {
     if (!tokenMatches(req.headers.get("x-okb-token"), opts.token))
       return json(401, { error: "missing or invalid local app token" }, cors);
     if (req.headers.has("origin") && !cors) return json(403, { error: "Requests must come from the local app." });
@@ -1439,6 +1651,7 @@ export function createApiServer(opts: ApiOptions): ApiServer {
         if (path === "/api/coding/agent/events") listener.timeout(req, 0);
         if (path === "/api/op/sync" || path === "/api/op/sync_recovery") listener.timeout(req, 260);
         if (path === "/api/brains" && req.method === "POST") listener.timeout(req, 150);
+        if (path === "/api/setup" && req.method === "POST") listener.timeout(req, 150);
         return handleRequest(req, state);
       },
     });
@@ -1468,7 +1681,7 @@ export function createApiServer(opts: ApiOptions): ApiServer {
   }
   const port = server.port!;
   state = { bundle, servedBrain: opts.servedBrain, watches, maintenance, maintenanceAllowed,
-    port, token, readonly, plan, askDrafts, coding, standalone, agent, team, notion, liveSources, mcp };
+    port, token, readonly, plan, askDrafts, coding, standalone, agent, team, notion, liveSources, mcp, setup: opts.setup, codingStateDir: opts.coding?.stateDir };
   if (!readonly) maintenance.start();
   if (!readonly && existsSync(codingProjectCatalogPath(opts.coding?.stateDir))) {
     try { coding(); } catch { /* Leave personal routes available. The Coding API reports catalog errors. */ }

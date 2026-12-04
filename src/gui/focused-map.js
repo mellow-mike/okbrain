@@ -1,7 +1,7 @@
 /* global api, view, STATUS, BRAIN, stale, buildLocalIndex, esc, errorBox, conceptLink, graphHref */
 'use strict';
 
-function mapHref(id) { return '#map/' + encodeURIComponent(id); }
+if (typeof window.mapHref !== 'function') window.mapHref = function (id) { return '#map/' + encodeURIComponent(id); };
 
 function renderFocusedMap(id, seq) {
   var brain = BRAIN;

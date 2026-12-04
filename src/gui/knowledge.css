@@ -58,6 +58,7 @@
 .knowledge-navigation-title h2 { font-size: 14px; line-height: 1.3; margin: 0; }
 .knowledge-navigation .knowledge-new { padding: 2px 7px; font-size: 16px; line-height: 22px; border: 1px solid var(--line); }
 .knowledge-navigation .knowledge-section-title h3 { margin: 0; }
+.knowledge-navigation .knowledge-section-title a { display: inline-flex; align-items: center; min-height: 24px; }
 .knowledge-section-title { padding: 8px 4px 6px; }
 .knowledge-section-title a { font-size: 11px; }
 .knowledge-conversations { margin-top: 8px; padding-top: 4px; border-top: 1px solid var(--line); }

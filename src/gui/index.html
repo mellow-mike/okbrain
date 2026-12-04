@@ -6,71 +6,120 @@
 <title>okbrain</title>
 <link rel="stylesheet" href="/gui/tokens.css">
 <link rel="stylesheet" href="/gui/style.css">
-<link rel="stylesheet" href="/gui/coding.css">
 <link rel="stylesheet" href="/gui/knowledge.css">
+<link rel="stylesheet" href="/gui/shell.css">
 <script src="/gui/okb.js"></script>
 <script>Okb.theme.restore();</script>
 </head>
 <body class="app">
 <a class="skip-link" href="#view">Skip to content</a>
-<nav class="workspace-rail" aria-label="Workspaces">
-  <a class="workspace-mark" href="#home" aria-label="okbrain home">ok</a>
-  <a href="#home" data-workspace="knowledge" aria-label="Knowledge" title="Knowledge"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg></a>
-  <a href="#coding" data-workspace="work" aria-label="Work" title="Work"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 7 5 5-5 5m8 0h8"/></svg></a>
-  <div class="workspace-utilities">
-    <a href="#stats" data-workspace="activity" aria-label="Activity" title="Activity"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13h4l3-7 4 12 3-5h4"/></svg></a>
-    <a href="#settings" data-workspace="settings" aria-label="Workspace settings" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></svg></a>
-    <button id="workspace-menu" type="button" aria-label="Expand navigation" aria-controls="workspace-links" aria-expanded="false" title="Navigation"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+
+<nav id="nav" class="shell-sidebar" aria-label="okbrain">
+  <div id="shell-switch-row" class="shell-sidebar-top">
+    <div class="workspace-switch" role="navigation" aria-label="Workspaces">
+      <a href="#home" data-workspace="knowledge">Knowledge</a>
+      <a href="#coding" data-workspace="work">Work</a>
+    </div>
+    <button id="shell-collapse-sidebar" class="shell-icon-btn" type="button" aria-label="Collapse sidebar" title="Collapse sidebar" data-okb-icon="sidebar-collapse"></button>
   </div>
-</nav>
-<nav id="nav" aria-label="okbrain">
-  <div class="brand"><a href="#home"><strong>okbrain</strong></a><span id="nav-brain"></span></div>
-  <select id="brain" title="brain mount" hidden></select>
-  <form id="qs" class="qs" role="search"><input id="qs-in" type="search" placeholder="Search…  ( / )" aria-label="search the brain"></form>
-  <div id="workspace-links" class="links">
-    <div class="group">Knowledge</div>
-    <a href="#home">Home</a>
-    <a href="#ask">Ask</a>
-    <a href="#browse">Library</a>
-    <a href="#sources">Sources</a>
-    <a href="#search">Search</a>
-    <a href="#graph">Graph</a>
-    <a href="#map">Focused map</a>
-    <div class="group">Notes</div>
-    <a href="#review">Review</a>
-    <a href="#inbox">Inbox</a>
-    <a href="#add">Add</a>
-    <a href="#edit" data-nav="edit">New concept</a>
-    <a href="#claims">Claims</a>
-    <a href="#coding">Coding</a>
-    <div class="group">System</div>
-    <a href="#stats">Stats</a>
-    <a href="#settings">Settings</a>
-    <a href="#accounts">Accounts</a>
+
+  <div id="shell-brain-row" class="shell-brain-row">
+    <span id="nav-brain"></span>
+    <select id="brain" title="brain mount" hidden></select>
   </div>
+
+  <form id="qs" class="qs" role="search">
+    <input id="qs-in" type="search" placeholder="Search ( / )" aria-label="search the brain">
+  </form>
+
+  <div id="shell-knowledge-nav" class="shell-nav-list">
+    <a href="#edit" data-nav="edit" class="shell-new-action"><span data-okb-icon="plus"></span><span>New note</span></a>
+    <a href="#home"><span data-okb-icon="home"></span><span>Home</span></a>
+    <a href="#ask"><span data-okb-icon="ask"></span><span>Ask</span></a>
+    <a href="#browse"><span data-okb-icon="library"></span><span>Library</span></a>
+    <a href="#add"><span data-okb-icon="add"></span><span>Add</span></a>
+  </div>
+
+  <div id="shell-work-nav" class="shell-nav-list" hidden>
+    <a href="#coding" data-nav="coding" class="shell-new-action"><span data-okb-icon="plus"></span><span>New session</span></a>
+    <a href="#coding/standalone"><span data-okb-icon="terminal"></span><span>Quick sessions</span></a>
+  </div>
+
+  <div id="shell-settings-nav" class="shell-settings-nav" role="navigation" aria-label="Settings navigation" hidden>
+    <a id="shell-settings-back" class="shell-settings-back" href="#home">Back to Knowledge</a>
+    <div class="shell-settings-label">Settings</div>
+    <div id="shell-settings-links" class="shell-nav-list"></div>
+  </div>
+
   <div class="foot">
-    <button id="theme" title="toggle light/dark" type="button"></button>
+    <div class="shell-foot-actions">
+      <a id="shell-settings-link" href="#settings"><span data-okb-icon="settings"></span><span>Settings</span></a>
+      <button id="shell-more-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="more-menu"><span data-okb-icon="more"></span><span>More</span></button>
+      <button id="theme" title="Toggle light and dark theme" aria-label="Switch theme" type="button"></button>
+    </div>
     <div id="nav-status"></div>
   </div>
 </nav>
-<main id="view" tabindex="-1"></main>
+
+<div id="main-wrap">
+  <header class="shell-bar">
+    <button id="shell-drawer-toggle" class="shell-bar-btn shell-bar-mobile-only" type="button" aria-label="Open navigation" aria-controls="nav" aria-expanded="false" data-okb-icon="menu"></button>
+    <button id="shell-expand-sidebar" class="shell-bar-btn shell-bar-expand" type="button" aria-label="Expand sidebar" aria-controls="nav" aria-expanded="false" title="Expand sidebar" data-okb-icon="sidebar-expand"></button>
+    <span id="shell-bar-title" class="shell-bar-title">okbrain</span>
+    <button id="shell-palette-btn" class="shell-bar-btn" type="button" aria-label="Command palette" title="Command palette (Cmd/Ctrl+K)" data-okb-icon="search"></button>
+    <button id="shell-pane-toggle" class="shell-bar-btn" type="button" aria-label="Keyboard shortcuts" aria-controls="right-pane" aria-expanded="false" title="Keyboard shortcuts (Cmd/Ctrl+/)" data-okb-icon="panel-right"></button>
+  </header>
+  <main id="view" tabindex="-1"></main>
+</div>
+
+<aside id="right-pane" class="shell-pane" aria-label="Inspector pane" hidden>
+  <div id="shell-pane-resizer" class="shell-pane-resizer" role="separator" aria-orientation="vertical" aria-label="Resize right pane" tabindex="0"></div>
+  <header class="shell-pane-header">
+    <button id="shell-pane-back" class="shell-pane-back" type="button"><span data-okb-icon="arrow-left"></span><span>Back</span></button>
+    <h2 id="shell-pane-title" class="shell-pane-title">Details</h2>
+    <button id="shell-pane-close" class="shell-icon-btn shell-pane-close" type="button" aria-label="Close pane" data-okb-icon="close"></button>
+  </header>
+  <div id="shell-pane-body" class="shell-pane-body"></div>
+</aside>
+
+<div id="more-menu" class="shell-popover" role="menu" aria-label="More views" hidden>
+  <a role="menuitem" href="#review">Review</a>
+  <a role="menuitem" href="#inbox">Inbox</a>
+  <a role="menuitem" href="#search">Search</a>
+  <a role="menuitem" href="#graph">Graph</a>
+  <a role="menuitem" href="#map">Focused map</a>
+  <a role="menuitem" href="#sources">Sources</a>
+  <a role="menuitem" href="#claims">Claims</a>
+  <a role="menuitem" href="#stats">Activity</a>
+  <a role="menuitem" href="#accounts">Accounts</a>
+  <a role="menuitem" href="#settings/exports">Export</a>
+  <a role="menuitem" href="#setup">Setup</a>
+  <hr>
+  <button role="menuitem" type="button" data-shell-action="palette"><span>Command palette</span><span class="shell-popover-hint">Cmd/Ctrl+K</span></button>
+  <button role="menuitem" type="button" data-shell-action="shortcuts"><span>Keyboard shortcuts</span><span class="shell-popover-hint">Cmd/Ctrl+/</span></button>
+</div>
+
+<div id="shell-backdrop" class="shell-backdrop" hidden></div>
+
+<div id="shell-palette" class="shell-palette" hidden>
+  <div class="shell-palette-head">
+    <span data-okb-icon="search"></span>
+    <input id="shell-palette-input" type="text" role="combobox" aria-label="Command palette" aria-autocomplete="list" aria-expanded="false" aria-controls="shell-palette-list" placeholder="Type a command, route, session, or note...">
+  </div>
+  <div id="shell-palette-list" class="shell-palette-list" role="listbox" aria-label="Command palette results"></div>
+  <div class="shell-palette-foot">
+    <span id="shell-palette-status"></span>
+    <span>Esc to close</span>
+  </div>
+</div>
+
 <script>window.OKB_TOKEN = "__OKB_TOKEN__";</script>
-<script src="/gui/cytoscape.js"></script>
 <script src="/gui/marked.js"></script>
 <script src="/gui/safe-markdown.js"></script>
 <script src="/gui/render.js"></script>
-<script src="/gui/graph-view.js"></script>
-<script src="/gui/github.js"></script>
-<script src="/gui/notion.js"></script>
-<script src="/gui/live-sources.js"></script>
-<script src="/gui/coding.js"></script>
-<script src="/gui/coding-standalone.js"></script>
-<script src="/gui/coding-evaluation.js"></script>
-<script src="/gui/accounts.js"></script>
-<script src="/gui/focused-map.js"></script>
-<script src="/gui/mcp-settings.js"></script>
-<script src="/gui/computation.js"></script>
-<script src="/gui/advanced-settings.js"></script>
+<script src="/gui/icons.js"></script>
+<script src="/gui/loader.js"></script>
+<script src="/gui/shell.js"></script>
 <script src="/gui/knowledge.js"></script>
 <script src="/gui/app.js"></script>
 </body>
