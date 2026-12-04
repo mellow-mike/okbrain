@@ -20,7 +20,7 @@
     },
     'work-more': {
       styles: ['/gui/coding.css'],
-      scripts: ['/gui/github.js', '/gui/coding-evaluation.js', '/gui/coding-standalone.js', '/gui/work-more.js'],
+      scripts: ['/gui/github.js', '/gui/coding-evaluation.js', '/gui/coding-standalone.js', '/gui/coding-preview.js', '/gui/work-more.js'],
       ready: function () { return Boolean(window.okbWorkMore); },
     },
     sources: {
