@@ -127,11 +127,15 @@ export async function runCli(argv: string[], io: Io = defaultIo): Promise<number
     io.out((json ? JSON.stringify({ version: VERSION }) : `okb ${VERSION}`) + "\n");
     return 0;
   }
-  // Two-word commands ("review done", "inbox read") win over a one-word op
-  // reading the second word as a positional.
-  let op = operations.find((o) => o.cliName === `${cmd} ${rest[0]}`);
-  if (op) rest.shift();
-  else op = operations.find((o) => o.cliName === cmd);
+  // Longer commands ("code agent approve", then "review done") win over a
+  // shorter op reading the next word as a positional.
+  let op = operations.find((o) => o.cliName === `${cmd} ${rest[0]} ${rest[1]}`);
+  if (op) rest.splice(0, 2);
+  else {
+    op = operations.find((o) => o.cliName === `${cmd} ${rest[0]}`);
+    if (op) rest.shift();
+    else op = operations.find((o) => o.cliName === cmd);
+  }
   if (!op) {
     io.err(`unknown command: ${cmd} (see \`okb help\`)\n`);
     return 2;
@@ -149,7 +153,7 @@ export async function runCli(argv: string[], io: Io = defaultIo): Promise<number
     if (a.startsWith("--")) {
       const spec = op.params.find((s) => `--${s.name}` === a);
       if (!spec) {
-        io.err(`unknown option ${a} for ${cmd} (see \`okb help ${cmd}\`)\n`);
+        io.err(`unknown option ${a} for ${op.cliName} (see \`okb help ${op.cliName}\`)\n`);
         return 2;
       }
       if (spec.type === "boolean") raw[spec.name] = true;

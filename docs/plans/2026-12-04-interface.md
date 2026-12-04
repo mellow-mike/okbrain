@@ -124,6 +124,8 @@ still change at sign-off.
 10. **Consent waits for the first task.** Setup does not show the consent
     screen. A new provider, model, or folder list, or a looser command policy,
     shows it again with the change marked. A stricter policy applies at once.
+    Every session follows the project's consent as it is now, including a
+    running one.
 11. **"Review my last change" needs no command.** The read-only map tools
     gain one more: the last commit's summary and patch, read with an
     argument-array `git` call and a bounded output.
@@ -1381,7 +1383,7 @@ Phase 1 builds this with no interface, in new files under
 
 **Isolated copies.** Each session runs `git worktree add -b okb/<slug>` from
 the checkout's current commit into per-user application data
-(`coding/<project>/worktrees/<session>`), and that folder is the
+(`coding/agent/<project>/worktrees/<session>`), and that folder is the
 conversation's `cwd`. The session records its base commit. Changes come from
 the worktree's own index, so the user's index is untouched. Archive keeps the
 worktree. Delete removes the worktree and its branch.
@@ -1403,11 +1405,15 @@ project's policy.
 - Ask before commands, the default: the hook writes a pending approval with
   the command, folder, reason, and tool call ID to a durable document in the
   conversation, as example 27 keeps `app.plan`. It then waits for the
-  decision. **Allow once** runs it. **Always allow for this project** also
-  saves the exact command in the project's settings. **Deny** returns the
-  note as the tool result.
-- Allow approved commands: an exact match runs. Anything else asks. An
-  approved check still runs project code that the agent can edit, on the
+  decision. The approval is keyed to Pi's tool task, which survives a
+  restart, so a provider that reuses call IDs cannot run a new command under
+  an earlier answer. **Allow once** runs it. **Always allow for this project** also
+  saves the exact command in the project's settings, and a saved command runs
+  without asking under this policy and the next. **Deny** returns the note as
+  the tool result.
+- Allow approved commands: a saved command, or a test, type check, or lint
+  check the map import recorded, runs on an exact match. Anything else asks.
+  An approved check still runs project code that the agent can edit, on the
   host, and the consent screen says so.
 - Automatic: offered only when the Docker worker is configured. Each command
   runs in the worker image with only this worktree mounted read-write, plus
@@ -1418,9 +1424,11 @@ project's policy.
 
 Edits need no approval, because they land only in the isolated copy. A
 restart re-runs the hook, which finds the pending record and shows the same
-prompt again. Phase 1 confirms that a hook may wait for a long time. If it
-cannot, the hook ends the turn with a "needs approval" result and the
-decision resumes the run as a follow-up.
+prompt again. Phase 1 confirmed that a hook may wait for a long time. Closing
+the harness while the hook waits ends that attempt without a write, so the
+CLI exits with the approval pending, and the next process runs the hook
+again, finds the answered record, and continues. Until the container worker
+is connected, the Automatic policy is refused with that reason.
 
 **Scrubbed shell.** `bash` runs with `inheritEnv: false` and an allowlisted
 environment: `PATH`, `LANG` and `LC_*`, `TERM`, `SHELL`, `USER`, `LOGNAME`, a
@@ -1448,8 +1456,10 @@ resumed run does not repeat it.
 `localOnly`, so MCP and API discovery never list it. The CLI drives it, and
 tests drive it with the faux provider through a Bun preload, so the shipped
 binary has no provider switch. The app uses new owner-only project routes for
-start, message, approval, abort, diff, discard, apply, and publish. Team
-tokens and MCP callers are refused, and tests cover both.
+start, message, approval, abort, diff, discard, apply, and publish. Phase 1
+adds every route but apply and publish under `/api/coding/agent/`, which
+needs the `x-okb-token` header. Apply and publish come with the Work
+interface. Team tokens and MCP callers are refused, and tests cover both.
 
 **Event stream.** An owner-only `GET` route relays `watchEvents` batches as
 server-sent events for one open session. On reconnect it sends a fresh

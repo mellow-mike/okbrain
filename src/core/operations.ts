@@ -18,6 +18,9 @@ import { focusedMap, MAP_SOURCES } from "./graph/focus.ts";
 import { openInBrowser } from "./browser.ts";
 import { changeBrainMount, restoreBrainMount } from "./brain-mounts.ts";
 import type { CodingSessionResult, CodingSessionStatusResult } from "./coding/durable.ts";
+import type { AgentRunResult, AgentRuntime, AgentSessionSummary } from "./coding/agent/runtime.ts";
+import { agentRunExitCode, agentRunFooter, agentStreamPrinter, renderAgentChanges, renderAgentRun, renderAgentSessions } from "./coding/agent/render.ts";
+import type { CopyChanges } from "./coding/agent/worktree.ts";
 import { CodingProjectProfileError, parseCodingProjectProfile } from "./coding/project-profile.ts";
 import type { RepositoryContextManifest, RepositoryContextSelection, RepositoryContextOptions } from "./coding/repository-context.ts";
 import type { AtlasContext } from "./coding/atlas/context.ts";
@@ -264,6 +267,97 @@ function renderRepositoryContext(manifest: RepositoryContextManifest, excerpts?:
 
 const pathList = (value: unknown): string[] | undefined =>
   typeof value === "string" ? value.split(",").map((part) => part.trim()).filter(Boolean) : undefined;
+
+const agentSessionParam = { name: "session", type: "string", required: true, description: "agent session name (see `okb code agent status`)" } satisfies ParamSpec;
+const agentStreamParam = { name: "stream", type: "boolean", description: "print the agent's text and each tool call as they happen" } satisfies ParamSpec;
+const agentSettingParams = ["provider", "model", "thinking", "folders", "policy", "consent"] as const;
+const agentThinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+function oneOf<T extends string>(value: unknown, allowed: readonly T[], flag: string): T | undefined {
+  if (value === undefined) return undefined;
+  if (!allowed.includes(value as T)) throw new OpError(`Choose ${allowed.join(", ")} for --${flag}.`, "bad_params");
+  return value as T;
+}
+
+/**
+ * Run one agent command on a runtime that lives only for the command. When
+ * the command returns, an approval that is still waiting stays saved, and the
+ * session asks again when it next opens.
+ */
+async function withAgentRuntime<T>(use: (runtime: AgentRuntime) => Promise<T>): Promise<T> {
+  const [{ AgentRuntime }, { AgentConsentError }, { CodingError }] = await Promise.all([
+    import("./coding/agent/runtime.ts"), import("./coding/agent/state.ts"), import("./coding/durable.ts"),
+  ]);
+  const runtime = new AgentRuntime();
+  try { return await use(runtime); }
+  catch (error) {
+    if (error instanceof AgentConsentError) throw new OpError(`${error.message}\nRun the command again with --consent to confirm.`, "refused");
+    if (error instanceof CodingError) throw new OpError(error.message, "refused");
+    throw error;
+  } finally {
+    await runtime.close();
+  }
+}
+
+function agentDrive(emit?: (event: string, data: unknown) => void, signal?: AbortSignal) {
+  return {
+    wait: true,
+    ...(emit ? { onEvent: agentStreamPrinter((text) => emit("delta", { text })) } : {}),
+    ...(signal ? { signal } : {}),
+  };
+}
+
+async function runAgentCommand(p: Record<string, unknown>, emit?: (event: string, data: unknown) => void, signal?: AbortSignal): Promise<AgentRunResult> {
+  const workspace = p.workspace as string;
+  const message = typeof p.message === "string" && p.message.trim() ? p.message : undefined;
+  const mode = oneOf(p.mode, ["agent", "plan", "ask"] as const, "mode");
+  const requestId = p["request-id"] as string | undefined;
+  const drive = agentDrive(emit, signal);
+  if (p.session === undefined) {
+    if (p.steer === true) throw new OpError("Use --steer with --session.", "bad_params");
+    if (!message) throw new OpError("Write a task for the agent, for example: okb code agent --workspace . \"Fix the failing date test\"", "bad_params");
+    const provider = oneOf(p.provider, ["openai", "anthropic", "google", "openrouter"] as const, "provider");
+    const policy = oneOf(p.policy, ["ask", "approved", "automatic"] as const, "policy");
+    const thinking = oneOf(p.thinking, agentThinkingLevels, "thinking") as AgentStartThinking | undefined;
+    return withAgentRuntime((runtime) => runtime.start({
+      workspace, message,
+      ...(provider ? { provider } : {}), ...(p.model !== undefined ? { model: p.model as string } : {}),
+      ...(thinking ? { thinking } : {}), ...(pathList(p.folders) ? { folders: pathList(p.folders) } : {}),
+      ...(policy ? { policy } : {}), ...(mode ? { mode } : {}), ...(requestId ? { requestId } : {}),
+      consent: p.consent === true,
+    }, drive));
+  }
+  const settings = agentSettingParams.filter((name) => p[name] !== undefined);
+  if (settings.length) throw new OpError(`Use ${settings.map((name) => `--${name}`).join(", ")} when starting a new task.`, "bad_params");
+  if (!message && (p.steer === true || requestId !== undefined)) throw new OpError("Use --steer and --request-id with a message.", "bad_params");
+  const session = p.session as string;
+  return withAgentRuntime(async (runtime) => {
+    if (message) return runtime.message({
+      workspace, session, message, ...(requestId ? { requestId } : {}), whenBusy: p.steer === true ? "steer" : "followUp", ...(mode ? { mode } : {}),
+    }, drive);
+    if (mode) await runtime.setMode(workspace, session, mode);
+    return runtime.resume(workspace, session, drive);
+  });
+}
+
+type AgentStartThinking = NonNullable<Parameters<AgentRuntime["start"]>[0]["thinking"]>;
+
+async function answerAgentCommand(p: Record<string, unknown>, emit?: (event: string, data: unknown) => void, signal?: AbortSignal): Promise<AgentRunResult> {
+  if ((p.approval === undefined) === (p.plan !== true)) throw new OpError("Choose either --approval with --decision, or --plan.", "bad_params");
+  const workspace = p.workspace as string;
+  const session = p.session as string;
+  const drive = agentDrive(emit, signal);
+  if (p.plan === true) {
+    if (p.decision !== undefined || p.note !== undefined) throw new OpError("Use --decision and --note with --approval.", "bad_params");
+    return withAgentRuntime((runtime) => runtime.approvePlan(workspace, session, drive));
+  }
+  const decision = oneOf(p.decision, ["allow-once", "allow-always", "deny"] as const, "decision");
+  if (!decision) throw new OpError("Choose allow-once, allow-always, or deny for --decision.", "bad_params");
+  if (p.note !== undefined && decision !== "deny") throw new OpError("Use --note with --decision deny.", "bad_params");
+  return withAgentRuntime((runtime) => runtime.decide({
+    workspace, session, approval: p.approval as string, decision, ...(p.note !== undefined ? { note: p.note as string } : {}),
+  }, drive));
+}
 
 const atlasSelectionParams: ParamSpec[] = [
   { name: "projects", type: "string", description: "comma-separated workspace-relative directories to read from (default: everything imported)" },
@@ -1359,6 +1453,115 @@ export const operations: readonly Operation[] = [
       return stripVTControlCharacters(text);
     },
     exitCode: (r) => (r as CodingSessionResult).status === "done" ? 0 : 1,
+  },
+  {
+    name: "code_agent",
+    cliName: "code agent",
+    summary: "Give the coding agent a task. It works in an isolated copy of the project and holds every change for your review",
+    scope: "read",
+    localOnly: true,
+    bundleIndependent: true,
+    params: [
+      codingWorkspace,
+      { name: "message", type: "string", positional: true, description: "the task, or a follow-up with --session (omit with --session to continue pending work)" },
+      { name: "session", type: "string", description: "continue this agent session instead of starting a new task" },
+      { name: "provider", type: "string", description: "new task: openai, anthropic, google, or openrouter (default: the project's last choice)" },
+      { name: "model", type: "string", description: "new task: model ID in Pi's provider catalog (default: the project's last choice)" },
+      { name: "thinking", type: "string", description: "new task: reasoning level the model supports, such as low or high" },
+      { name: "folders", type: "string", description: "new task: comma-separated folders the agent may use (default: the whole repository)" },
+      { name: "policy", type: "string", description: "new task: ask before each command, or approved to run saved commands and recorded checks without asking" },
+      { name: "consent", type: "boolean", description: "new task: confirm the provider, model, folders, and command policy when they are new or looser" },
+      { name: "mode", type: "string", description: "agent (change files and run checks), plan (propose numbered steps), or ask (answer questions)" },
+      { name: "request-id", type: "string", description: "stable ID for this message, so a retry is sent once" },
+      { name: "steer", type: "boolean", description: "with --session: add the message to the running work instead of queueing it" },
+      agentStreamParam,
+    ],
+    handler: (_ctx, p) => runAgentCommand(p),
+    stream: (_ctx, p, emit, signal) => runAgentCommand(p, emit, signal),
+    render: (r) => renderAgentRun(r as AgentRunResult),
+    renderStreamFooter: (r) => `\n${agentRunFooter(r as AgentRunResult)}`,
+    exitCode: (r) => agentRunExitCode(r as AgentRunResult),
+  },
+  {
+    name: "code_agent_approve",
+    cliName: "code agent approve",
+    summary: "Answer an agent's command approval, or approve its plan, and continue the run",
+    scope: "read",
+    localOnly: true,
+    bundleIndependent: true,
+    params: [
+      codingWorkspace,
+      agentSessionParam,
+      { name: "approval", type: "string", description: "the approval ID the agent printed" },
+      { name: "decision", type: "string", description: "allow-once, allow-always (saves this exact command for the project), or deny" },
+      { name: "note", type: "string", description: "with deny: what the agent should do instead" },
+      { name: "plan", type: "boolean", description: "approve the submitted plan and run it in Agent mode" },
+      agentStreamParam,
+    ],
+    handler: (_ctx, p) => answerAgentCommand(p),
+    stream: (_ctx, p, emit, signal) => answerAgentCommand(p, emit, signal),
+    render: (r) => renderAgentRun(r as AgentRunResult),
+    renderStreamFooter: (r) => `\n${agentRunFooter(r as AgentRunResult)}`,
+    exitCode: (r) => agentRunExitCode(r as AgentRunResult),
+  },
+  {
+    name: "code_agent_status",
+    cliName: "code agent status",
+    summary: "List a project's agent sessions with their status and waiting approvals",
+    scope: "read",
+    localOnly: true,
+    bundleIndependent: true,
+    params: [
+      codingWorkspace,
+      { name: "session", type: "string", description: "show only this session" },
+    ],
+    handler: async (_ctx, p) => withAgentRuntime(async (runtime) => {
+      const workspace = p.workspace as string;
+      const sessions = p.session === undefined ? await runtime.sessions(workspace) : [await runtime.summary(workspace, p.session as string)];
+      return { workspace: sessions[0]?.workspace ?? workspace, sessions };
+    }),
+    render: (r) => renderAgentSessions(r as { workspace: string; sessions: AgentSessionSummary[] }),
+  },
+  {
+    name: "code_agent_diff",
+    cliName: "code agent diff",
+    summary: "Show everything an agent session changed in its isolated copy",
+    scope: "read",
+    localOnly: true,
+    bundleIndependent: true,
+    params: [codingWorkspace, agentSessionParam],
+    handler: async (_ctx, p) => withAgentRuntime((runtime) => runtime.changes(p.workspace as string, p.session as string)),
+    render: (r) => renderAgentChanges(r as CopyChanges & { session: string; branch: string }),
+  },
+  {
+    name: "code_agent_stop",
+    cliName: "code agent stop",
+    summary: "Stop an agent session's pending work so it does not continue",
+    scope: "read",
+    localOnly: true,
+    bundleIndependent: true,
+    params: [codingWorkspace, agentSessionParam],
+    handler: async (_ctx, p) => withAgentRuntime((runtime) => runtime.abort(p.workspace as string, p.session as string)),
+    render: (r) => renderAgentSessions({ workspace: (r as AgentSessionSummary).workspace, sessions: [r as AgentSessionSummary] }),
+  },
+  {
+    name: "code_agent_delete",
+    cliName: "code agent delete",
+    summary: "Delete an agent session: its transcript, its isolated copy, and its branch",
+    scope: "read",
+    localOnly: true,
+    bundleIndependent: true,
+    params: [
+      codingWorkspace,
+      agentSessionParam,
+      { name: "confirm-destructive", type: "boolean", description: "required acknowledgement that unreviewed changes in the copy are lost" },
+    ],
+    handler: async (_ctx, p) => {
+      if (p["confirm-destructive"] !== true)
+        throw new OpError("Deleting a session discards its isolated copy and branch. Pass --confirm-destructive to proceed.", "bad_params");
+      return withAgentRuntime((runtime) => runtime.remove(p.workspace as string, p.session as string));
+    },
+    render: (r) => `Deleted agent session ${(r as { session: string }).session}.`,
   },
   {
     name: "code_status",

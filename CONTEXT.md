@@ -43,6 +43,18 @@ selection. Recovery reads the saved input. When the operator opts in, Pi can
 look up bounded line ranges in the current request's saved selection. OpenAI,
 Anthropic, Google Gemini, and OpenRouter use Pi's model catalogs and explicit
 credentials.
+
+Agent sessions (`okb code agent`, `src/core/coding/agent/`) run Pi Durable's
+agent loop on a project. Each session has its own Git worktree and `okb/`
+branch under `coding/agent/<project>/` in per-user application data, its own
+transcript, and a harness whose file tools see only a confined environment:
+the copy's permitted folders, never `excludedPath`, Git metadata, `~`, or a
+link that leaves the copy. A `beforeTool` hook applies the project's command
+policy, keeps pending approvals in a durable document, and refuses publishing
+commands. Commands run with an allowlisted environment that holds no provider
+keys or tokens. The user consents per checkout to the provider, model,
+folders, and policy. Agent operations are `localOnly`, and the local app
+reaches them only through owner-only `/api/coding/agent/` routes.
 The app, editor, and CLI report the active context estimate and model limits
 from Pi session status. Run history shows recorded usage for the selected
 request and the full session, including main and child conversation totals.
@@ -1277,6 +1289,8 @@ okbrain/
 │   │   ├── ai/                  # gateway, recipes
 │   │   ├── coding/              # Pi Durable sessions, project control plane, workers,
 │   │   │   │                    #   previews, router, orchestrator, review outcomes
+│   │   │   ├── agent/           # agent loop: worktrees, confined env, command policy,
+│   │   │   │                    #   tools, runtime, owner-only routes, CLI rendering
 │   │   │   └── atlas/           # repository map: scan, structure, packages, store,
 │   │   │                        #   import, readout, knowledge, learn, skills
 │   │   ├── retrieval/           # chunk, hybrid (rrf), relational, rerank, profiles
@@ -1366,6 +1380,31 @@ the agent handles it:
 Append-only record of decisions and resolved questions (newest first). Keep the
 sections above as current truth; this log says *why/when*.
 
+- 2026-12-04 — **The agent core runs from the CLI first, and approvals wait
+  inside the tool hook.** Phase 1 builds the agent with no interface. A
+  pending approval is a record in the session's transcript, and the
+  `beforeTool` hook waits for its answer. Closing the harness while it waits
+  ends that attempt without a write, so the CLI exits with status 3 and the
+  next process runs the hook again, finds the answer, and continues. An
+  approval matches one exact command string. **Always allow** saves it for the
+  project, and a saved command runs without asking under Ask before commands
+  and Allow approved commands. Allow approved commands also runs the tests,
+  type checks, and lint checks the map import recorded. Consent belongs to
+  the checkout and is asked again when the provider, model, or folders
+  change or the policy gets looser; a stricter policy applies at once. Open
+  sessions read the project's consent at every tool call, so a change of
+  folders or policy reaches running sessions too, and a session whose
+  provider and model the consent no longer covers has its tool calls
+  refused. A session records the request ID that started it, so a retried
+  start returns that session instead of copying the project again.
+  Publishing commands are refused under every policy, and Automatic is
+  refused until the container worker is connected. Agent runs use Pi's own
+  compaction instead of the 32K budget of previewed requests, because the
+  agent reads files as it goes. The local app gets owner-only routes under
+  `/api/coding/agent/` and a server-sent event stream that starts each
+  connection from a fresh snapshot, with no heartbeat on the local
+  connection. Tests swap Pi's OpenAI provider for a scripted one through a
+  Bun preload, so the shipped binary has no provider switch.
 - 2026-12-04 — **New brains default to `~/okbrain`, and GitHub setup uses a
   fine-grained token.** The maintainer chose `~/okbrain` because it is
   visible, the same on every platform, and outside the folders that cloud
