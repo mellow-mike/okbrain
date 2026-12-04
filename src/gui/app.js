@@ -4259,7 +4259,7 @@ if (window.okbShell) window.okbShell.init();
 loadBrains().catch(function () {}).then(refreshStatus).then(async function () {
   if (!location.hash || location.hash === '#') {
     try {
-      var setup = await get('/api/setup', false);
+      var setup = await get('/api/setup');
       if (setup && setup.result && setup.result.shouldOpen) {
         location.hash = '#setup';
         return;

@@ -25,6 +25,7 @@
   }
 
   function ownerHeaders(extra) {
+    if (typeof window.headers === 'function') return window.headers(extra);
     return Object.assign({ 'x-okb-token': window.OKB_TOKEN }, extra || {});
   }
 
@@ -394,12 +395,14 @@
         continueBtn.disabled = true;
         showFeedback(statusEl, 'Checking…');
         try {
-          await reqJson('/api/setup', {
+          var configured = await reqJson('/api/setup', {
             action: 'brain',
             mode: draft.brainMode,
             path: draft.brainPath || state.defaultBrainPath,
           });
           if (!alive()) return;
+          var mountName = configured && configured.result && configured.result.name;
+          if (mountName && typeof window.rememberBrain === 'function') window.rememberBrain(mountName);
           if (typeof window.loadBrains === 'function') await window.loadBrains().catch(function () {});
           if (typeof window.refreshStatus === 'function') await window.refreshStatus().catch(function () {});
           await refreshStateQuietly();
@@ -523,35 +526,67 @@
         showFeedback(planStatus, 'Opening ChatGPT sign-in…');
         try {
           var started = await reqJson('/api/plan/connect', {});
-          if (!alive()) return;
-          var info = started.result;
+          var info = started && started.result;
+          if (!alive() || step !== 2) {
+            if (info && info.id) void reqJson('/api/plan/sign-in', { id: info.id, cancel: true }).catch(function () {});
+            return;
+          }
           if (info && info.url) window.open(info.url, '_blank', 'noopener,noreferrer');
-          showFeedback(planStatus, 'Finish sign-in in the browser tab, then continue.');
+          planStatus.className = 'setup-feedback';
+          planStatus.replaceChildren();
+          var link = document.createElement('a');
+          if (info && info.url) {
+            link.href = info.url;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            link.textContent = 'Continue with ChatGPT';
+            planStatus.appendChild(link);
+          } else {
+            var hint = document.createElement('span');
+            hint.textContent = 'Finish sign-in in the browser tab, then continue.';
+            planStatus.appendChild(hint);
+          }
           if (info && info.id) {
-            var poll = async function () {
-              if (!alive() || step !== 2) return;
-              try {
-                var check = await reqJson('/api/plan/sign-in', { id: info.id });
-                if (!alive()) return;
-                if (check.result && check.result.status === 'connected') {
-                  await refreshStateQuietly();
-                  showFeedback(planStatus, 'Connected to your ChatGPT plan.', 'ok');
-                  return;
-                }
-                if (check.result && check.result.status === 'pending') {
-                  setTimeout(poll, 1200);
-                } else if (check.result && check.result.error) {
-                  showFeedback(planStatus, check.result.error, 'err');
-                }
-              } catch (_) {}
-            };
-            setTimeout(poll, 1200);
+            var cancelBtn = document.createElement('button');
+            cancelBtn.type = 'button';
+            cancelBtn.className = 'small';
+            cancelBtn.textContent = 'Cancel sign-in';
+            cancelBtn.addEventListener('click', function () {
+              cancelBtn.disabled = true;
+              void reqJson('/api/plan/sign-in', { id: info.id, cancel: true }).catch(function () {});
+            });
+            planStatus.appendChild(cancelBtn);
+            while (alive() && step === 2 && planStatus.isConnected) {
+              await new Promise(function (resolve) { setTimeout(resolve, 1000); });
+              if (!alive() || step !== 2 || !planStatus.isConnected) {
+                void reqJson('/api/plan/sign-in', { id: info.id, cancel: true }).catch(function () {});
+                return;
+              }
+              var check = await reqJson('/api/plan/sign-in', { id: info.id });
+              var outcome = check && check.result;
+              if (!outcome || outcome.state === 'pending') continue;
+              if (outcome.state === 'done') {
+                await refreshStateQuietly();
+                if (!alive() || step !== 2 || !planBtn.isConnected) return;
+                planBtn.textContent = 'Connected as ' + (state.ai.planAccount || 'ChatGPT');
+                showFeedback(planStatus, 'Connected to your ChatGPT plan.', 'ok');
+                return;
+              }
+              if (outcome.state === 'failed') {
+                showFeedback(planStatus, outcome.error || 'ChatGPT sign-in failed.', 'err');
+                return;
+              }
+              showFeedback(planStatus, 'Sign-in cancelled.');
+              return;
+            }
+            void reqJson('/api/plan/sign-in', { id: info.id, cancel: true }).catch(function () {});
           }
         } catch (error) {
-          if (!alive()) return;
-          showFeedback(planStatus, error.message || 'Could not start ChatGPT sign-in.', 'err');
+          if (alive() && planStatus.isConnected) {
+            showFeedback(planStatus, error.message || 'Could not start ChatGPT sign-in.', 'err');
+          }
         } finally {
-          planBtn.disabled = readonly;
+          if (planBtn.isConnected) planBtn.disabled = readonly;
         }
       });
 

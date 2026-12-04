@@ -2466,7 +2466,7 @@ try {
     await navigation.press("Enter");
     await workLayout.getByRole("navigation", { name: "okbrain", exact: true }).waitFor();
     await workLayout.keyboard.press("Escape");
-    assert.equal(await navigation.evaluate((button) => document.activeElement === button), true);
+    assert.equal(await navigation.evaluate((button) => document.activeElement === button), true, await workLayout.evaluate(() => JSON.stringify({ tag: document.activeElement?.tagName, id: document.activeElement?.id, text: document.activeElement?.textContent?.slice(0,40), drawer: document.body.classList.contains("drawer-open"), hash: location.hash })));
     assert.deepEqual(workOutbound, []);
   } finally { await workLayout.close(); }
 
@@ -4101,22 +4101,103 @@ try {
   await page.evaluate(() => { location.hash = "#concept/%ZZ"; });
   await page.getByRole("textbox", { name: "Quick note" }).waitFor();
   assert.deepEqual(outbound, []);
-  // Phase 2 shell, palette, shortcuts, Settings connections, and #setup smoke checks
+  // Phase 2 shell, palette, shortcuts, Settings connections, and #setup regression checks
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.evaluate(() => { location.hash = "#home"; });
   await page.locator("#view #h-cap-text").waitFor();
   const modKey = process.platform === "darwin" ? "Meta" : "Control";
-  await page.keyboard.press(modKey + "+k");
-  const paletteInput = page.getByRole("combobox", { name: "Command palette", exact: true });
-  await paletteInput.waitFor();
-  assert.equal(await page.locator("dialog[open]").count(), 0);
-  await paletteInput.fill("setup");
-  await page.keyboard.press("Enter");
+
+  // Regression: palette loads detailed notes (never #concept/undefined) and agent sessions with workspace (no 400s)
+  const paletteSessionWorkspaces: string[] = [];
+  const paletteBadSessions: number[] = [];
+  await page.route("**/api/coding/agent/sessions*", async (route) => {
+    const reqUrl = new URL(route.request().url());
+    const ws = reqUrl.searchParams.get("workspace") ?? "";
+    const callIndex = paletteSessionWorkspaces.push(ws);
+    const real = await route.fetch();
+    if (real.status() >= 400) paletteBadSessions.push(real.status());
+    const body = await real.json();
+    if (callIndex === 1 && body?.result && Array.isArray(body.result.sessions)) {
+      body.result.sessions.push({
+        session: "fix-date-1a2b", title: "Fix the flaky date test", branch: "okb/fix-date-1a2b",
+        status: "ready-for-review", created: "2026-12-04T10:00:00Z", archived: null,
+      });
+    }
+    return route.fulfill({ response: real, json: body });
+  });
+  try {
+    await page.keyboard.press(modKey + "+k");
+    const paletteInput = page.getByRole("combobox", { name: "Command palette", exact: true });
+    await paletteInput.waitFor();
+    assert.equal(await page.locator("dialog[open]").count(), 0);
+    await paletteInput.fill("Violet field notes");
+    const noteOpt = page.locator("#shell-palette-list [role=option]", { hasText: "Violet field notes" }).first();
+    await noteOpt.waitFor();
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => location.hash.startsWith("#concept/") && !location.hash.includes("undefined"));
+    await page.locator(".concept-head h2", { hasText: "Violet field notes" }).waitFor();
+    await page.keyboard.press(modKey + "+k");
+    await paletteInput.waitFor();
+    await paletteInput.fill("flaky date");
+    await page.locator("#shell-palette-list [role=option]", { hasText: "Fix the flaky date test" }).first().waitFor();
+    assert.ok(paletteSessionWorkspaces.length > 0 && paletteSessionWorkspaces.every((ws) => ws.startsWith("/") || /^[a-z]:/i.test(ws)));
+    assert.deepEqual(paletteBadSessions, []);
+    await paletteInput.fill("Run setup");
+    await page.keyboard.press("Enter");
+  } finally {
+    await page.unroute("**/api/coding/agent/sessions*");
+  }
+
+  // Regression: Setup step 1 creates a new brain folder and switches the active brain to it
   await page.getByRole("heading", { name: "Where should your notes live?", exact: true }).waitFor();
-  await page.getByRole("button", { name: "Skip", exact: true }).click();
+  const setupBrainDir = join(root, "setup-chosen-brain");
+  await page.getByRole("button", { name: "Change…", exact: true }).click();
+  await page.locator("#setup-brain-path-input").fill(setupBrainDir);
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
   await page.getByRole("heading", { name: "How should okbrain reach an AI model?", exact: true }).waitFor();
+  assert.equal(await page.locator("#brain").inputValue(), "setup-chosen-brain");
+
+  // Regression: Setup step 2 polls /api/plan/sign-in via result.state (pending -> done, plus failed)
+  let signInPolls = 0;
+  let signInConnected = false;
+  await page.route("**/api/plan/connect", (route) => route.fulfill({ json: { result: { id: "plan-poll-1", url: "" } } }));
+  await page.route("**/api/plan/sign-in", (route) => {
+    signInPolls += 1;
+    if (signInPolls === 1) return route.fulfill({ json: { result: { state: "pending" } } });
+    signInConnected = true;
+    return route.fulfill({ json: { result: { state: "done", status: { connected: true, account: "default", email: "setup@example.com", accounts: ["default"], sharing: true } } } });
+  });
+  await page.route("**/api/setup", async (route) => {
+    if (route.request().method() !== "GET" || !signInConnected) return route.continue();
+    const res = await route.fetch();
+    const data = await res.json();
+    data.result.ai.planConnected = true;
+    data.result.ai.planAccount = "setup@example.com";
+    return route.fulfill({ response: res, json: data });
+  });
+  try {
+    await page.locator("#setup-plan-connect").click();
+    await page.locator("#setup-plan-status").getByText("Connected to your ChatGPT plan.", { exact: true }).waitFor();
+    assert.ok(signInPolls >= 2);
+  } finally {
+    await page.unroute("**/api/plan/connect");
+    await page.unroute("**/api/plan/sign-in");
+    await page.unroute("**/api/setup");
+  }
+
   await page.getByRole("button", { name: "Back", exact: true }).click();
   await page.getByRole("heading", { name: "Where should your notes live?", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Skip", exact: true }).click();
+  await page.getByRole("button", { name: "Skip", exact: true }).click();
+  await page.getByRole("button", { name: "Skip", exact: true }).click();
+  await page.getByRole("button", { name: "Skip", exact: true }).click();
+  await page.getByRole("heading", { name: "You’re ready", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Save a note", exact: true }).click();
+  await page.getByRole("textbox", { name: "Quick note" }).fill("Saved into setup chosen brain");
+  await page.getByRole("button", { name: "Capture", exact: true }).click();
+  await page.getByRole("link", { name: "Open saved note" }).waitFor();
+  assert.ok(existsSync(join(setupBrainDir, "inbox")));
+
   await page.evaluate(() => { location.hash = "#settings/overview"; });
   await page.getByRole("link", { name: "Run setup again", exact: true }).waitFor();
   await page.evaluate(() => { location.hash = "#settings/connections"; });

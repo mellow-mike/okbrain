@@ -73,6 +73,14 @@
   var moreReturnFocus = null;
   var drawerReturnFocus = null;
   var runStopHandler = null;
+  var SESSION_STATUS_LABELS = {
+    working: 'Working',
+    'needs-approval': 'Needs approval',
+    'ready-for-review': 'Ready for review',
+    interrupted: 'Interrupted',
+    done: 'Done',
+  };
+
   var paletteState = {
     open: false,
     options: [],
@@ -81,6 +89,7 @@
     sessions: [],
     offline: false,
     loadedAt: 0,
+    brain: '',
   };
 
   function icon(name, cls) {
@@ -131,7 +140,7 @@
     if (toggle) toggle.setAttribute('aria-expanded', String(open));
     updateBackdrop();
     if (open && !wasOpen) {
-      drawerReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : toggle;
+      drawerReturnFocus = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : toggle;
       var firstLink = document.querySelector('#nav a:not([hidden]), #nav button:not([hidden])');
       if (firstLink) firstLink.focus();
     } else if (!open && wasOpen && drawerReturnFocus && drawerReturnFocus.isConnected) {
@@ -330,7 +339,9 @@
 
   function loadPaletteData() {
     var now = Date.now();
-    if (now - paletteState.loadedAt < 10000) return;
+    var activeBrain = typeof window.BRAIN === 'string' ? window.BRAIN : '';
+    if (paletteState.brain === activeBrain && now - paletteState.loadedAt < 10000) return;
+    paletteState.brain = activeBrain;
     paletteState.loadedAt = now;
     paletteState.offline = false;
     var token = window.OKB_TOKEN;
@@ -340,39 +351,83 @@
     var notesReq = fetch('/api/op/list_concepts', {
       method: 'POST',
       headers: Object.assign({ 'content-type': 'application/json' }, hdrs),
-      body: JSON.stringify({ limit: 40 }),
+      body: JSON.stringify({ limit: 200, detail: true }),
     }).then(function (res) {
       if (!res.ok) throw new Error('notes');
       return res.json();
     }).then(function (data) {
       var list = Array.isArray(data && data.result) ? data.result : [];
-      paletteState.notes = list.map(function (note) {
+      paletteState.notes = list.map(function (entry) {
+        var note = typeof entry === 'string' ? { id: entry } : entry;
+        if (!note || !note.id) return null;
+        var updated = note.generated && note.generated.at ? String(note.generated.at).slice(0, 10) : '';
         return {
           id: 'note-' + encodeURIComponent(note.id),
           label: note.title || note.id,
-          meta: (note.type || 'note') + (note.timestamp ? ' · ' + String(note.timestamp).slice(0, 10) : ''),
-          keywords: [note.id, note.title, (note.tags || []).join(' ')].join(' ').toLowerCase(),
+          meta: [note.type || 'note', updated].filter(Boolean).join(' · '),
+          keywords: [note.id, note.title || '', (note.tags || []).join(' ')].join(' ').toLowerCase(),
           href: '#concept/' + encodeURIComponent(note.id),
         };
-      });
+      }).filter(Boolean);
     });
 
-    var sessionsReq = fetch('/api/coding/agent/sessions', {
-      headers: { 'x-okb-token': token },
+    var ownerHdrs = { 'x-okb-token': token };
+    var sessionsReq = fetch('/api/coding/projects', {
+      headers: ownerHdrs,
       cache: 'no-store',
     }).then(function (res) {
-      if (!res.ok) return { result: { sessions: [] } };
-      return res.json();
-    }).then(function (data) {
-      var rows = (data && data.result && Array.isArray(data.result.sessions)) ? data.result.sessions : [];
-      paletteState.sessions = rows.slice(0, 30).map(function (session) {
-        return {
-          id: 'session-' + encodeURIComponent(session.id || session.session || ''),
-          label: session.title || session.session || session.id || 'Session',
-          meta: [session.projectTitle || session.project || 'Work', session.status || ''].filter(Boolean).join(' · '),
-          keywords: [session.id, session.session, session.title, session.project, session.projectTitle, session.requestId].join(' ').toLowerCase(),
-          href: session.project ? '#coding/' + encodeURIComponent(session.project) : '#coding',
-        };
+      if (!res.ok) return [];
+      return res.json().then(function (data) { return Array.isArray(data && data.result) ? data.result : []; });
+    }).then(function (projects) {
+      var scoped = projects.filter(function (project) { return project && typeof project.workspace === 'string' && project.workspace; }).slice(0, 12);
+      var agentCalls = scoped.map(function (project) {
+        return fetch('/api/coding/agent/sessions?workspace=' + encodeURIComponent(project.workspace), {
+          headers: ownerHdrs,
+          cache: 'no-store',
+        }).then(function (res) {
+          if (!res.ok) return [];
+          return res.json().then(function (data) {
+            var rows = data && data.result && Array.isArray(data.result.sessions) ? data.result.sessions : [];
+            return rows.filter(function (s) { return s && !s.archived; }).map(function (session) {
+              var statusLabel = SESSION_STATUS_LABELS[session.status] || session.status || '';
+              return {
+                created: session.created || '',
+                id: 'session-' + encodeURIComponent(project.id + ':' + (session.session || '')),
+                label: session.title || session.session || 'Session',
+                meta: [project.title || 'Work', statusLabel].filter(Boolean).join(' · '),
+                keywords: [session.session, session.title, session.branch, project.title, project.id, statusLabel].join(' ').toLowerCase(),
+                href: '#coding/' + encodeURIComponent(project.id),
+              };
+            });
+          });
+        }).catch(function () { return []; });
+      });
+
+      var standaloneCall = fetch('/api/coding/standalone', {
+        headers: ownerHdrs,
+        cache: 'no-store',
+      }).then(function (res) {
+        if (!res.ok) return [];
+        return res.json().then(function (data) {
+          var rows = data && data.result && Array.isArray(data.result.sessions) ? data.result.sessions : [];
+          return rows.slice(0, 10).map(function (session) {
+            return {
+              created: session.updated || session.created || '',
+              id: 'standalone-' + encodeURIComponent(session.session || session.id || ''),
+              label: session.title || session.session || 'Quick session',
+              meta: 'Quick sessions',
+              keywords: [session.session, session.title, session.workspace, 'quick standalone'].join(' ').toLowerCase(),
+              href: '#coding/standalone',
+            };
+          });
+        });
+      }).catch(function () { return []; });
+
+      return Promise.all(agentCalls.concat([standaloneCall])).then(function (groups) {
+        var merged = [];
+        groups.forEach(function (group) { merged = merged.concat(group); });
+        merged.sort(function (a, b) { return String(b.created).localeCompare(String(a.created)); });
+        paletteState.sessions = merged.slice(0, 30);
       });
     }).catch(function () {
       return undefined;
