@@ -11,7 +11,11 @@ import { join } from "node:path";
 import { declaredCommands } from "../atlas/browser.ts";
 import { AtlasMissingError, selectAtlasContext } from "../atlas/context.ts";
 import type { CommandTool } from "../atlas/packages.ts";
-import type { AtlasLocation } from "../atlas/store.ts";
+import { Learning } from "../atlas/learn.ts";
+import { trackedAmong } from "../atlas/scan.ts";
+import { createSkillSelector } from "../atlas/skills.ts";
+import { Atlas, type AtlasLocation } from "../atlas/store.ts";
+import { embedBag, terms } from "../atlas/text.ts";
 import type { Confinement } from "./confined-env.ts";
 import type { AgentMode } from "./state.ts";
 import { git } from "./worktree.ts";
@@ -136,7 +140,102 @@ export function mapTools(options: MapToolOptions): ToolRegistration[] {
       return { content: [{ type: "text", text: bounded(text, maxCommitBytes + 16 * 1024) }] };
     },
   });
-  return [search, checks, lastCommit];
+  const facts = defineTool({
+    name: "map_facts",
+    description: "Look up recorded facts for repository paths: related test files, change coupling, and established project skills or lessons. Returns only paths the agent may read.",
+    replay: "safe",
+    parameters: Type.Object({
+      paths: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 512 }), { maxItems: 16 })),
+      query: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
+    }, { additionalProperties: false }),
+    async execute({ paths, query }) {
+      const { folders, visible } = visibleNow();
+      const checkedPaths = (paths ?? []).map((item) => item.trim().replaceAll("\\", "/")).filter(Boolean);
+      for (const path of checkedPaths) {
+        if (!visible(path)) throw new Error(`Path "${path}" is outside the permitted folders or excluded by repository rules.`);
+      }
+      let atlas: Atlas;
+      try { atlas = Atlas.open(options.checkout, options.atlas); }
+      catch (error) {
+        if (error instanceof AtlasMissingError)
+          return { content: [{ type: "text", text: "This repository has no map yet. Read files directly instead." }] };
+        throw error;
+      }
+      let testLinks: { source: string; test: string }[] = [];
+      let coupled: { fileA: string; fileB: string; weight: number }[] = [];
+      let packages: string[] = [];
+      try {
+        if (checkedPaths.length) {
+          const placeholders = checkedPaths.map(() => "?").join(",");
+          testLinks = atlas.all<{ source: string; test: string }>(
+            `SELECT s.path AS source, t.path AS test FROM file_edges e
+             JOIN files t ON t.id = e.src JOIN files s ON s.id = e.dst
+             WHERE e.kind = 'test' AND s.path IN (${placeholders}) ORDER BY s.path, t.path LIMIT 24`,
+            ...checkedPaths,
+          );
+          coupled = atlas.all<{ fileA: string; fileB: string; weight: number }>(
+            `SELECT fa.path AS fileA, fb.path AS fileB, e.weight FROM file_edges e
+             JOIN files fa ON fa.id = e.src JOIN files fb ON fb.id = e.dst
+             WHERE e.kind = 'cochange' AND (fa.path IN (${placeholders}) OR fb.path IN (${placeholders}))
+             ORDER BY e.weight DESC, fa.path, fb.path LIMIT 24`,
+            ...checkedPaths, ...checkedPaths,
+          );
+          packages = atlas.all<{ root: string }>(
+            `SELECT DISTINCT p.root FROM files f JOIN packages p ON p.id = f.package WHERE f.path IN (${placeholders}) LIMIT 12`,
+            ...checkedPaths,
+          ).map(({ root }) => root);
+        } else {
+          packages = atlas.all<{ root: string }>("SELECT root FROM packages ORDER BY root LIMIT 12").map(({ root }) => root);
+        }
+      } finally {
+        atlas.close();
+      }
+      const candidates = [...new Set([
+        ...testLinks.flatMap(({ source, test }) => [source, test]),
+        ...coupled.flatMap(({ fileA, fileB }) => [fileA, fileB]),
+      ])];
+      const tracked = candidates.length ? await trackedAmong(options.checkout, candidates) : new Set<string>();
+      testLinks = testLinks.filter(({ source, test }) => tracked.has(source) && tracked.has(test) && visible(source) && visible(test));
+      coupled = coupled.filter(({ fileA, fileB }) => tracked.has(fileA) && tracked.has(fileB) && visible(fileA) && visible(fileB));
+
+      const learning = Learning.open(options.checkout, options.atlas);
+      let skills: { id: string; title: string; text: string }[] = [];
+      try {
+        const selector = createSkillSelector(options.checkout, learning?.skillRecords() ?? new Map(), options.atlas);
+        const queryText = query ?? checkedPaths.join(" ");
+        const selected = await selector({
+          packages: packages.filter((pkg) => pkg === "." || folders.includes(".") || folders.some((folder) => pkg === folder || pkg.startsWith(`${folder}/`))),
+          paths: checkedPaths,
+          allowsPath: visible,
+          queryVector: embedBag(terms(queryText)),
+          query: queryText,
+          budgetBytes: 2048,
+          seed: `agent-facts:${queryText}`,
+        });
+        skills = selected.skills.map(({ id, title, text }) => ({ id, title, text }));
+      } finally {
+        learning?.close();
+      }
+
+      const lines: string[] = [];
+      if (testLinks.length) {
+        lines.push("Tests:");
+        for (const { source, test } of testLinks) lines.push(`- ${source} -> ${test}`);
+      }
+      if (coupled.length) {
+        if (lines.length) lines.push("");
+        lines.push("Often changed together:");
+        for (const { fileA, fileB } of coupled) lines.push(`- ${fileA} <-> ${fileB}`);
+      }
+      if (skills.length) {
+        if (lines.length) lines.push("");
+        lines.push("Facts and lessons:");
+        for (const { title, text } of skills) lines.push(`- ${title}: ${text}`);
+      }
+      return { content: [{ type: "text", text: bounded(lines.length ? lines.join("\n") : "No recorded facts matched those paths.") }] };
+    },
+  });
+  return [search, facts, checks, lastCommit];
 }
 
 /** Plan mode's last step: save the plan for the user and end the turn. */

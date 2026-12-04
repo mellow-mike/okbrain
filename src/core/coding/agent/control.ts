@@ -18,7 +18,7 @@ export class AgentControlError extends Error {
 }
 
 const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-const postRoutes = new Set(["/start", "/message", "/resume", "/approve", "/plan", "/mode", "/stop", "/archive", "/delete"]);
+const postRoutes = new Set(["/start", "/message", "/resume", "/approve", "/plan", "/mode", "/stop", "/discard", "/rename", "/apply", "/archive", "/delete"]);
 
 function text(input: Input, key: string, limit: number, required = true): string | undefined {
   const value = input[key];
@@ -133,6 +133,15 @@ export class AgentControl {
       return this.#runtime.setMode(workspace, session, mode);
     }
     if (path === "/stop") return this.#runtime.abort(workspace, session);
+    if (path === "/discard") {
+      const filePath = text(input, "path", 1024, false);
+      return this.#runtime.discard(workspace, session, filePath);
+    }
+    if (path === "/rename") return this.#runtime.rename(workspace, session, text(input, "title", 80)!);
+    if (path === "/apply") {
+      const previewId = text(input, "previewId", 64, false);
+      return this.#runtime.apply(workspace, session, { approved: input.approved === true, ...(previewId ? { previewId } : {}) });
+    }
     if (path === "/archive") return this.#runtime.archive(workspace, session, input.archived !== false);
     return this.#runtime.remove(workspace, session);
   }

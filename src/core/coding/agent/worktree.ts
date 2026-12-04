@@ -4,8 +4,8 @@
 // until they apply the reviewed diff.
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, realpath, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, mkdir, realpath, rm } from "node:fs/promises";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { gitEnvironment } from "../repository-context.ts";
 import { AgentError } from "./state.ts";
 
@@ -170,4 +170,55 @@ export async function removeIsolatedCopy(checkout: string, path: string, branch:
   }
   await git(checkout, ["worktree", "prune"], { hooks });
   if (branch.startsWith("okb/")) await git(checkout, ["branch", "-D", branch], { hooks });
+}
+
+/** Discard changes to one file in the isolated copy back to its base commit state. */
+export async function discardIsolatedCopyFile(
+  worktreePath: string,
+  base: string,
+  relativePath: string,
+  hooks: string,
+): Promise<void> {
+  const normalized = relativePath.trim().replaceAll("\\", "/");
+  if (!normalized || isAbsolute(normalized) || normalized.startsWith("~") || /[\x00-\x1f\x7f]/u.test(normalized)) {
+    throw new AgentError("Enter a valid worktree-relative file path to discard.");
+  }
+  const parts = normalized.split("/");
+  if (parts.some((part) => !part || part === "." || part === ".." || part.toLowerCase() === ".git")) {
+    throw new AgentError("Enter a valid worktree-relative file path to discard.");
+  }
+  const canonical = await realpath(worktreePath);
+  const candidate = resolve(canonical, ...parts);
+  const rel = relative(canonical, candidate).split(sep).join("/");
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
+    throw new AgentError("The discard path must stay inside the isolated copy.");
+  }
+  const existsInBase = await git(canonical, ["cat-file", "-e", `${base}:${rel}`], { hooks });
+  if (existsInBase.status === 0) {
+    const restored = await git(canonical, ["checkout", base, "--", rel], { hooks });
+    if (restored.status !== 0) {
+      throw new AgentError(`Git could not restore ${rel}: ${restored.stderr.trim() || "unknown error"}`);
+    }
+    return;
+  }
+  const unstage = await git(canonical, ["rm", "--cached", "--ignore-unmatch", "-f", "--", rel], { hooks });
+  if (unstage.status !== 0) {
+    throw new AgentError(`Git could not unstage ${rel}: ${unstage.stderr.trim() || "unknown error"}`);
+  }
+  const info = await lstat(candidate).catch(() => undefined);
+  if (info) await rm(candidate, { force: true, recursive: info.isDirectory() });
+}
+
+/** Discard all unapplied changes in the isolated copy back to its base commit. */
+export async function discardAllIsolatedCopyChanges(worktreePath: string, base: string, hooks: string): Promise<void> {
+  if (!gitSha.test(base)) throw new AgentError("Invalid base commit recorded for this session.");
+  const canonical = await realpath(worktreePath);
+  const reset = await git(canonical, ["reset", "--hard", base], { hooks });
+  if (reset.status !== 0) {
+    throw new AgentError(`Git could not reset the isolated copy: ${reset.stderr.trim() || "unknown error"}`);
+  }
+  const clean = await git(canonical, ["clean", "-fd"], { hooks });
+  if (clean.status !== 0) {
+    throw new AgentError(`Git could not clean untracked files in the isolated copy: ${clean.stderr.trim() || "unknown error"}`);
+  }
 }

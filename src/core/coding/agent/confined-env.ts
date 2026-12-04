@@ -13,6 +13,9 @@ import { realpathSync, statSync } from "node:fs";
 import { lstat, mkdtemp, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { excludedPath } from "../repository-context.ts";
+import type { DockerWorkerConfig } from "../docker-worker.ts";
+import { execInDockerWorker } from "./docker-command.ts";
+import type { CommandPolicy } from "./state.ts";
 import type { LineEndings } from "./worktree.ts";
 
 export type PathAccess = "read" | "write";
@@ -203,6 +206,8 @@ export interface ConfinedEnvOptions {
   /** The complete environment commands run with. Nothing else from okbrain's own environment reaches them. */
   shellEnv: Record<string, string>;
   shellPath?: string;
+  policy?: () => CommandPolicy;
+  dockerWorker?: DockerWorkerConfig;
 }
 
 /** An `ExecutionEnv` confined to one isolated copy. */
@@ -212,6 +217,8 @@ export class ConfinedEnv implements ExecutionEnv {
   readonly confinement: Confinement;
   readonly #inner: SessionNodeEnv;
   readonly #shellEnv: Record<string, string>;
+  readonly #policy: (() => CommandPolicy) | undefined;
+  readonly #dockerWorker: DockerWorkerConfig | undefined;
 
   constructor(options: ConfinedEnvOptions) {
     this.confinement = options.confinement;
@@ -219,6 +226,8 @@ export class ConfinedEnv implements ExecutionEnv {
     this.#inner = new SessionNodeEnv(this.cwd, options.scratch, options.shellPath);
     this.id = this.#inner.id;
     this.#shellEnv = { ...options.shellEnv };
+    this.#policy = options.policy;
+    this.#dockerWorker = options.dockerWorker;
   }
 
   async #path(path: string, access: PathAccess): Promise<Result<string, FileError>> {
@@ -285,6 +294,12 @@ export class ConfinedEnv implements ExecutionEnv {
       const checked = await this.#path(options.cwd, "read");
       if (!checked.ok) return err(new ExecutionError("spawn_error", checked.error.message));
       cwd = checked.value;
+    }
+    if (this.#policy?.() === "automatic") {
+      if (!this.#dockerWorker) {
+        return err(new ExecutionError("spawn_error", "Automatic commands need the container worker, which is not set up."));
+      }
+      return execInDockerWorker(this.#dockerWorker, cwd, command, options, context);
     }
     return this.#inner.exec(command, { ...options, cwd, env: { ...this.#shellEnv }, inheritEnv: false }, context);
   }

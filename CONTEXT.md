@@ -54,7 +54,7 @@ policy, keeps pending approvals in a durable document, and refuses publishing
 commands. Commands run with an allowlisted environment that holds no provider
 keys or tokens. The user consents per checkout to the provider, model,
 folders, and policy. Agent operations are `localOnly`, and the local app
-reaches them only through owner-only `/api/coding/agent/` routes.
+reaches them only through owner-only `/api/coding/agent/` routes. Read-only map tools (`map_search`, `map_facts`, `map_checks`, `last_commit`) stay bounded and follow live confinement. Check commands the agent runs are recorded under `okb-agent/<version>` in `AgentChecksDoc`. Owner-only `/api/coding/agent/` routes also cover per-file or full `discard`, `rename`, and reviewed `apply` via `approved-patch.ts`, while `automatic` command execution routes through the hardened Docker worker when configured. Orchestrated work orders can also run in per-order isolated copies with confined tool sets through `AgentWorkOrderEnvDoc`.
 The app, editor, and CLI report the active context estimate and model limits
 from Pi session status. Run history shows recorded usage for the selected
 request and the full session, including main and child conversation totals.

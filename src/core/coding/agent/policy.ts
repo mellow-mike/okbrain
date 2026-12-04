@@ -7,7 +7,9 @@
 // approval and waits for the same answer, so nothing runs without one.
 import type { Context } from "@earendil-works/chord";
 import type { ToolCall } from "@earendil-works/pi-ai";
-import { defineDoc, defineExtension, hook, ToolTask, type ConversationId, type HookApi, type Session, type TaskId } from "@earendil-works/pi-durable";
+import { defineDoc, defineExtension, hook, ToolTask, type ConversationId, type HookApi, type Session, type TaskId, type ToolExecutionResult } from "@earendil-works/pi-durable";
+import { VERSION } from "../../version.ts";
+import type { DockerWorkerConfig } from "../docker-worker.ts";
 import { createHash } from "node:crypto";
 import { PathRefusedError, type Confinement, type PathAccess } from "./confined-env.ts";
 import type { ApprovalDecision, CommandPolicy } from "./state.ts";
@@ -27,6 +29,31 @@ export type CommandApproval = {
   decided: string | null;
 };
 export type ApprovalState = { approvals: CommandApproval[] };
+
+export const agentActor = `okb-agent/${VERSION}`;
+
+export type AgentCheckRecord = {
+  id: string;
+  callId: string;
+  command: string;
+  status: "passed" | "failed" | "interrupted";
+  exitCode: number | null;
+  durationMs: number | null;
+  outputTail: string;
+  actor: string;
+  recordedAt: string;
+};
+export type AgentChecksState = { records: AgentCheckRecord[] };
+
+/** Checks the agent ran in this conversation, recorded under its own actor. */
+export const AgentChecksDoc = defineDoc<AgentChecksState>({
+  kind: "okb.agent.checks",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "initial",
+  initial: () => ({ records: [] }),
+});
 
 /** Command approvals of one conversation, pending and answered. */
 export const ApprovalsDoc = defineDoc<ApprovalState>({
@@ -54,6 +81,10 @@ export interface PolicyOptions {
   /** The session the conversation lives in, for recording and watching approvals. */
   session: () => Session;
   confinement: Confinement;
+  /** Optional per-conversation confinement resolver (used by orchestrated work orders). */
+  confinementFor?: (conversationId: ConversationId, context: Context) => Confinement | Promise<Confinement>;
+  /** Configured hardened Docker worker for Automatic command execution. */
+  dockerWorker?: DockerWorkerConfig;
   /** The project's policy as it is now, so a stricter choice applies at once. */
   policy: () => CommandPolicy;
   /** Whether the project's consent as it is now still covers this session's provider and model. */
@@ -72,11 +103,60 @@ const toolPath = (path: string) => {
   return normalized.startsWith("@") ? normalized.slice(1) : normalized;
 };
 
+function outputTailFromResult(result: ToolExecutionResult): string {
+  const combined = (result.content ?? [])
+    .flatMap((item) => (item.type === "text" && item.text ? [item.text] : []))
+    .join("\n");
+  const tail = combined.split("\n").slice(-200).join("\n");
+  return Buffer.byteLength(tail) <= 16_384 ? tail : tail.slice(-16_384);
+}
+
+function exitCodeFromResult(result: ToolExecutionResult): number | null {
+  if (!result.isError) return 0;
+  for (const diag of result.diagnostics ?? []) {
+    const match = /Command exited with code (\d+)/u.exec(diag.message);
+    if (match) return Number.parseInt(match[1]!, 10);
+  }
+  return null;
+}
+
 export function policyExtension(options: PolicyOptions) {
+  const startedAt = new Map<string, number>();
   return defineExtension({
     name: "okbrain-agent-policy",
     hooks: [hook(ToolTask, {
-      beforeTool: (call, api, context) => checkCall(call, api, context, options),
+      beforeTool: async (call, api, context) => {
+        const decision = await checkCall(call, api, context, options);
+        if (decision === undefined && call.name === "bash") startedAt.set(call.id, Date.now());
+        return decision;
+      },
+      afterTool: async (call, result, api, context) => {
+        if (call.name !== "bash") return undefined;
+        const command = typeof call.arguments.command === "string" ? call.arguments.command : "";
+        const begin = startedAt.get(call.id);
+        startedAt.delete(call.id);
+        const isCheck = /\b(test|typecheck|lint|check|build|tsc|pytest|vitest|jest)\b/u.test(command);
+        if (!isCheck) return undefined;
+        const record: AgentCheckRecord = {
+          id: `cmd:${call.id}`,
+          callId: call.id,
+          command,
+          status: result.isError ? "failed" : "passed",
+          exitCode: exitCodeFromResult(result),
+          durationMs: begin !== undefined ? Math.max(0, Date.now() - begin) : null,
+          outputTail: outputTailFromResult(result),
+          actor: agentActor,
+          recordedAt: (options.now?.() ?? new Date()).toISOString(),
+        };
+        await options.session().commit(async (tx) => {
+          const doc = await tx.doc(AgentChecksDoc, api.conversationId);
+          const idx = doc.records.findIndex((item) => item.callId === call.id);
+          if (idx >= 0) doc.records[idx] = record;
+          else doc.records.push(record);
+          if (doc.records.length > 100) doc.records.splice(0, doc.records.length - 100);
+        }, context).catch(() => {});
+        return undefined;
+      },
     })],
   });
 }
@@ -88,7 +168,8 @@ async function checkCall(call: ToolCall, api: HookApi, context: Context, options
   if (access) {
     const path = call.arguments.path;
     if (typeof path !== "string") return undefined;
-    try { await options.confinement.check(toolPath(path), access); }
+    const activeConfinement = options.confinementFor ? await options.confinementFor(api.conversationId, context) : options.confinement;
+    try { await activeConfinement.check(toolPath(path), access); }
     catch (error) {
       if (error instanceof PathRefusedError) return { block: error.message };
       throw error;
@@ -101,8 +182,11 @@ async function checkCall(call: ToolCall, api: HookApi, context: Context, options
   if (publishing)
     return { block: `okbrain never lets the agent publish (${publishing}). The user reviews the diff and publishes it from okbrain.` };
   const policy = options.policy();
-  if (policy === "automatic")
-    return { block: "Automatic commands need the container worker, which is not set up. Ask the user to choose Ask before commands." };
+  if (policy === "automatic") {
+    if (!options.dockerWorker)
+      return { block: "Automatic commands need the container worker, which is not set up. Ask the user to choose Ask before commands." };
+    return undefined;
+  }
   if (await options.approved(command)) return undefined;
   const reason = typeof call.arguments.reason === "string" ? call.arguments.reason.trim().slice(0, 300) || null : null;
   const approval = await awaitApproval(api, call.id, command, reason, context, options);

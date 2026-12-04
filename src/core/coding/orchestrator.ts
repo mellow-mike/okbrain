@@ -18,11 +18,12 @@ import { createHash } from "node:crypto";
 import type { Context } from "@earendil-works/chord";
 import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
 import {
-  AssistantEntry, configure, defineDocFamily, defineExtension, defineTask, UsageDoc, type Conversation, type Harness, type HarnessInspection,
-  type TaskId, type TaskOutcome,
+  AssistantEntry, configure, defineDoc, defineDocFamily, defineExtension, defineTask, UsageDoc, type Conversation, type Harness, type HarnessInspection,
+  type JsonObject, type TaskId, type TaskOutcome,
 } from "@earendil-works/pi-durable";
 import { selectAtlasContext, type AtlasContext } from "./atlas/context.ts";
 import { Atlas, AtlasError, type AtlasLocation } from "./atlas/store.ts";
+import type { AgentMode } from "./agent/state.ts";
 import type { RepositoryContextExcerpt, RepositoryContextManifest } from "./repository-context.ts";
 import {
   chooseRoute, routeKey, type OpenRouterPreferences, type RouteCandidate, type RouteDecision, type RoutePrices, type RouteStats, type RoutingPolicy,
@@ -43,6 +44,39 @@ export interface OrchestrationOptions {
   projects?: string[];
 }
 
+export interface AgentWorkOrderEnvState extends JsonObject {
+  worktreePath: string;
+  scopes: string[];
+  baseCommit: string;
+  branch: string;
+  mode: AgentMode;
+}
+
+/** Per-conversation work-order confinement metadata read by `HarnessOptions.env`. */
+export const AgentWorkOrderEnvDoc = defineDoc<AgentWorkOrderEnvState>({
+  kind: "okb.agent.workorder-env",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "initial",
+  initial: () => ({
+    worktreePath: "",
+    scopes: ["."],
+    baseCommit: "",
+    branch: "",
+    mode: "agent",
+  }),
+});
+
+export interface WorkOrderAgentScope {
+  worktreePath: string;
+  branch: string;
+  baseCommit: string;
+  scopes: string[];
+  mode?: AgentMode;
+  tools?: string[];
+}
+
 export interface WorkOrder {
   id: string;
   scope: string;
@@ -54,6 +88,8 @@ export interface WorkOrder {
   manifest: RepositoryContextManifest;
   /** The chosen model, then the models tried in order if its provider fails. */
   models: RouteCandidate[];
+  /** Present when this work order runs with its own confined worktree and tool set. */
+  agentScope?: WorkOrderAgentScope;
 }
 
 export interface WorkOrderPreview {
@@ -367,6 +403,7 @@ interface CallInput {
   content: string;
   instructions: string;
   models: RouteCandidate[];
+  agentScope?: WorkOrderAgentScope;
 }
 interface CallResult {
   conversationId?: number;
@@ -401,10 +438,34 @@ const RoutedCall = defineTask<CallInput, { phase: "call" }, CallResult>({
             // Owned conversations are created in attempt order, so the nth one belongs to the nth attempt.
             const existing = (await tx.scanConversations({ ownerTaskId: runtime.taskId }, input.models.length)).items[attempt];
             const child = existing ?? await tx.createConversation({ ownership: { kind: "task", taskId: runtime.taskId } });
-            if (!existing) await configure(tx, child.id, {
-              model: { provider: candidate.provider, modelId: candidate.model }, tools: [], instructions: input.instructions,
-              ...(candidate.thinkingLevel !== undefined ? { thinkingLevel: candidate.thinkingLevel } : {}),
-            });
+            if (!existing) {
+              const scope = input.agentScope;
+              const selectedTools = scope?.tools?.length
+                ? runtime.registry.tools()
+                  .filter(({ tool }) => scope.tools!.includes(tool.name))
+                  .reduce((acc, { tool }) => {
+                    const idx = acc.findIndex((existingTool) => existingTool.name === tool.name);
+                    if (idx >= 0) acc[idx] = tool;
+                    else acc.push(tool);
+                    return acc;
+                  }, [] as ReturnType<typeof runtime.registry.tools>[number]["tool"][])
+                : [];
+              if (scope) {
+                const envDoc = await tx.doc(AgentWorkOrderEnvDoc, child.id);
+                envDoc.worktreePath = scope.worktreePath;
+                envDoc.scopes = [...scope.scopes];
+                envDoc.baseCommit = scope.baseCommit;
+                envDoc.branch = scope.branch;
+                envDoc.mode = scope.mode ?? "agent";
+              }
+              await configure(tx, child.id, {
+                model: { provider: candidate.provider, modelId: candidate.model },
+                ...(scope ? { cwd: scope.worktreePath } : {}),
+                tools: selectedTools,
+                instructions: input.instructions,
+                ...(candidate.thinkingLevel !== undefined ? { thinkingLevel: candidate.thinkingLevel } : {}),
+              });
+            }
             conversationId = child.id;
             return undefined;
           }, context);
@@ -475,7 +536,7 @@ const Orchestrate = defineTask<OrchestrationInput, Checkpoint, OrchestrationResu
         const children: TaskId<CallResult>[] = [];
         for (const order of input.orders) {
           children.push(await tx.createTask(RoutedCall, {
-            requestId: order.requestId, content: order.content, instructions: input.workerInstructions ?? workerInstructions, models: order.models,
+            requestId: order.requestId, content: order.content, instructions: input.workerInstructions ?? workerInstructions, models: order.models, ...(order.agentScope ? { agentScope: order.agentScope } : {}),
           }, { ownership }));
         }
         return { status: "waiting", checkpoint: { phase: "collect", children }, on: children, policy: "allSettled" };

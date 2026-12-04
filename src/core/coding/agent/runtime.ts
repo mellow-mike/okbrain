@@ -17,13 +17,15 @@ import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { gatewayEnvironment } from "../../ai/local-keys.ts";
+import { ApprovedPatchError, patchDigest, withPreparedPatch, type PatchFileReceipt } from "../approved-patch.ts";
 import type { AtlasLocation } from "../atlas/store.ts";
+import type { DockerWorkerConfig } from "../docker-worker.ts";
 import {
   acquireSession, apiKeyModels, canonicalWorkspace, codingProviderLabel, codingProviders, CodingSessionBusyError, type CodingProvider,
 } from "../durable.ts";
 import { openDurableDatabase } from "../sqlite.ts";
 import { ConfinedEnv, Confinement, normaliseFolders, PathRefusedError, scrubbedShellEnvironment } from "./confined-env.ts";
-import { answerApproval, ApprovalsDoc, maxDenialNote, policyExtension, stopPendingApprovals, type CommandApproval } from "./policy.ts";
+import { AgentChecksDoc, answerApproval, ApprovalsDoc, maxDenialNote, policyExtension, stopPendingApprovals, type AgentCheckRecord, type CommandApproval } from "./policy.ts";
 import {
   AgentConsentError, AgentError, AgentRequestStartedError, AgentSessionBusyError, AgentSessionMissingError, agentModes, agentSessionPattern, approvalDecisions,
   commandPolicies, consentChanges,
@@ -35,7 +37,7 @@ import {
   submitPlanTool, writeTool, type PlanState,
 } from "./tools.ts";
 import {
-  branchSlug, createIsolatedCopy, hasUncommittedChanges, isolatedCopyChanges, lineEndingSettings, removeIsolatedCopy, git, type CopyChanges,
+  branchSlug, createIsolatedCopy, discardAllIsolatedCopyChanges, discardIsolatedCopyFile, hasUncommittedChanges, isolatedCopyChanges, lineEndingSettings, removeIsolatedCopy, git, type CopyChanges,
 } from "./worktree.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -57,6 +59,7 @@ export interface AgentRuntimeOptions {
   /** The environment commands are scrubbed from. Defaults to this process's environment. */
   sourceEnv?: NodeJS.ProcessEnv;
   shellPath?: string;
+  dockerWorker?: DockerWorkerConfig;
 }
 
 export type AgentSessionStatus = "working" | "needs-approval" | "ready-for-review" | "interrupted" | "done";
@@ -79,6 +82,8 @@ export interface AgentSessionSummary {
   /** Approvals waiting for an answer. */
   approvals: CommandApproval[];
   plan: PlanState | null;
+  /** Checks the agent ran in this session, recorded under its own actor. */
+  checks?: AgentCheckRecord[];
   /** Whether the isolated copy differs from its base commit. */
   changed: boolean;
   /** Why the session could not be opened. */
@@ -163,9 +168,9 @@ function validMode(value: unknown): AgentMode {
   throw new AgentError("Choose agent, plan, or ask as the mode.");
 }
 
-function validPolicy(value: unknown): CommandPolicy {
+function validPolicy(value: unknown, dockerWorker?: DockerWorkerConfig): CommandPolicy {
   if (!commandPolicies.includes(value as CommandPolicy)) throw new AgentError("Choose ask or approved as the command policy.");
-  if (value === "automatic")
+  if (value === "automatic" && !dockerWorker)
     throw new AgentError("Automatic commands need the container worker, which is not available yet. Choose Ask before commands or Allow approved commands.");
   return value as CommandPolicy;
 }
@@ -261,7 +266,7 @@ export class AgentRuntime {
       if (error instanceof PathRefusedError) throw new AgentError(error.message);
       throw error;
     }
-    return { provider, model: model.trim(), folders, policy: validPolicy(requested.policy ?? saved?.policy ?? "ask") };
+    return { provider, model: model.trim(), folders, policy: validPolicy(requested.policy ?? saved?.policy ?? "ask", this.#options.dockerWorker) };
   }
 
   /** Check the request against the project's consent, recording it when the user agreed. A stricter policy applies at once. */
@@ -348,7 +353,7 @@ export class AgentRuntime {
       const registry = createRegistry();
       registry.install(agentPromptExtension(record.branch));
       registry.install(defineExtension({ name: "okbrain-agent-tools", tools: [readTool, writeTool, editTool, bashTool, ...map, submitPlanTool] }));
-      registry.install(policyExtension({ session: () => harness!, confinement, policy, covered, approved, folder: record.branch }));
+      registry.install(policyExtension({ session: () => harness!, confinement, policy, covered, approved, folder: record.branch, ...(this.#options.dockerWorker ? { dockerWorker: this.#options.dockerWorker } : {}) }));
       const database = openDurableDatabase(join(directory, "transcript.sqlite"), create);
       let storage: SqliteStorage;
       try { storage = await SqliteStorage.open(database); }
@@ -357,10 +362,11 @@ export class AgentRuntime {
         harness = await Harness.open(storage, {
           models: this.#models(record.provider),
           registry,
-          env: () => new ConfinedEnv({ confinement, scratch, shellEnv, ...(this.#options.shellPath ? { shellPath: this.#options.shellPath } : {}) }),
+          env: () => new ConfinedEnv({ confinement, scratch, shellEnv, policy, ...(this.#options.dockerWorker ? { dockerWorker: this.#options.dockerWorker } : {}), ...(this.#options.shellPath ? { shellPath: this.#options.shellPath } : {}) }),
           conversationCreated: async (tx, conversation) => {
             await tx.doc(ApprovalsDoc, conversation.id);
             await tx.doc(PlanDoc, conversation.id);
+            await tx.doc(AgentChecksDoc, conversation.id);
           },
         }, context);
       } catch (error) { await storage.close(context); throw error; }
@@ -625,9 +631,10 @@ export class AgentRuntime {
   }
 
   async #summary(open: OpenSession): Promise<AgentSessionSummary> {
-    const [approvals, plan, inspection, changed] = await Promise.all([
+    const [approvals, plan, checksDoc, inspection, changed] = await Promise.all([
       open.harness.snapshot(ApprovalsDoc, open.conversation.id, context),
       open.harness.snapshot(PlanDoc, open.conversation.id, context),
+      open.harness.snapshot(AgentChecksDoc, open.conversation.id, context),
       open.harness.inspect(context),
       this.#changed(open.project, open.record),
     ]);
@@ -640,7 +647,7 @@ export class AgentRuntime {
     else if (active) status = open.driving ? "working" : "interrupted";
     else if (changed) status = "ready-for-review";
     else status = (await this.#latestInput(open))?.status === "unanswered" ? "interrupted" : "done";
-    return { ...this.#recordView(open.project, open.record), status, approvals: pending, plan: plan ? { ...plan } : null, changed };
+    return { ...this.#recordView(open.project, open.record), status, approvals: pending, plan: plan ? { ...plan } : null, ...(checksDoc?.records.length ? { checks: checksDoc.records.map((entry) => ({ ...entry })) } : {}), changed };
   }
 
   #recordView(project: Project, record: AgentSessionRecord) {
@@ -716,6 +723,73 @@ export class AgentRuntime {
     const record = project.store.session(session);
     if (!record) throw new AgentSessionMissingError(`No agent session ${session} exists for this project.`);
     return { session, branch: record.branch, ...await isolatedCopyChanges(record.worktree, record.base, project.paths.hooks) };
+  }
+
+  /** Discard one file or all unapplied changes in the isolated copy back to its base commit. */
+  async discard(workspace: string, session: string, filePath?: string): Promise<CopyChanges & { session: string; branch: string }> {
+    return this.#use(workspace, session, async (open) => {
+      const inspection = await open.harness.inspect(context);
+      const active = inspection.tasks.some(({ record }) => record.conversationId === open.conversation.id);
+      if (active) throw new AgentSessionBusyError("Stop the running task before discarding changes in the isolated copy.");
+      if (filePath !== undefined) {
+        await discardIsolatedCopyFile(open.record.worktree, open.record.base, filePath, open.project.paths.hooks);
+      } else {
+        await discardAllIsolatedCopyChanges(open.record.worktree, open.record.base, open.project.paths.hooks);
+      }
+      return { session, branch: open.record.branch, ...await isolatedCopyChanges(open.record.worktree, open.record.base, open.project.paths.hooks) };
+    });
+  }
+
+  /** Rename a session without changing its branch, isolated copy, or transcript. */
+  async rename(workspace: string, session: string, title: string): Promise<AgentSessionSummary> {
+    const cleaned = title.trim().replace(/\s+/gu, " ").slice(0, 80);
+    if (!cleaned) throw new AgentError("Enter a non-empty session title.");
+    const project = await this.#project(workspace);
+    if (!project.store.session(session)) throw new AgentSessionMissingError(`No agent session ${session} exists for this project.`);
+    project.store.setTitle(session, cleaned);
+    return this.#use(workspace, session, async (open) => {
+      open.record = project.store.session(session)!;
+      return this.#summary(open);
+    });
+  }
+
+  /**
+   * Preview or apply the isolated copy's reviewed diff into the user's checkout
+   * using `approved-patch.ts`. Leaves uncommitted changes and never commits.
+   */
+  async apply(
+    workspace: string,
+    session: string,
+    options: { approved?: boolean; previewId?: string } = {},
+  ): Promise<{ previewId: string; files: PatchFileReceipt[]; diff: string; applied: string | null }> {
+    return this.#use(workspace, session, async (open) => {
+      const inspection = await open.harness.inspect(context);
+      const active = inspection.tasks.some(({ record }) => record.conversationId === open.conversation.id);
+      if (active) throw new AgentSessionBusyError("Stop the running task before applying changes to your checkout.");
+      const consent = open.project.store.consent();
+      if (!consent) throw new AgentError("This project has no agent consent.");
+      const changes = await isolatedCopyChanges(open.record.worktree, open.record.base, open.project.paths.hooks);
+      if (!changes.diff) throw new AgentError("There are no unapplied changes in this session's isolated copy.");
+      const diffHash = patchDigest(changes.diff);
+      try {
+        return await withPreparedPatch(open.project.checkout, [...consent.folders], changes.diff, async (prepared) => {
+          const previewId = createHash("sha256")
+            .update(JSON.stringify([1, open.project.id, open.record.name, open.record.base, diffHash, prepared.files]))
+            .digest("hex");
+          if (options.approved !== true) {
+            return { previewId, files: prepared.files, diff: changes.diff, applied: null };
+          }
+          if (options.previewId !== previewId) {
+            throw new AgentError("The diff or checkout changed. Preview the changes again before applying.");
+          }
+          await prepared.apply();
+          return { previewId, files: prepared.files, diff: changes.diff, applied: new Date().toISOString() };
+        });
+      } catch (error) {
+        if (error instanceof ApprovedPatchError) throw new AgentError(error.message);
+        throw error;
+      }
+    });
   }
 
   async archive(workspace: string, session: string, archived: boolean): Promise<AgentSessionSummary> {

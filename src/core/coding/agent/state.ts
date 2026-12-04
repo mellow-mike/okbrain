@@ -255,6 +255,10 @@ export class ProjectStore {
     });
   }
 
+  setTitle(name: string, title: string): void {
+    this.#use(true, (database) => { this.#run(database, "UPDATE sessions SET title = ? WHERE name = ?", title, name); });
+  }
+
   setMode(name: string, mode: AgentMode): void {
     this.#use(true, (database) => { this.#run(database, "UPDATE sessions SET mode = ? WHERE name = ?", mode, name); });
   }
