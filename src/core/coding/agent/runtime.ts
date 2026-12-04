@@ -932,6 +932,12 @@ export class AgentRuntime {
         if (!isApprovedPatchPath(item.path)) {
           throw new AgentError("Path " + item.path + " cannot be published through the GitHub branch flow.");
         }
+        // The branch commit only overlays files onto the base tree, so it
+        // cannot remove the old side of a rename. Refuse it like a deletion
+        // rather than publish both paths.
+        if (item.previousPath !== undefined) {
+          throw new AgentError("File " + item.previousPath + " was renamed to " + item.path + ". Apply locally to push renames and deletions.");
+        }
         const fullPath = join(open.record.worktree, item.path);
         const statInfo = await lstat(fullPath).catch(() => null);
         if (!statInfo || !statInfo.isFile()) {

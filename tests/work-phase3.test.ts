@@ -227,6 +227,11 @@ test("owner falls back to saved per-user provider key while team tokens stay iso
     expect((await fetch(new URL("gui/work.js", teamUrl))).status).toBe(404);
     expect((await fetch(new URL("gui/work-more.js", teamUrl))).status).toBe(404);
     expect((await fetch(new URL("gui/work.css", teamUrl))).status).toBe(404);
+    // The team page's coding.js renders previews through the shared module.
+    const teamPage = await (await fetch(teamUrl)).text();
+    expect(teamPage.indexOf("/gui/coding-preview.js")).toBeGreaterThan(-1);
+    expect(teamPage.indexOf("/gui/coding-preview.js")).toBeLessThan(teamPage.indexOf("/gui/coding.js"));
+    expect((await fetch(new URL("gui/coding-preview.js", teamUrl))).status).toBe(200);
     await req("/team", { action: "stop" });
   } finally {
     await api.stop();
@@ -406,6 +411,82 @@ test("agent publish uses saved per-user GitHub token with reviewed approval, use
     await Promise.race([readLoop, Bun.sleep(3000)]);
     ac.abort();
     expect(seenImportEvent).toBe(true);
+  } finally {
+    await api.stop();
+  }
+});
+
+test("agent publish refuses a renamed file instead of publishing both paths", async () => {
+  const models = createModels();
+  const faux = fauxProvider({ provider: "openai", models: [{ id: "phase3-model" }] });
+  models.setProvider(faux.provider);
+  faux.setResponses([
+    () => fauxAssistantMessage([
+      fauxToolCall("edit", {
+        path: "src/date.ts",
+        edits: [{ oldText: "return value.trim();", newText: "return value.trim().toLowerCase();" }],
+      }, { id: "e1" }),
+    ], { stopReason: "toolUse" }),
+    () => fauxAssistantMessage("Normalized date parsing."),
+  ]);
+
+  const atlasDir = join(root, "atlas");
+  await importRepository({ workspace: checkout }, { stateDir: atlasDir });
+  const stubGh = makeStubGitHub({
+    "package.json": JSON.stringify({ name: "demo-app", scripts: { test: "echo demo-tests-ok" } }, null, 2) + "\n",
+    "src/date.ts": "export function parseDate(value: string) {\n  return value.trim();\n}\n",
+  });
+  setUserGitHubToken("github_pat_phase3renametoken_1234567890", "octocat");
+
+  const ownerToken = "phase3-owner-token-rename";
+  const api = createApiServer({
+    bundle,
+    port: 0,
+    token: ownerToken,
+    coding: { stateDir: join(root, "projects"), models, githubFetch: stubGh.fetchImpl },
+    agentCoding: { stateDir: join(root, "agent"), atlas: { stateDir: atlasDir }, models, githubFetch: stubGh.fetchImpl },
+  });
+
+  try {
+    const req = (path: string, data?: unknown) => fetch(new URL(`api/coding${path}`, api.url), {
+      method: data !== undefined ? "POST" : "GET",
+      headers: { ...(data !== undefined ? { "content-type": "application/json" } : {}), "x-okb-token": ownerToken },
+      ...(data !== undefined ? { body: JSON.stringify(data) } : {}),
+    });
+    await req("/projects", { workspace: checkout });
+    const started = ((await (await req("/agent/start", {
+      workspace: checkout, message: "Normalize dates", provider: "openai", model: "phase3-model", policy: "approved", consent: true,
+    })).json()) as { result: { session: string } }).result;
+
+    const sessionUrl = `/agent/session?workspace=${encodeURIComponent(checkout)}&session=${encodeURIComponent(started.session)}`;
+    let summary: { status: string; worktree?: string } = { status: "working" };
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && summary.status === "working") {
+      summary = ((await (await req(sessionUrl)).json()) as { result: typeof summary }).result;
+      if (summary.status === "working") await Bun.sleep(25);
+    }
+    expect(summary.status).toBe("ready-for-review");
+    expect(summary.worktree).toBeTruthy();
+
+    // The session also moves a tracked file, as a shell command would.
+    await git(summary.worktree!, ["mv", "package.json", "package.renamed.json"]);
+
+    const changes = ((await (await req(`/agent/changes?workspace=${encodeURIComponent(checkout)}&session=${encodeURIComponent(started.session)}`)).json()) as {
+      result: { files: Array<{ path: string; previousPath?: string }> };
+    }).result;
+    expect(changes.files).toContainEqual(expect.objectContaining({ path: "package.renamed.json", previousPath: "package.json" }));
+
+    for (const action of ["preview", "publish"]) {
+      const res = await req("/agent/publish", {
+        workspace: checkout, session: started.session, action,
+        title: "Normalize date parsing", commitMessage: "Normalize date parsing",
+        approval: "0".repeat(64), approved: true,
+      });
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { error: string }).error).toContain("package.json was renamed to package.renamed.json");
+    }
+    expect(stubGh.pulls).toHaveLength(0);
+    expect(stubGh.refs.size).toBe(1);
   } finally {
     await api.stop();
   }

@@ -126,7 +126,8 @@ export async function createIsolatedCopy(
 
 export interface CopyChanges {
   base: string;
-  files: { path: string; insertions: number | null; deletions: number | null }[];
+  /** A renamed file keeps its new path in `path` and its old one in `previousPath`. */
+  files: { path: string; previousPath?: string; insertions: number | null; deletions: number | null }[];
   insertions: number;
   deletions: number;
   diff: string;
@@ -150,9 +151,15 @@ export async function isolatedCopyChanges(path: string, base: string, hooks: str
     const field = fields[index]!;
     if (!field) continue;
     const [added, removed, name] = field.split("\t");
+    const counts = { insertions: added === "-" ? null : Number(added), deletions: removed === "-" ? null : Number(removed) };
     // A rename prints an empty name followed by the old and the new path.
-    const path = name === "" ? (index += 2, fields[index]!) : name!;
-    files.push({ path, insertions: added === "-" ? null : Number(added), deletions: removed === "-" ? null : Number(removed) });
+    if (name === "") {
+      const previousPath = fields[index + 1]!;
+      index += 2;
+      files.push({ path: fields[index]!, previousPath, ...counts });
+    } else {
+      files.push({ path: name!, ...counts });
+    }
   }
   return {
     base, files,
