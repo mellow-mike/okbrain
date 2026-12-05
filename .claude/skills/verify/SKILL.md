@@ -56,18 +56,28 @@ await page.goto("http://127.0.0.1:6591/#home");   // hash routes: home, browse, 
                                                    // ask, add, review, inbox, claims, stats, settings
 ```
 
-Worth driving: Home tiles + quick capture + doctor; Browse filter; a Concept
-view (badges, footnotes, links panel, Reviewed ✓ → trust badge flips to
-human-reviewed); Edit (status / stale_after / sources) then save; New (no
-id → derived); Graph (`window.cy` is a page global: `cy.nodes().length`,
-legend toggles hide nodes); Search; Ask (no provider → a clean error box);
-Add (clip a private URL → guard error boxed, bookmarklet chip present);
-Review snooze; Inbox mark read; Claims stake + resolve; Stats path; Settings
-doctor / upgrade preview / jobs / actor; the brain switcher against a
-read-only mount (write → 403 rendered, never a page error); theme toggle.
+Worth driving: Knowledge Home (`Ask | Note` composer, recent notes, first-save
+offline index); Library (`List | Graph | Focused map`, `/` search, filters);
+Note reader (badges, footnotes, **Links and provenance** right pane, actions
+menu); Edit / New; Graph (`window.cy` is a page global: `cy.nodes().length`,
+legend toggles hide nodes); Search; Ask (citations right pane, no-provider
+banner); Add + Sources (clip a private URL → guard error boxed, bookmarklet
+chip, RSS, conversation/file imports); Review snooze; Inbox mark read; Claims
+stake + resolve; Activity (`#stats`) path; Work (empty state, New project,
+streaming thread, `Cmd/Ctrl+Shift+D` / ``Ctrl+` `` / `Cmd/Ctrl+P`, **More**
+views, Quick sessions); Setup (`#setup`); Settings sections; brain switcher
+against a read-only mount (write → 403 rendered, never a page error); command
+palette (`Cmd/Ctrl+K`), shortcuts sheet (`Cmd/Ctrl+/`), theme toggle, 375 px
+drawer/sheet focus traps, and reduced motion.
 Assert zero `pageerror`s, zero non-127.0.0.1 requests, zero 5xx. Expected
 4xx: guard refusals (403), read-only refusals (403), 404 after switching a
 brain while on a concept the other bundle lacks.
+
+For automated verification, run `bun run smoke:browser` (end-to-end flows
+across Knowledge, Work, Standalone, Team, Usability, and Setup) and
+`bun run scripts/measure-interface.ts` (static + runtime budgets across all 31
+screens at 1440, 900, and 375 px in dark and light themes, reduced motion, and
+500-step Work streaming/scroll performance against the compiled `bin/okb`).
 
 For `viz.html` (`okb export-viz`), `page.goto("file://<bundle>/viz.html")`,
 wait ~1.5 s for the cose layout, then the same `cy` checks; the detail panel
@@ -82,12 +92,11 @@ must show status/trust badges and the `sources` list.
 - A crashed driver leaves its `okb serve` running; the next run then talks to
   the stale server (and its stale binary) — kill it and remove
   `/tmp/okb-gui-e2e-*` first.
-- Motion (design system, `window.Okb`): every route is a view-transition
-  page turn (~380 ms, input swallowed meanwhile) and the theme toggle an ink
-  flood (`html.flooding` until done). Wait for the new view's selector, and
-  for `flooding` to clear, before the next action; computed `font-weight` /
-  outline settle ~150 ms after a state change. Assert fonts with
-  `document.fonts.check('14px "Recursive Sans"')` after `document.fonts.ready`.
+- Motion & fonts (`window.Okb`): route changes use a CSS-only fade (`<= 150 ms`,
+  input is never blocked) and both route fades and the theme toggle skip
+  animations completely under `prefers-reduced-motion: reduce`. Knowledge Home
+  downloads `Inter-Latin.woff2` only (no Recursive fallback on Home); assert
+  fonts with `document.fonts.check('14px Inter')` after `document.fonts.ready`.
 - `bun run src/cli.ts` needs no build; the binary path is
   `bun build --compile --outfile bin/okb src/cli.ts` (plus vec0 beside it)
   when embedding (GUI assets, vendored libs) is what's under test.

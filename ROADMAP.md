@@ -63,7 +63,7 @@ budget baselines. Each phase is one pull request.
   automatic offline local search-index build after the first GUI save without
   any provider call (preserving all 20 routes, 10 Settings sections, and
   `data-via` / `data-rank` attributes).
-- [ ] Phase 5: keyboard, 375 px, theme, and reduced-motion pass. Delete unused
+- [x] Phase 5: keyboard, 375 px, theme, and reduced-motion pass. Delete unused
   code, re-measure the budgets, add Work usability tasks, and update guides.
 
 ### v0.1.0 release
@@ -979,6 +979,9 @@ regression test; then mark `fixed` with the commit/PR ref.
 | B39 | 2026-11-26 | high | coding | Routed calls could reject source that fit the selected model, undercount failed attempts, or trim a worker's saved report. Configured OpenRouter preferences could be ignored or rejected for models using the Messages API. | Orchestration mixed model budgets and synthesis limits, and set preferences through an adapter-specific path | fixed | Validate models and preferences at preview and use Pi's payload hook for both supported OpenRouter adapters. Use each routed model's budget, retain full worker reports, and count failed attempts in total usage. Regression tests in `tests/coding.orchestration.test.ts` |
 | B40 | 2026-11-26 | med | coding | Reimport could retain an earlier history setting, and cancellation at publication could leave incomplete generated knowledge. Merging disjoint source ranges could exceed the budget. | Cache reuse and excerpt merging skipped some inputs and limits | fixed | Refresh history when its bound changes, finish publishing knowledge after the index commits, and bound merged excerpts. Regression tests in `tests/coding.atlas.test.ts` |
 | B41 | 2026-11-27 | med | coding | A scoped monorepo import could lose the package layout inferred from tracked root markers. | Package discovery treated the scoped file list as the entire workspace. | fixed | Check known root markers in Git for layout only. Keep their source outside the import scope. |
+| B42 | 2026-12-04 | high | gui | Opening Note right-pane `sources:` threw on nonexistent `R.internalSourceId`/`R.sourceList`, RSS submit threw on `RssPullResult[]`, and `#coding/standalone` crashed when mounted via `work.js` without `coding.js` helpers or a `<header>`. | Phase 3/4 rewrites diverged from `okbRender` helper names, RSS return shape, and `coding-standalone.js` host dependencies. | fixed | Wired `R.sourceNoteCandidates`/`R.sourcesList`, iterated `RssPullResult[]`, extracted shared coding helpers into `src/gui/coding-preview.js`, and added local `<header>` + context controls fallback in `coding-standalone.js`. Regression tests in `tests/phase5-finish.test.ts` and `scripts/smoke-browser.ts`. |
+| B43 | 2026-12-04 | med | gui | Navigating or switching brains did not abort in-flight Ask streams, right panes stayed stale across `#concept/a` → `#concept/b` or brain switches, completing Ask could wipe unsent composer edits, and Work background composer refreshes could drop open `@` autocomplete or disturb typing. | Route/brain binding only keyed on route name, Ask abort/revision guards were missing, and `renderComposerBar()` replaced the textarea unconditionally. | fixed | Exposed `okbKnowledge.abortActiveAsk()`, bound right panes to `route|arg|brain`, added `mountComposer` revision guards (`getRevision`/`clearIfUnchanged`), and fingerprinted Work's header/composer with keyed incremental thread rendering and live `@` rebinding. Verified in `tests/phase5-finish.test.ts`, `scripts/smoke-browser.ts`, and `scripts/measure-interface.ts`. |
+| B44 | 2026-12-04 | med | packaging | macOS app smoke check (`bun run package:mac --smoke`) failed on CI after the Phase 3/4 UI redesign because `Okbrain.swift` still polled pre-redesign Knowledge/Work selectors. | Smoke selectors in `packaging/macos/Okbrain.swift` were not updated when Home and Work DOM changed. | fixed | Updated `Okbrain.swift` selectors to `#h-composer .k-composer-input` and `.work-empty-wrap, #work-composer-shell`. Verified locally with `bun run package:mac --smoke` (exit 0). |
 | _(example)_ | _2026-06-28_ | _med_ | _engine_ | _`okb index` doubles edges on re-run_ | _upsert not keyed on (src,dst,rel)_ | _open_ | _—_ |
 
 Severity: `crit` (data loss / corruption / non-conformant write) · `high`
@@ -1046,6 +1049,31 @@ Capture anything not yet placed in a stage; promote into a stage when picked up.
 ## Progress Log
 
 Newest first. Each entry records changes and the next work.
+- 2026-12-04 — Completed Phase 5 (interface finish, cleanup, and doc refresh):
+  ran full keyboard, 375 px, dark/light theme, and reduced-motion passes across
+  all 31 screens (`scripts/measure-interface.ts`) and updated `scripts/smoke-browser.ts`
+  and `packaging/macos/Okbrain.swift` for the redesigned Work & Knowledge UI.
+  Fixed all PR #37 review findings (Ask abort on navigation/brain switch,
+  route-arg + brain right-pane binding, `RssPullResult[]` rendering, composer
+  edit preservation) plus Note `sources:` rendering, `#coding/standalone`
+  self-contained mounting via shared `src/gui/coding-preview.js`, Ask clipboard
+  fallback, 50-row conversation export pagination, Work `@` autocomplete
+  survival across refreshes, Settings `.settings-workspace` selector, and
+  375 px tag select overflow. Deleted 125 KB of unreachable owner code from
+  team-only `src/gui/coding.js`, eliminated CSS gradients, decorative shadows,
+  extra surface levels, and raw `px` font sizes, paused Settings polls when
+  `document.hidden`, and switched Work streaming to keyed incremental thread
+  diffing + fingerprinted composer (`0 ms` max long task while typing through a
+  500-step stream, `18 ms` max scroll frame). Added `W1`–`W4` Work tasks to
+  `docs/USABILITY.md`, refreshed `README.md`, `docs/PERSONAL.md`,
+  `docs/CODING.md`, `docs/PRODUCT-PLAN.md`, `docs/context/REFERENCES.md`,
+  `.claude/skills/verify/SKILL.md`, `CONTEXT.md`, and `ROADMAP.md`, and added
+  `tests/phase5-finish.test.ts` + expanded `tests/gui.tokens.test.ts`. Verified
+  with `bun install --frozen-lockfile`, `bun run typecheck`, `bun test` (865
+  pass, 9 skip, 0 fail), `bun run build`, `bun run smoke:browser`,
+  `bun run package:mac --smoke`, and `scripts/measure-interface.ts` (Home
+  scripts 283,050 B, own JS 718,478 B, own CSS 85,865 B, Home TTI 66 ms / 4x
+  224 ms, route change 10 ms median, 0 overflows/unnamed/<24 px/page errors/5xx).
 - 2026-12-04 — Completed Phase 4 (Knowledge interface): upgraded the Knowledge
   shell sidebar to the five primary items (**New note**, **Home**, **Ask**,
   **Library**, **Add**), a brain switcher menu under the workspace switch, a

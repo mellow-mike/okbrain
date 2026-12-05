@@ -340,7 +340,7 @@ final class Okbrain: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
                         }
                         return false;
                     }
-                    if (!await ready('#h-cap') || !window.OKB_TOKEN) return 'Personal Home did not initialize.';
+                    if (!await ready('#h-composer .k-composer-input') || !window.OKB_TOKEN) return 'Personal Home did not initialize.';
                     const indexed = await fetch('/api/op/index', {
                         method: 'POST', headers: { 'x-okb-token': window.OKB_TOKEN }, body: '{}',
                     });
@@ -351,7 +351,7 @@ final class Okbrain: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUI
                     });
                     if (!vectors.ok) return 'The bundled runtime could not load its sqlite-vec extension.';
                     location.hash = 'coding';
-                    if (!await ready('.coding-projects form')) return 'The Coding workspace did not initialize.';
+                    if (!await ready('.work-empty-wrap, #work-composer-shell')) return 'The Work workspace did not initialize.';
                     return true;
                     """)
                 try await self.smokeGraphExport(webView)

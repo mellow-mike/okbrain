@@ -13,7 +13,7 @@ Use the **Work** workspace in the Mac app or local web app to review source file
 
 You can also save one per-user fine-grained GitHub token in **Setup** (`#setup`) or **Settings → Connections** (stored privately in per-user application data, never passed to the coding agent; per-project tokens keep precedence) to list repositories and branches during setup. From the macOS app File menu, use **Work** (`⌘2`), **New Session** (`⌘N`), or **New Project…**.
 
-If you are starting from a GitHub link, expand **Prepare GitHub checkout** under **Add a project**. Enter the GitHub.com HTTPS repository and exact branch, then approve preparing a shallow checkout in private app data. For a private repository, supply your GitHub login and a fine-grained token restricted to that repository with **Contents** read access. The checkout uses the token for its fetch and keeps only the worktree and import receipt. Repeating the selected repository and branch reopens the saved copy and preserves local edits. The form fills the workspace path so you can set its permitted directories, model, and credentials before choosing **Add project**. [Git fetch](https://git-scm.com/docs/git-fetch), [Git checkout](https://git-scm.com/docs/git-checkout), [GitHub checkout setup](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository)
+If you are starting from a GitHub link, open **New project → From GitHub** (from the empty workspace, the `+` / **More** menu, or **File → New Project…** on macOS). Pick a repository from your saved fine-grained token or enter a GitHub.com HTTPS URL and branch, then prepare a shallow checkout in private app data. For a private repository without a saved token, supply your GitHub login and a fine-grained token restricted to that repository with **Contents** read access. The checkout uses the token for its fetch and keeps only the worktree and import receipt. Repeating the selected repository and branch reopens the saved copy and preserves local edits. [Git fetch](https://git-scm.com/docs/git-fetch), [Git checkout](https://git-scm.com/docs/git-checkout), [GitHub checkout setup](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository)
 
 Managed checkout preparation requires Git on the computer running okbrain. It supports branches with up to 10,000 regular files, 16 MiB per file, and 256 MiB total. Register an existing local checkout for a branch that requires symlinks, submodules, or a larger worktree.
 
@@ -25,7 +25,7 @@ Choose **View saved request source** in the app or editor to review a selected r
 
 For explicit files and repository excerpts, you can let the model look up line numbers inside the current request’s approved source. Select the option before previewing, then review the selection and approve it. Each lookup reads at most 24 consecutive lines from a single saved file or excerpt. The provider may make an extra request to turn the lookup results into an answer. Completed requests report usage from both turns. Open **Approved source lookups** in the selected request to see the ranges Pi returned and the counts of refused or incomplete calls. The run report and editor inspection include the same bounded receipt. A later request starts with its own choice.
 
-Use **Project settings** to rotate or remove an API key, inspect the audit log, or set transcript retention. Project audit events include the action, actor, timestamp, and session or request ID when applicable. The audit log remains after transcript deletion.
+Use **More → Project settings**, **More → Audit events**, and **More → Retention** to rotate or remove a per-project API key, inspect the audit log, or set transcript retention. Project audit events include the action, actor, timestamp, and session or request ID when applicable. The audit log remains after transcript deletion.
 
 ### Record review feedback
 
@@ -75,9 +75,9 @@ To erase a standalone transcript, select the session and open **Delete standalon
 
 ## Give a team member access
 
-Save a project-specific provider API key and create a token for the member in **Project settings → Team access**. Copy the token when it appears. Each token grants access to a single project and expires after seven days. The operator can revoke it before then.
+Save a project-specific provider API key in **More → Project settings**, then create a token for the member in **More → Team access**. Copy the token when it appears. Each token grants access to a single project and expires after seven days. The operator can revoke it before then.
 
-In **Work**, open **Team browser access** and start a separate listener. If a project is already open, use **Switch or manage projects** in the repository sidebar, then expand **Manage projects and team access**. A member opens the team workspace URL and enters their project token. They can preview and approve sources, inspect project runs and their saved task and source, cancel or resume runs, and record reviews. Project configuration, credentials, token management, and transcript deletion stay with the local operator.
+In **Work**, open **More → Team access** and start the separate team listener. A member opens the team workspace URL (`coding-team.html`) and enters their project token. They can preview and approve sources (**Add context** / **Preview source**), inspect project runs and their saved task and source, cancel or resume runs, and record reviews. Agent runs, project configuration, credentials, token management, and transcript deletion stay with the local operator.
 
 The team listener binds to `127.0.0.1`. For remote access, an operator can configure a TLS reverse proxy that directs the declared HTTPS origin to the team listener and sets the upstream Host header to `127.0.0.1:<team port>`. The listener serves the coding workspace and its project-token routes. Keep the separate local operator listener private.
 
@@ -354,7 +354,7 @@ okb code lesson --workspace ./my-monorepo --anchors packages/auth \
 okb code skills --workspace ./my-monorepo
 ```
 
-`okb code skills` lists each fact, skill, and lesson with its state and its acceptance counts when sent and when withheld. `--disable <id>` stops delivery, and `--enable <id>` clears its earlier counts and starts a new trial. An explicit `status: stable` or `status: deprecated` in a skill's file overrides its measured state. Measurements live in `learning.sqlite`, so `--everything` clears them while preserving the Markdown. The app’s repository map controls list measured skills and allow the local owner to record lessons. In **Standalone sessions**, they can also restart or disable a trial and forget learned state. Recording the same lesson with the same anchors again preserves the existing note.
+`okb code skills` lists each fact, skill, and lesson with its state and its acceptance counts when sent and when withheld. `--disable <id>` stops delivery, and `--enable <id>` clears its earlier counts and starts a new trial. An explicit `status: stable` or `status: deprecated` in a skill's file overrides its measured state. Measurements live in `learning.sqlite`, so `--everything` clears them while preserving the Markdown. **More → Code map** and **More → Learned state** list measured skills and let the local owner record lessons, restart or disable trials, and manage learned state (and **Quick sessions** provides the same controls for standalone workspaces). Recording the same lesson with the same anchors again preserves the existing note.
 
 Learned state is a separate `learning.sqlite` beside the map. For each of the most recent 2,000 reviewed requests it keeps the session name, request ID, outcome, a 256-number hashed sketch of the task's words, and the paths, names, and scores of up to 96 candidate units. Vocabulary is stored as single words attached to a declaration, up to six per accepted request. It holds no source text, no prompts, and no answers. Because it contains words from your tasks and the names of your files and declarations, protect it like a transcript.
 
@@ -414,7 +414,7 @@ Without a routing policy, every call uses the session's model. A policy lists up
 }
 ```
 
-Pass the policy with `--routing-json` to `okb code plan` and `okb code run --orchestrate`. In a project, the owner saves it under **Project settings → Repository map → Routing policy**. In a standalone request, paste it into **Routing policy (optional JSON)** before previewing the plan.
+Pass the policy with `--routing-json` to `okb code plan` and `okb code run --orchestrate`. In a project, the owner saves it under **More → Routing**. In a **Quick session** (`#coding/standalone`), paste it into **Routing policy (optional JSON)** before previewing the plan.
 
 The model for each work order is chosen when the plan is built and is shown in the preview. The router estimates each candidate's cost of reaching an accepted result: Pi's listed price for the expected tokens, plus the chance of a rejected result multiplied by `reviewCost` and a retry on the baseline. `reviewCost` is what a rejected result costs you in review time, in US dollars. The default is 0.5, and higher values favour stronger models.
 
@@ -497,7 +497,7 @@ Pi excludes earlier turns from subsequent model requests in this session. An app
 
 ### Compact context locally
 
-To keep recent turns in a long session, select a saved request from an idle session in **Recent sessions** or **Standalone sessions**, then choose **Compact context locally**. Verify the session name, check **Compact older context and keep saved run history**, and choose **Compact context**. In VS Code or Cursor, choose **Compact context locally** from the saved run’s actions and confirm **Compact Context**.
+To keep recent turns in a long agent session, type `/compact` in the composer or open the session menu (`…`) / context ring and choose **Compact context**. In **Quick sessions** (`#coding/standalone`) or the team workspace, select a saved request from an idle session, choose **Compact context locally**, verify the session name, check **Compact older context and keep saved run history**, and choose **Compact context**. In VS Code or Cursor, choose **Compact context locally** from the saved run’s actions and confirm **Compact Context**.
 
 Pi uses a short recap of older active turns and keeps recent turns verbatim. The recap is generated on this device without a provider call. Saved requests, sources, answers, reviews, and usage remain available. If there is too little context, the action reports that and leaves the history as it was. The recap can omit details from older turns, so reattach important source before relying on it again.
 
@@ -568,7 +568,7 @@ bun run packaging/coding-worker/smoke.ts "$OKB_CODING_WORKER_IMAGE"
 
 ### Check a deployment from the app
 
-In the Mac or local web app, open **Work → Project settings → Deployment checks**. The local operator can review the worker mode, pinned image ID and configured network, project provider and model, credential source, transcript retention policy, and team listener status. The panel shows credential presence without revealing its value. Project member tokens cannot open this panel.
+In the Mac or local web app, open **Work → More → Deployment**. The local operator can review the worker mode, pinned image ID and configured network, project provider and model, credential source, transcript retention policy, and team listener status. The panel shows credential presence without revealing its value. Project member tokens cannot open this panel.
 
 With a writable brain selected on a server using Linux Docker workers, choose **Run offline worker check**. The check looks up the pinned image in local Docker, inspects the configured network, and launches a disposable container with Docker's `none` network. The result lists the observed session mount, filesystem and process controls, and network isolation. Use the passing, failing, or skipped checks to see which controls ran. The probe uses synthetic files and requires no provider account. [Docker `none` network](https://docs.docker.com/engine/network/drivers/none/)
 
@@ -578,7 +578,7 @@ Verify provider access, team access through the deployed HTTPS endpoint, and bac
 
 ### Limit transcript retention
 
-In **Project settings → Transcript retention**, set the number of days to keep inactive sessions. Leave the field blank to keep transcripts until you delete them. Saving a limit checks sessions in the selected project immediately. The Coding server also checks at startup and hourly, processing up to 24 expired sessions per check. Activity includes run status, review, patch application, and activity in any alternative review branch. A running or interrupted request or a pending approved patch protects the entire transcript.
+In **More → Retention**, set the number of days to keep inactive sessions. Leave the field blank to keep transcripts until you delete them. Saving a limit checks sessions in the selected project immediately. The Coding server also checks at startup and hourly, processing up to 24 expired sessions per check. Activity includes run status, review, patch application, and activity in any alternative review branch. A running or interrupted request or a pending approved patch protects the entire transcript.
 
 Expiry removes the parent session and its alternative branches through the same recoverable deletion ledger as manual deletion. It clears their run records and the alternatives’ local patch and publication records. Delete the parent session to remove the transcript yourself. The audit, original-run GitHub publication receipts, and expired request IDs remain. GitHub keeps its published branches and pull requests. An expired ID returns an explicit expiration error when retried. If a service uses backups, apply the deployment's retention policy to backup copies separately.
 
@@ -592,7 +592,7 @@ The audit records separate patch-approval and application events. Repeating the 
 
 ## Review a project on GitHub
 
-Open the project in **Coding**, then open **GitHub → Connection settings** and choose **Detect GitHub remotes**. Select the repository already configured in the project's Git checkout and save the connection. The current integration supports GitHub.com. To read a private repository, use a fine-grained personal access token restricted to that repository with **Issues** and **Pull requests** read permissions. The token stays in the project's local application data. Disconnecting removes the saved binding and credential. [Create a fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token)
+Open the project in **Work**, then open **More → GitHub** (or **Changes → Create pull request** for an agent session) and connect the repository. For manual GitHub issue browsing and review connections, choose **Detect GitHub remotes**, select the repository already configured in the project's Git checkout, and save the connection. The current integration supports GitHub.com. To read a private repository, use a fine-grained personal access token restricted to that repository with **Issues** and **Pull requests** read permissions (or your saved per-user fine-grained token from **Settings → Connections**; per-project tokens keep precedence). Per-project tokens stay in the project's local application data. Disconnecting removes the saved binding and credential. [Create a fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token)
 
 Choose **Refresh GitHub activity** to load recent open issues and pull requests. The app sends the token and repository requests to GitHub. The activity view displays titles and URLs. Refresh stops if the configured Git remote now points at a different repository.
 

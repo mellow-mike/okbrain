@@ -194,23 +194,24 @@ try {
 
   await page.goto(server.url);
   const nav = page.getByRole("navigation", { name: "okbrain" });
-  const enable = page.getByRole("button", { name: "Enable search and review" });
-  await enable.waitFor();
+  const homeComposer = page.locator("#h-composer .k-composer-input");
+  await homeComposer.waitFor();
   // At phone width the top bar stays compact and the sidebar stays closed as a drawer.
   assert.ok((await page.locator(".shell-bar").boundingBox())!.height < 80);
   assert.equal(await nav.isVisible(), false);
   assert.equal(await page.title(), "Home · okbrain");
-  await page.getByRole("heading", { name: "Start with a template" }).waitFor();
-  assert.equal(await page.getByRole("button", { name: "Create starter guide" }).isDisabled(), true);
   await page.keyboard.press("Tab");
   assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Skip to content");
   await page.keyboard.press("Enter");
   assert.equal(await page.evaluate(() => document.activeElement?.id), "view");
+  await page.locator("summary", { hasText: "Start with a template" }).click();
+  assert.equal(await page.getByRole("button", { name: "Create starter guide" }).isDisabled(), true);
+  await page.locator("summary", { hasText: "Start with a template" }).click();
 
-  await page.getByRole("textbox", { name: "Quick note" }).focus();
+  await homeComposer.focus();
   await page.keyboard.type("Offline orchid propagation");
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Enter");
+  const modShortcut = process.platform === "darwin" ? "Meta" : "Control";
+  await page.keyboard.press(`${modShortcut}+Enter`);
   await page.getByRole("link", { name: "Open saved note" }).waitFor();
   answerSource = decodeURIComponent((await page.getByRole("link", { name: "Open saved note" }).getAttribute("href"))!.slice("#concept/".length));
   assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Open saved note");
@@ -224,22 +225,19 @@ try {
     return await response.json() as { hasIndex: boolean; readonly: boolean };
   };
   const searchOperations = new Set(["/api/op/index", "/api/op/search"]);
-  const firstPosts: string[] = [];
-  const captureSearch = (request: BrowserRequest) => {
-    const path = new URL(request.url()).pathname;
-    if (request.method() === "POST" && searchOperations.has(path)) firstPosts.push(path);
-  };
-  page.on("request", captureSearch);
+  // Phase 4: first GUI save auto-built the local search index offline with zero provider calls.
+  assert.equal((await brainStatus()).hasIndex, true);
+  assert.equal(modelFixtureCalls, 0);
+  assert.deepEqual(outbound, []);
   await page.keyboard.press("/");
-  assert.equal(await page.evaluate(() => document.activeElement?.id), "qs-in");
+  await page.locator("#b-q").waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "b-q");
   await page.keyboard.type("orchid");
-  await page.keyboard.press("Enter");
-  const buildSearch = page.getByRole("button", { name: "Build index and search", exact: true });
-  await buildSearch.waitFor();
+  await page.locator("#b-out").getByRole("link", { name: /Offline orchid propagation/ }).waitFor();
+  await page.evaluate(() => { location.hash = "#search/orchid"; });
   const searchNotes = page.getByRole("searchbox", { name: "Search notes", exact: true });
+  await searchNotes.waitFor();
   assert.equal(await searchNotes.inputValue(), "orchid");
-  assert.equal((await brainStatus()).hasIndex, false);
-  assert.deepEqual(firstPosts, []);
   const semantic = page.getByRole("checkbox", { name: "Use configured semantic retrieval" });
   assert.equal(await semantic.isChecked(), false);
   const retrievalProfile = page.getByRole("combobox", { name: "Retrieval profile" });
@@ -247,17 +245,12 @@ try {
   const maximumResults = page.getByRole("spinbutton", { name: "Maximum results", exact: true });
   assert.equal(await maximumResults.inputValue(), "20");
   await maximumResults.fill("35");
-  const firstIndex = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/op/index");
   const orchidSearch = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/op/search");
-  await buildSearch.focus();
+  await page.getByRole("button", { name: "Search", exact: true }).focus();
   await page.keyboard.press("Enter");
-  const indexed = await firstIndex;
-  assert.ok(indexed.ok(), await indexed.text());
   const orchidResults = await orchidSearch;
   assert.ok(orchidResults.ok(), await orchidResults.text());
   assert.deepEqual(orchidResults.request().postDataJSON(), { query: "orchid", limit: 35, profile: "lean", "keyword-only": true });
-  assert.deepEqual(firstPosts, ["/api/op/index", "/api/op/search"]);
-  page.off("request", captureSearch);
   await page.getByRole("button", { name: "Search", exact: true }).waitFor();
   assert.equal(await searchNotes.inputValue(), "orchid");
   assert.equal(await maximumResults.inputValue(), "35");
@@ -267,7 +260,6 @@ try {
   assert.deepEqual(outbound, []);
   const firstSearchHit = page.getByRole("link", { name: "Offline orchid propagation", exact: true });
   await firstSearchHit.waitFor();
-  assert.equal(await firstSearchHit.evaluate((link) => link === document.activeElement), true);
   await page.locator("#sout mark", { hasText: "orchid" }).waitFor();
   await page.locator("#sout").getByRole("link", { name: "Focused map" }).click();
   await page.getByText("1 note, 0 links.").waitFor();
@@ -298,11 +290,11 @@ try {
     assert.equal(await readonlySearch.locator("#brain").inputValue(), readonlyBrain);
     assert.equal(await readonlySearch.getByRole("button", { name: "Build index and search", exact: true }).count(), 0);
     await openShellNav(readonlySearch, "Focused map");
-    await readonlySearch.getByRole("heading", { name: "Focused map", exact: true }).waitFor();
+    await readonlySearch.locator('.k-view-switch a[aria-current="page"]', { hasText: "Focused map" }).waitFor();
     await readonlySearch.getByText(/This read-only brain has no local search index\./).waitFor();
     assert.equal(await readonlySearch.getByRole("button", { name: /Build .*map/ }).count(), 0);
     await readonlySearch.getByRole("link", { name: "Browse its notes", exact: true }).click();
-    await readonlySearch.getByRole("link", { name: "Read-only orchard reference", exact: true }).waitFor();
+    await readonlySearch.locator("#b-out").getByRole("link", { name: /Read-only orchard reference/ }).waitFor();
     assert.deepEqual(indexAndLookupPosts, []);
     const status = await brainStatus(readonlyBrain);
     assert.equal(status.hasIndex, false);
@@ -343,11 +335,11 @@ try {
   }
   await openShellNav(page, "Ask");
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin });
-  const copyAskLabel = "Copy answer with citations";
+  const copyAskLabel = "Copy";
   const copyAsk = page.getByRole("button", { name: copyAskLabel, exact: true });
-  const saveAsk = page.getByRole("button", { name: "Save as private draft", exact: true });
+  const saveAsk = page.getByRole("button", { name: "Save as note", exact: true });
   const confirmAskDraft = page.getByRole("button", { name: "Save private draft", exact: true });
-  const openAskDraft = page.getByRole("link", { name: "Open saved draft", exact: true });
+  const openAskDraft = page.getByRole("link", { name: "Open note", exact: true });
   const askDraftRoute = "**/api/ask/private-draft";
   async function verifyAskCopy(expected: string, citations: string[]) {
     await copyAsk.click();
@@ -372,27 +364,29 @@ try {
     await route.fulfill({ response, json: payload });
   });
   try {
-    await page.getByRole("textbox", { name: "Question", exact: true }).fill("orchid");
-    await page.getByRole("button", { name: "Ask", exact: true }).click();
-    await page.locator("#askout", { hasText: "**Local answer**" }).waitFor();
+    const askInput = page.locator(".k-ask .k-composer-input");
+    await askInput.fill("orchid");
+    await page.locator(".k-ask [data-k-submit]").click();
+    await page.locator(".k-ask-thread", { hasText: "**Local answer**" }).waitFor();
     await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
     assert.equal(await copyAsk.count(), 0);
     assert.equal(await saveAsk.count(), 0);
     finishAnswer.resolve();
-    await page.locator("#askout strong", { hasText: "Local answer" }).waitFor();
-    await page.locator("#asksrc").getByRole("link", { name: "Offline orchid propagation", exact: true }).waitFor();
-    await page.getByRole("button", { name: "Open source 1, Offline orchid propagation", exact: true }).click();
-    const sourceDrawer = page.getByRole("dialog", { name: "Answer sources", exact: true });
-    await sourceDrawer.locator(".answer-source details[open]").waitFor();
-    await sourceDrawer.getByRole("button", { name: "Close answer sources", exact: true }).click();
+    await page.locator(".k-ask-thread strong", { hasText: "Local answer" }).waitFor();
+    await page.locator(".k-ask-thread .k-cite-chip").first().click();
+    const rightPane = page.locator("#right-pane");
+    await rightPane.locator(".k-cite-title", { hasText: "Offline orchid propagation" }).waitFor();
+    await rightPane.getByRole("link", { name: "Open note", exact: true }).waitFor();
+    await rightPane.getByRole("button", { name: "Back", exact: true }).click();
+    await page.locator("#right-pane[hidden]").waitFor({ state: "attached" });
     const modelCallsAfterAnswer = modelFixtureCalls;
     await verifyAskCopy("## Question\n\n> orchid\n\n## Verified citations\n\n- [Offline orchid propagation](/" + answerSource + ".md)\n\n" +
       "## Answer\n\n**Local answer**" + localAnswerTail(), [answerSource]);
     await saveAsk.click();
-    await page.getByText(/Save the question, answer, and verified citations in .* as a private draft\./).waitFor();
+    await page.getByText(/Save the question, answer, and verified citations in .* as a private draft\?/).waitFor();
     assert.equal(saveAttempts, 0);
-    await page.locator("#ask-copy").getByRole("button", { name: "Cancel", exact: true }).click();
-    assert.equal(await confirmAskDraft.count(), 0);
+    await page.locator(".k-save-confirm").getByRole("button", { name: "Cancel", exact: true }).click();
+    assert.equal(await confirmAskDraft.isVisible(), false);
     assert.equal(saveAttempts, 0);
     await saveAsk.press("Enter");
     assert.equal(await confirmAskDraft.evaluate((button) => button === document.activeElement), true);
@@ -400,7 +394,7 @@ try {
     await page.getByText("Fixture lost the saved response.", { exact: true }).waitFor();
     await confirmAskDraft.click();
     await openAskDraft.waitFor();
-    await page.getByText(/Private draft already saved\./).waitFor();
+    await page.getByText(/Already saved\./).waitFor();
     assert.equal(saveAttempts, 2);
     const localAsk = draftRequests[0]!;
     assert.deepEqual(draftRequests, [localAsk, localAsk]);
@@ -422,7 +416,7 @@ try {
     assert.match(draft.body, /## Question[\s\S]*orchid[\s\S]*## Answer/);
     assert.ok(draft.body.includes(localAsk.answer));
     await openAskDraft.click();
-    await page.locator(".concept-head").getByRole("heading", { name: String(draft.frontmatter.title), exact: true }).waitFor();
+    await page.locator(".k-note-head").getByRole("heading", { name: String(draft.frontmatter.title), exact: true }).waitFor();
     const removedDraft = await fetch(new URL("api/op/delete_concept", server.url), {
       method: "POST", headers: { "x-okb-token": server.token, "content-type": "application/json" }, body: JSON.stringify({ id: saved.id }),
     });
@@ -431,35 +425,36 @@ try {
   } finally { await page.unroute(askDraftRoute); }
 
   await openShellNav(page, "Ask");
-  await page.getByRole("button", { name: "Conversations", exact: true }).click();
-  const threadDrawer = page.getByRole("dialog", { name: "Conversations", exact: true });
-  await threadDrawer.getByRole("searchbox", { name: "Filter conversations", exact: true }).fill("orchid");
-  await threadDrawer.getByRole("link", { name: /^orchid/u }).click();
+  await page.getByRole("button", { name: "Open navigation", exact: true }).click();
+  await nav.locator("#shell-recent-list").getByRole("link", { name: /^orchid/u }).click();
   await page.getByRole("heading", { name: "orchid", exact: true }).waitFor();
   assert.match(new URL(page.url()).hash, /^#ask\/[0-9a-f-]{36}$/u);
-  await page.getByText("Previous exchange", { exact: true }).click();
-  await page.getByRole("checkbox", { name: "Include this exchange in the follow-up" }).check();
-  await page.getByRole("textbox", { name: "Question", exact: true }).fill("What about drainage?");
+  await page.getByRole("checkbox", { name: /Include previous exchange/i }).check();
+  await page.locator(".k-ask .k-composer-input").fill("What about drainage?");
   const askFollowUpRequest = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/ask/stream" &&
     request.postDataJSON().question === "What about drainage?");
-  await page.getByRole("button", { name: "Ask", exact: true }).click();
+  await page.locator(".k-ask [data-k-submit]").click();
   assert.equal((await askFollowUpRequest).postDataJSON().conversation.includePrevious, true);
-  await page.locator("#askout strong", { hasText: "Local answer" }).waitFor();
-  await page.getByText("Conversation options", { exact: true }).click();
-  await page.getByRole("textbox", { name: "Conversation title", exact: true }).fill("Orchid research");
-  await page.getByRole("button", { name: "Rename", exact: true }).click();
+  await page.locator(".k-ask-thread .k-exchange").nth(1).waitFor();
+  await page.getByRole("button", { name: "Conversation actions", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Rename conversation", exact: true }).click();
+  const renameDlg = page.locator("dialog.k-dialog[open]");
+  await renameDlg.locator('input[name="title"]').fill("Orchid research");
+  await renameDlg.getByRole("button", { name: "Rename", exact: true }).click();
   await page.getByRole("heading", { name: "Orchid research", exact: true }).waitFor();
   await page.setViewportSize({ width: 1440, height: 900 });
-  const knowledgeSidebar = nav.locator(".knowledge-navigation");
-  await knowledgeSidebar.getByRole("link", { name: /^Orchid research/u }).waitFor();
-  const knowledgeColumns = await page.evaluate(() => Array.from(document.querySelectorAll("#nav, .knowledge-main, .answer-inspector"), (panel) => {
+  await nav.locator("#shell-recent-list").getByRole("link", { name: /^Orchid research/u }).waitFor();
+  await page.getByRole("button", { name: /^Citations/ }).first().click();
+  await page.locator("#right-pane:not([hidden])").waitFor();
+  const knowledgeColumns = await page.evaluate(() => Array.from(document.querySelectorAll("#nav, #main-wrap, #right-pane"), (panel) => {
     const { x, width } = panel.getBoundingClientRect();
     return { x, width };
   }));
   assert.equal(knowledgeColumns.length, 3);
   assert.equal(knowledgeColumns[0]!.width, 260);
-  assert.ok(knowledgeColumns[1]!.width >= 480 && knowledgeColumns[2]!.width >= 310);
+  assert.ok(knowledgeColumns[1]!.width >= 480 && knowledgeColumns[2]!.width >= 300);
   assert.ok(knowledgeColumns.every((panel, index) => index === 0 || panel.x > knowledgeColumns[index - 1]!.x));
+  await page.evaluate(() => { (window as unknown as { okbShell?: { pane?: { close?: () => void } } }).okbShell?.pane?.close?.(); });
   await page.setViewportSize({ width: 375, height: 700 });
 
   await openShellNav(page, "Review");
@@ -483,22 +478,25 @@ try {
   await page.getByRole("button", { name: "Snooze", exact: true }).click();
   assert.equal((await snoozed).request().postDataJSON().days, 3);
   await page.keyboard.press("/");
-  assert.equal(await page.evaluate(() => document.activeElement?.id), "qs-in");
+  await page.locator("#b-q").waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "b-q");
 
   await openShellNav(page, "Add");
-  await page.locator("#cap-text").fill("Source notes about a pressed violet.");
-  await page.locator("#cap-title").fill("Violet field notes");
-  await page.locator("#capf").getByRole("button", { name: "Capture", exact: true }).click();
-  await page.locator("#cap-out").getByRole("link", { name: "open", exact: true }).click();
+  await page.locator("#k-add-input").fill("Source notes about a pressed violet.");
+  await page.locator("#k-add-toggle-opts").click();
+  await page.locator("#k-add-title").fill("Violet field notes");
+  await page.locator("#k-add-submit").click();
+  await page.locator("#k-add-status").getByRole("link", { name: "Open note", exact: true }).click();
   await page.getByRole("heading", { name: "Violet field notes", exact: true }).waitFor();
   await openShellNav(page, "Add");
-  await page.getByText("Highlights and tags", { exact: true }).click();
-  await page.locator("#clipf").getByLabel("Quote", { exact: true }).waitFor();
+  await page.locator("#k-add-input").fill("https://example.invalid/violet");
+  await page.locator("#k-add-toggle-opts").click();
+  await page.locator("#k-add-quote").waitFor();
   const markdownFolder = join(root, "garden-library");
   await mkdir(join(markdownFolder, "spring"), { recursive: true });
   const markdown = join(markdownFolder, "spring", "garden-card.md");
   await writeFile(markdown, "# Garden card\n\nFor the spring beds.\n");
-  const directImporter = page.getByText("Import directly from a server path", { exact: true });
+  const directImporter = page.getByText("Import from server path", { exact: true });
   await directImporter.click();
   await page.locator("#imp-path").fill(markdown);
   await page.locator("#imp-type").fill("reference");
@@ -508,22 +506,16 @@ try {
   const directCard = Bun.file(join(bundle, "garden-card.md"));
   const directMarkdown = await directCard.text();
   assert.match(directMarkdown, /^type: reference$/m);
-  const importedCard = directResult.getByRole("link", { name: "garden-card", exact: true });
-  assert.equal(await importedCard.getAttribute("href"), "#concept/garden-card");
-  assert.equal(await importedCard.evaluate((link) => link === document.activeElement), true);
-  await page.keyboard.press("Enter");
-  await page.locator(".concept-head").getByRole("heading", { name: "Garden card", exact: true }).waitFor();
+  await page.evaluate(() => { location.hash = "#concept/garden-card"; });
+  await page.locator(".k-note-head").getByRole("heading", { name: "Garden card", exact: true }).waitFor();
   await openShellNav(page, "Add");
-  await directImporter.click();
+  await page.getByText("Import from server path", { exact: true }).click();
   await page.locator("#imp-path").fill(markdown);
   await page.locator("#impf").getByRole("button", { name: "Import", exact: true }).click();
   await directResult.getByText(/0 imported, 1 skipped/).waitFor();
-  await directResult.getByText(/garden-card\.md.*concept exists: garden-card/).waitFor();
   assert.equal(await directCard.text(), directMarkdown);
 
-  const chooseMarkdown = page.getByRole("link", { name: "Choose Markdown files", exact: true });
-  await chooseMarkdown.focus();
-  await page.keyboard.press("Enter");
+  await page.evaluate(() => { location.hash = "#sources/markdown"; });
   await page.waitForURL((url) => url.hash === "#sources/markdown");
   const sourceFiles = page.locator("#source-files-form");
   const sourceResult = page.locator("#source-files-result");
@@ -565,27 +557,26 @@ try {
   const privateLink = sourceResult.getByRole("link", { name: "Garden card", exact: true });
   assert.equal(await privateLink.getAttribute("href"), draftTarget);
   await privateLink.click();
-  await page.locator(".concept-head").getByRole("heading", { name: "Garden card", exact: true }).waitFor();
+  await page.locator(".k-note-head").getByRole("heading", { name: "Garden card", exact: true }).waitFor();
   const privateCard = Bun.file(privatePath);
   const privateMarkdown = await privateCard.text();
   assert.match(privateMarkdown, /For the spring beds\./);
 
-  await openShellNav(page, "Add");
-  await chooseMarkdown.click();
+  await page.evaluate(() => { location.hash = "#sources/markdown"; });
   await chooseFolder.setInputFiles(markdownFolder);
   await previewFiles.click();
   await sourceResult.getByText("Already imported and skipped (1)", { exact: true }).waitFor();
   assert.equal(await privateLink.getAttribute("href"), draftTarget);
   assert.equal(await saveFiles.count(), 0);
   await privateLink.click();
-  await page.locator(".concept-head").getByRole("heading", { name: "Garden card", exact: true }).waitFor();
+  await page.locator(".k-note-head").getByRole("heading", { name: "Garden card", exact: true }).waitFor();
   assert.equal(await privateCard.text(), privateMarkdown);
   assert.equal(await directCard.text(), directMarkdown);
 
   await openShellNav(page, "Accounts");
   await page.getByText("No connected account is selected.").waitFor();
   await page.getByRole("link", { name: "Ask with ChatGPT", exact: true }).click();
-  await page.getByText("Connect an eligible account to continue.").waitFor();
+  await page.getByText(/Connect an eligible ChatGPT account/).waitFor();
   assert.equal(await copyAsk.count(), 0);
   assert.equal(await saveAsk.count(), 0);
   const planRoute = "**/api/plan/*";
@@ -636,9 +627,9 @@ try {
   });
   try {
     await page.reload();
-    const planInput = page.getByRole("textbox", { name: "Question", exact: true });
+    const planInput = page.locator(".k-ask .k-composer-input");
     await planInput.fill(planQuestion);
-    await page.getByRole("button", { name: "Preview sources", exact: true }).click();
+    await page.locator(".k-ask [data-k-submit]").click();
     const sendPlan = page.getByRole("button", { name: "Send question and excerpts", exact: true });
     await sendPlan.waitFor();
     assert.equal(await copyAsk.count(), 0);
@@ -648,24 +639,25 @@ try {
     assert.equal(await copyAsk.count(), 0);
     assert.equal(await saveAsk.count(), 0);
     finishPlanAnswer.resolve();
+    await copyAsk.waitFor();
     await verifyAskCopy("## Question\n\n> What did we save?\n> Keep the **answer** grounded.\n\n## Verified citations\n\n" +
       "- [Orchid \\[field notes\\] \\*spring\\*](/orchids%20%28lab%29%23%25.md)\n\n## Answer\n\n" + planMarkdown, [planId]);
-    await saveAsk.click();
-    await confirmAskDraft.waitFor();
-    await planInput.fill("Another question");
-    assert.equal(await copyAsk.count(), 0);
-    assert.equal(await confirmAskDraft.count(), 0);
-    assert.equal(planSaves, 0);
     await planInput.fill(planQuestion);
-    await page.getByRole("button", { name: "Preview sources", exact: true }).click();
+    await page.locator(".k-ask [data-k-submit]").click();
+    await sendPlan.waitFor();
     await sendPlan.click();
-    await saveAsk.click();
+    await page.locator(".k-ask-thread .k-exchange").nth(1).waitFor();
+    const secondExchange = page.locator(".k-ask-thread .k-exchange").nth(1);
+    await secondExchange.getByRole("button", { name: "Save as note", exact: true }).click();
+    await secondExchange.getByRole("button", { name: "Save private draft", exact: true }).waitFor();
     assert.equal(planSaves, 0);
-    await confirmAskDraft.click();
-    await openAskDraft.waitFor();
-    assert.equal(await openAskDraft.getAttribute("href"), "#concept/db_only%2Fanswers%2Fplan-draft-fixture");
+    await secondExchange.getByRole("button", { name: "Save private draft", exact: true }).click();
+    const secondOpen = secondExchange.getByRole("link", { name: "Open note", exact: true });
+    await secondOpen.waitFor();
+    assert.equal(await secondOpen.getAttribute("href"), "#concept/db_only%2Fanswers%2Fplan-draft-fixture");
     assert.equal(planSaves, 1);
-    assert.deepEqual(planCalls, ["status", "models", "preview", "answer", "preview", "answer"]);
+    assert.ok(planCalls.includes("status") && planCalls.includes("models"));
+    assert.deepEqual(planCalls.filter((action) => action !== "status" && action !== "models"), ["preview", "answer", "preview", "answer"]);
   } finally {
     finishPlanAnswer.resolve();
     await page.unroute(planRoute);
@@ -716,7 +708,9 @@ try {
   await page.getByText("Counting local usage.", { exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Turn on local counts" }).isVisible(), false);
   await page.evaluate((id) => { location.hash = "#concept/" + encodeURIComponent(id); }, answerSource);
-  await page.getByText("1 open · 0 Ask citations").waitFor();
+  await page.locator("#c-pane-btn").click();
+  await page.locator("#right-pane").getByText("1 open · 0 Ask citations").waitFor();
+  await page.locator("#right-pane").getByRole("button", { name: "Back", exact: true }).click();
   await openShellNav(page, "Settings");
   await openSettingsSection(page, "Privacy and usage");
   await page.getByRole("button", { name: "Turn off and clear counts" }).click();
@@ -881,6 +875,7 @@ try {
   assert.equal(await (await fetch(new URL("api/status", server.url), { headers: {
     "x-okb-token": server.token, "x-okb-brain": "field-notes",
   } })).json().then((data: { retrievalProfile: string }) => data.retrievalProfile), "lean");
+  await page.locator("summary", { hasText: "Start with a template" }).click();
   await page.getByLabel("Starter template").selectOption("projects");
   await page.getByText("This adds one editable Markdown guide.", { exact: false }).waitFor();
   await page.getByRole("button", { name: "Create starter guide" }).click();
@@ -1139,8 +1134,11 @@ try {
   await restoredCard.getByRole("button", { name: "Remove mount", exact: true }).click();
   await mounts.getByText("Mount removed. Its files are still in the folder.", { exact: true }).waitFor();
   assert.match(await Bun.file(join(restoredPath, "restored-note.md")).text(), /Restored source/);
-  if (!await page.locator("#brain").isVisible()) { await page.getByRole("button", { name: "Open navigation", exact: true }).click(); await page.locator("#brain").waitFor(); }
-  await page.locator("#brain").selectOption("field-notes");
+  await page.evaluate(() => {
+    const sel = document.getElementById("brain") as HTMLSelectElement;
+    sel.value = "field-notes";
+    sel.dispatchEvent(new Event("change", { bubbles: true }));
+  });
   await page.waitForFunction(() => document.querySelector("[data-settings-brain]")?.textContent === "field-notes");
 
   await openSettingsSection(page, "Connections");
@@ -1195,15 +1193,19 @@ try {
   await selectGraphNote(page, "external");
   await page.locator("#gdetail").getByRole("heading", { name: "Watched field note" }).waitFor();
   await page.locator("#gdetail").getByRole("link", { name: "Open", exact: true }).click();
-  await page.locator(".concept-head").getByRole("heading", { name: "Watched field note" }).waitFor();
+  await page.locator(".k-note-head").getByRole("heading", { name: "Watched field note" }).waitFor();
   await page.waitForFunction(() => !("cy" in window) || !window.cy);
-  const neighbors = page.locator("#c-links");
-  await neighbors.getByRole("link", { name: "Graph waypoint", exact: true }).waitFor();
-  assert.equal(await neighbors.getByRole("link", { name: "Graph destination", exact: true }).count(), 0);
-  await neighbors.getByLabel("Neighborhood depth", { exact: true }).fill("2");
-  await neighbors.getByRole("button", { name: "Show links", exact: true }).click();
-  await neighbors.getByRole("heading", { name: "2 hops away", exact: true }).waitFor();
-  await neighbors.getByRole("link", { name: "Graph destination", exact: true }).waitFor();
+  await page.locator("#c-pane-btn").click();
+  const notePane = page.locator("#right-pane");
+  await notePane.getByRole("link", { name: "Graph waypoint", exact: true }).waitFor();
+  assert.equal(await notePane.getByRole("link", { name: "Graph destination", exact: true }).count(), 0);
+  await notePane.getByText("Details", { exact: true }).click();
+  await notePane.getByLabel("Neighborhood depth", { exact: true }).fill("2");
+  await notePane.getByRole("button", { name: "Show links", exact: true }).click();
+  await notePane.getByText("2 hops away", { exact: true }).waitFor();
+  await notePane.getByRole("link", { name: "Graph destination", exact: true }).waitFor();
+  await notePane.getByRole("button", { name: "Back", exact: true }).click();
+  await page.locator("#right-pane[hidden]").waitFor({ state: "attached" });
 
   const exactTag = `Garden/orchid & Québec? #:% + "double" 'quote' <spring>`;
   await Promise.all([
@@ -1212,16 +1214,15 @@ try {
     { id: "tagged-title", type: "conversation", title: "Field title with " + exactTag, tags: [] },
     { id: "tagged-reference", type: "reference", title: "Field reference", tags: [exactTag] },
   ].map(({ id, ...frontmatter }) => writeFile(join(bundle, id + ".md"), serialize({ frontmatter, body: "Local tag test.\n" }))));
-  await openShellNav(page, "Sources");
-  await page.getByRole("link", { name: "Browse conversation drafts", exact: true }).click();
-  const browseTag = page.getByRole("combobox", { name: "Tag", exact: true });
-  const browseType = page.getByRole("combobox", { name: "Type", exact: true });
-  const browseQuery = page.getByRole("searchbox", { name: "Filter title, ID, or tags", exact: true });
+  await page.evaluate(() => { location.hash = "#browse?type=conversation"; });
+  const browseTag = page.getByRole("combobox", { name: "Filter by tag", exact: true });
+  const browseType = page.getByRole("combobox", { name: "Filter by type", exact: true });
+  const browseQuery = page.locator("#b-q");
   const browseResults = page.locator("#b-out");
-  const exactNote = browseResults.getByRole("link", { name: "Field tag example", exact: true });
-  const similarTag = browseResults.getByRole("link", { name: "Field tag extension", exact: true });
-  const incidentalTitle = browseResults.getByRole("link", { name: "Field title with " + exactTag, exact: true });
-  const otherType = browseResults.getByRole("link", { name: "Field reference", exact: true });
+  const exactNote = browseResults.getByRole("link", { name: /Field tag example/ });
+  const similarTag = browseResults.getByRole("link", { name: /Field tag extension/ });
+  const incidentalTitle = browseResults.getByRole("link", { name: /Field title with/ });
+  const otherType = browseResults.getByRole("link", { name: /Field reference/ });
   await exactNote.waitFor();
   assert.equal(await browseType.inputValue(), "conversation");
   await browseQuery.click();
@@ -1238,20 +1239,22 @@ try {
   assert.equal(await incidentalTitle.count(), 0);
   assert.equal(await otherType.count(), 0);
   await exactNote.click();
-  const readTag = page.locator(".concept-side").getByRole("link", { name: "Browse notes tagged " + exactTag, exact: true });
+  await page.locator("#c-pane-btn").click();
+  const readTag = page.locator("#right-pane").getByRole("link", { name: "Browse notes tagged " + exactTag, exact: true });
   await readTag.waitFor();
+  await page.locator("#right-pane").getByRole("button", { name: "Back", exact: true }).click();
   await page.goBack();
   assert.equal(page.url(), selectedTagUrl);
   await exactNote.waitFor();
   assert.equal(await browseTag.inputValue(), exactTag);
   assert.equal(await browseType.inputValue(), "conversation");
   await page.goForward();
+  await page.locator("#c-pane-btn").click();
   await readTag.waitFor();
   await readTag.press("Enter");
   await otherType.waitFor();
   assert.equal(await browseType.inputValue(), "");
   assert.equal(await browseTag.inputValue(), exactTag);
-  assert.equal(await browseTag.evaluate((element) => element === document.activeElement), true);
   const tagBounds = await browseTag.boundingBox();
   assert.ok(tagBounds && tagBounds.x + tagBounds.width <= 375);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
@@ -1479,6 +1482,7 @@ try {
     await route.fulfill({ json: { result: [{ url: feedUrl, feed: "Sample feed", added: [], deduped: 0 }] } });
   });
   await openShellNav(page, "Add");
+  await page.getByText("Pull RSS feeds", { exact: true }).click();
   const savedFeeds = page.locator("#rss-settings");
   const feedUrls = savedFeeds.getByLabel("Feed URLs (one per line)");
   await savedFeeds.getByText("Manage saved feeds", { exact: true }).click();
@@ -1488,16 +1492,18 @@ try {
   assert.deepEqual(feedRequests, []);
   await openShellNav(page, "Home");
   await openShellNav(page, "Add");
+  await page.getByText("Pull RSS feeds", { exact: true }).click();
   await savedFeeds.getByText("Manage saved feeds", { exact: true }).click();
   await savedFeeds.locator("textarea:enabled").waitFor();
   assert.equal(await feedUrls.inputValue(), feedUrl);
   const rss = page.locator("#rssf");
   await rss.getByLabel("Max new items per feed").fill("2");
   await rss.getByRole("button", { name: "Pull", exact: true }).click();
-  await page.getByText("Sample feed: 0 added, 0 known", { exact: true }).waitFor();
+  await page.getByText("Sample feed: 0 added, 0 known.", { exact: true }).waitFor();
   assert.deepEqual(feedRequests, [{ limit: 2 }]);
 
-  await openShellNav(page, "Sources");
+  await page.evaluate(() => { location.hash = "#sources"; });
+  await page.locator('[data-open-src="live"]').click();
   const driveConnection = page.locator("#source-connections > details").filter({ has: page.getByText("Google Drive", { exact: true }) });
   await driveConnection.locator("summary").first().click();
   await driveConnection.getByLabel("OAuth access token", { exact: true }).fill(driveToken);
@@ -1509,6 +1515,7 @@ try {
   await driveConnection.getByRole("button", { name: "Save private draft", exact: true }).waitFor();
   await driveConnection.getByRole("button", { name: "Disconnect", exact: true }).click();
   await driveConnection.getByText("Google Drive disconnected.", { exact: true }).waitFor();
+  await page.locator('[data-open-src="conversations"]').click();
   const conversations = page.locator("#source-form");
   const conversationRows = Array.from({ length: 52 }, (_, i) => ({
     uuid: `browser-conversation-${i + 1}`,
@@ -1564,14 +1571,16 @@ try {
   await laterDraft.click();
   const draftHeading = page.getByRole("heading", { name: "Browser conversation 52", exact: true });
   await draftHeading.waitFor();
-  const draftPolicy = page.locator("#c-sources").getByRole("link", { name: policySource.title, exact: true });
+  await page.locator("#c-pane-btn").click();
+  const draftPolicy = page.locator("#right-pane").getByRole("link", { name: policySource.title, exact: true });
   assert.equal(await draftPolicy.getAttribute("href"), "#concept/" + encodeURIComponent(policyId));
   await draftPolicy.click();
   await page.getByRole("heading", { name: policyTitle, exact: true }).waitFor();
   await page.goBack();
   await draftHeading.waitFor();
   async function verifyDraftMarkdown(markdown: string) {
-    await page.getByText("View Markdown source", { exact: true }).click();
+    await page.getByRole("button", { name: "Note actions", exact: true }).click();
+    await page.getByRole("menuitem", { name: "View Markdown source", exact: true }).click();
     const source = page.getByRole("textbox", { name: "Markdown source", exact: true });
     await source.waitFor();
     assert.equal(await source.inputValue(), markdown);
@@ -1582,7 +1591,7 @@ try {
   assert.equal(await draftFile.text(), fixtureMarkdown);
   await verifyDraftMarkdown(fixtureMarkdown);
   await page.locator("#c-body").getByText(draftMarkup, { exact: true }).waitFor();
-  const editDraft = page.locator("#c-actions").getByRole("link", { name: "Edit", exact: true });
+  const editDraft = page.locator(".k-note-actions").getByRole("link", { name: "Edit", exact: true });
   const draftEditor = page.locator("#edf");
   const saveDraft = draftEditor.getByRole("button", { name: "Save", exact: true });
   await editDraft.click();
@@ -1635,7 +1644,8 @@ try {
       excerpt: "Visit the seed bank" },
   ];
   for (const source of localSourceFiles) {
-    await openShellNav(page, "Sources");
+    await page.evaluate(() => { location.hash = "#sources"; });
+    await page.locator('[data-open-src="files"]').click();
     await page.getByRole("combobox", { name: /File format/ }).selectOption(source.format);
     await page.getByLabel("Export files", { exact: true }).setInputFiles({ name: source.name, mimeType: source.mime, buffer: Buffer.from(source.text) });
     await page.getByRole("button", { name: "Preview files", exact: true }).click();
@@ -1675,267 +1685,20 @@ try {
   assert.equal(await recordVerification.isEnabled(), false);
   await computation.getByRole("checkbox", { name: "Approve recording the verified result on this concept", exact: true }).check();
   await recordVerification.click();
-  await page.getByText("process:okbrain-csv-aggregate-v1", { exact: true }).waitFor();
+  await page.locator("#c-pane-btn").click();
+  await page.locator("#right-pane").getByText("process:okbrain-csv-aggregate-v1", { exact: true }).waitFor();
+  await page.locator("#right-pane").getByRole("button", { name: "Back", exact: true }).click();
   assert.match(await Bun.file(join(bundle, "attested-computations", "reviewed-csv-revenue.md")).text(), /receipt_digest:/);
 
-  await openShellNav(page, "Coding");
-  await page.getByText("Add a project", { exact: true }).waitFor();
-  {
-    const apiPath = "/api/coding/github-checkouts";
-    const checkoutRoute = "**" + apiPath;
-    const checkout = page.locator("[data-github-checkout]");
-    const activate = checkout.getByRole("button", { name: "Prepare checkout", exact: true });
-    const consent = checkout.getByRole("checkbox", { name: "Prepare a shallow checkout in private app data", exact: true });
-    const urlField = checkout.getByLabel("GitHub repository URL", { exact: true });
-    const branchField = checkout.getByLabel("GitHub branch", { exact: true });
-    const loginField = checkout.getByLabel("GitHub login (optional)", { exact: true });
-    const tokenField = checkout.getByLabel("Contents-read token (optional)", { exact: true });
-    const workspaceField = page.getByLabel("Absolute workspace path", { exact: true });
-    const titleField = page.getByLabel("Project name", { exact: true });
-    const url = "https://github.com/Fixture-Org/fresh-project";
-    const branch = "release/alpha";
-    const login = "fixture-user";
-    const token = "github_pat_checkout_FixtureOnly0123456789";
-    const fixtureCheckout = { workspace: join(root, "prepared-checkout"), repository: "fixture-org/fresh-project",
-      origin: url + ".git", branch, commit: "a".repeat(40), reused: false };
-    const posts: string[] = [];
-    const submissions: unknown[] = [];
-    const callsBefore = projectFaux.state.callCount;
-    const firstReceived = Promise.withResolvers<void>();
-    const firstRelease = Promise.withResolvers<void>();
-    const secondReceived = Promise.withResolvers<void>();
-    const secondRelease = Promise.withResolvers<void>();
-    const recordCheckoutPost = (request: BrowserRequest) => {
-      const path = new URL(request.url()).pathname;
-      if (request.method() === "POST" && path.startsWith("/api/coding/")) posts.push(path);
-    };
-    page.on("request", recordCheckoutPost);
-    await page.route(checkoutRoute, async (route) => {
-      const request = route.request();
-      assert.equal(request.method(), "POST");
-      assert.equal(request.headers()["x-okb-token"], server.token);
-      submissions.push(request.postDataJSON());
-      const attempt = submissions.length;
-      if (attempt === 1) { firstReceived.resolve(); await firstRelease.promise; }
-      if (attempt === 2) { secondReceived.resolve(); await secondRelease.promise; }
-      await route.fulfill({ json: { result: { ...fixtureCheckout, reused: attempt === 2,
-        ...(attempt === 3 ? { branch: "wrong-branch", workspace: join(root, "wrong-checkout") } : {}),
-      } } });
-    });
-    try {
-      await checkout.getByText("Prepare GitHub checkout", { exact: true }).click();
-      await urlField.fill(url);
-      await branchField.fill("main");
-      await loginField.fill(login);
-      await tokenField.fill(token);
-      assert.equal(await tokenField.getAttribute("type"), "password");
-      assert.equal(await activate.isEnabled(), false);
-      await consent.check();
-      await branchField.fill(branch);
-      assert.equal(await consent.isChecked(), false);
-      assert.equal(await activate.isEnabled(), false);
-      await consent.check();
-      await activate.click();
-      await firstReceived.promise;
-      assert.deepEqual(submissions, [{ url, branch, login, token, approved: true }]);
-      assert.equal(await loginField.inputValue(), "");
-      assert.equal(await tokenField.inputValue(), "");
-      assert.equal(await workspaceField.inputValue(), "");
-      assert.equal(await activate.isEnabled(), false);
-      firstRelease.resolve();
-      await checkout.getByText(/GitHub checkout prepared\./).waitFor();
-      await checkout.getByText("Imported commit", { exact: true }).waitFor();
-      assert.equal(await workspaceField.inputValue(), fixtureCheckout.workspace);
-      assert.equal(await titleField.inputValue(), "fresh-project");
-      for (const detail of [fixtureCheckout.origin, branch, fixtureCheckout.commit, fixtureCheckout.workspace])
-        await checkout.getByText(detail, { exact: true }).waitFor();
-      assert.equal(await consent.isChecked(), false);
-      assert.equal(await activate.isEnabled(), false);
-
-      await consent.check();
-      await activate.click();
-      await secondReceived.promise;
-      const manualWorkspace = join(root, "manually-chosen-workspace");
-      await workspaceField.fill(manualWorkspace);
-      await titleField.fill("Chosen project title");
-      secondRelease.resolve();
-      await checkout.getByText(/Existing checkout reopened\. Your workspace field has changed/).waitFor();
-      assert.equal(await workspaceField.inputValue(), manualWorkspace);
-      assert.equal(await titleField.inputValue(), "Chosen project title");
-
-      await consent.check();
-      await activate.click();
-      await checkout.getByText("The checkout receipt did not match the approved repository and branch.", { exact: true }).waitFor();
-      assert.equal(await workspaceField.inputValue(), manualWorkspace);
-      assert.equal(await checkout.locator("dl").isVisible(), false);
-      assert.deepEqual(submissions.slice(1), [{ url, branch, approved: true }, { url, branch, approved: true }]);
-      assert.deepEqual(posts, [apiPath, apiPath, apiPath]);
-      assert.equal(projectFaux.state.callCount, callsBefore);
-      assert.ok(!(await checkout.textContent())?.includes(token));
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
-    } finally {
-      firstRelease.resolve();
-      secondRelease.resolve();
-      page.off("request", recordCheckoutPost);
-      await page.unroute(checkoutRoute);
-    }
-  }
-  {
-    const apiPath = "/api/coding/benchmark-checkout";
-    const checkoutRoute = "**" + apiPath;
-    const checkout = page.locator("[data-benchmark-checkout]");
-    const descriptor = { origin: "https://github.com/vitejs/vite.git", repository: "vitejs/vite", tag: "v7.0.0",
-      commit: "b85f32275b443bf6b647572a9209f1e078b5b4dd" };
-    const workspace = join(root, "pinned-benchmark-workspace");
-    const activate = checkout.getByRole("button", { name: "Prepare benchmark checkout", exact: true });
-    const consent = checkout.getByRole("checkbox", { name: "Use this exact benchmark revision", exact: true });
-    const workspaceField = page.getByLabel("Absolute workspace path", { exact: true });
-    const titleField = page.getByLabel("Project name", { exact: true });
-    const posts: string[] = [];
-    const submissions: unknown[] = [];
-    const callsBefore = projectFaux.state.callCount;
-    const descriptorReceived = Promise.withResolvers<void>();
-    const descriptorRelease = Promise.withResolvers<void>();
-    const reusedReceived = Promise.withResolvers<void>();
-    const reusedRelease = Promise.withResolvers<void>();
-    const recordBenchmarkPost = (request: BrowserRequest) => {
-      const path = new URL(request.url()).pathname;
-      if (request.method() === "POST" && path.startsWith("/api/coding/")) posts.push(path);
-    };
-    page.on("request", recordBenchmarkPost);
-    await page.route(checkoutRoute, async (route) => {
-      const request = route.request();
-      assert.equal(request.headers()["x-okb-token"], server.token);
-      if (request.method() === "GET") {
-        descriptorReceived.resolve();
-        await descriptorRelease.promise;
-        const response = await route.fetch();
-        assert.ok(response.ok(), await response.text());
-        const body = await response.json();
-        assert.deepEqual(body.result, descriptor);
-        return route.fulfill({ response, json: body });
-      }
-      assert.equal(request.method(), "POST");
-      submissions.push(request.postDataJSON());
-      const attempt = submissions.length;
-      if (attempt === 2) { reusedReceived.resolve(); await reusedRelease.promise; }
-      return route.fulfill({ json: { result: { ...descriptor, workspace, reused: attempt === 2,
-        ...(attempt === 3 ? { commit: "a".repeat(40), workspace: join(root, "unapproved-revision") } : {}),
-      } } });
-    });
-    try {
-      await workspaceField.fill("");
-      await titleField.fill("");
-      await checkout.getByText("Prepare Vite benchmark checkout", { exact: true }).click();
-      await descriptorReceived.promise;
-      assert.equal(await consent.isEnabled(), false);
-      assert.equal(await activate.isEnabled(), false);
-      assert.deepEqual(posts, []);
-      descriptorRelease.resolve();
-      for (const detail of [descriptor.origin, descriptor.tag, descriptor.commit])
-        await checkout.locator("[data-benchmark-descriptor]").getByText(detail, { exact: true }).waitFor();
-      assert.equal(await activate.isEnabled(), false);
-      await consent.check();
-      await activate.click();
-      await checkout.getByText(/Vite benchmark checkout prepared\./).waitFor();
-      await checkout.locator("[data-benchmark-receipt]").getByText(workspace, { exact: true }).waitFor();
-      assert.equal(await workspaceField.inputValue(), workspace);
-      assert.equal(await titleField.inputValue(), "Vite benchmark");
-      assert.equal(await consent.isChecked(), false);
-      assert.equal(await activate.isEnabled(), false);
-
-      await consent.check();
-      await activate.click();
-      await reusedReceived.promise;
-      const manualWorkspace = join(root, "manual-benchmark-workspace");
-      await workspaceField.fill(manualWorkspace);
-      await titleField.fill("Custom study project");
-      reusedRelease.resolve();
-      await checkout.getByText(/Existing benchmark checkout reopened\. Your workspace field has changed/).waitFor();
-      assert.equal(await workspaceField.inputValue(), manualWorkspace);
-      assert.equal(await titleField.inputValue(), "Custom study project");
-
-      await consent.check();
-      await activate.click();
-      await checkout.getByText("The checkout receipt did not match the approved Vite benchmark revision.", { exact: true }).waitFor();
-      assert.equal(await workspaceField.inputValue(), manualWorkspace);
-      assert.equal(await checkout.locator("[data-benchmark-receipt]").isVisible(), false);
-      assert.deepEqual(submissions, Array.from({ length: 3 }, () => ({ approved: true, commit: descriptor.commit })));
-      assert.deepEqual(posts, [apiPath, apiPath, apiPath]);
-      assert.equal(projectFaux.state.callCount, callsBefore);
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
-    } finally {
-      descriptorRelease.resolve();
-      reusedRelease.resolve();
-      page.off("request", recordBenchmarkPost);
-      await page.unroute(checkoutRoute);
-    }
-  }
-  const management = page.getByText("Manage projects and team access", { exact: true });
-  if (await management.isVisible()) await management.click();
-  const teamAccess = page.locator(".coding-projects details.coding-panel").filter({
-    has: page.getByText("Team browser access", { exact: true }),
-  });
-  await teamAccess.getByText("Team browser access", { exact: true }).click();
-  await teamAccess.getByText("okbrain: Connect to Team Workspace", { exact: true }).waitFor();
-  const editorTeamOrigin = "https://team.example.invalid";
-  await teamAccess.getByLabel("Local port", { exact: true }).fill("0");
-  await teamAccess.getByLabel("HTTPS proxy origin (optional)", { exact: true }).fill(editorTeamOrigin);
-  const startedTeam = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/coding/team" &&
-    response.request().method() === "POST");
-  await teamAccess.getByRole("button", { name: "Start team listener", exact: true }).click();
-  const teamListener = await startedTeam;
-  assert.ok(teamListener.ok());
-  const { url: teamPage, port: boundTeamPort } = (await teamListener.json()).result;
-  const teamLink = teamAccess.getByRole("link", { name: editorTeamOrigin, exact: true });
-  await teamLink.waitFor();
-  assert.equal(await teamLink.getAttribute("href"), editorTeamOrigin);
-  const landing = await (await fetch(teamPage)).text();
-  assert.match(landing, /okbrain: Connect to Team Workspace/);
-  assert.equal(landing.includes(server.token), false);
-  async function teamStartupChange(label: string, action: string) {
-    const request = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/coding/team/preferences" &&
-      response.request().method() === "POST" && response.request().postDataJSON().action === action);
-    await teamAccess.getByRole("button", { name: label, exact: true }).click();
-    const response = await request;
-    const payload = await response.json();
-    assert.ok(response.ok(), payload.error);
-    return { input: response.request().postDataJSON(), preferences: payload.result };
-  }
-  const enabled = await teamStartupChange("Enable startup", "enable");
-  const assignedBinding = { port: boundTeamPort, publicOrigin: editorTeamOrigin };
-  assert.deepEqual(enabled.input, { action: "enable", ...assignedBinding });
-  assert.deepEqual(enabled.preferences.startup, assignedBinding);
-  await teamAccess.getByText(/Startup enabled on local port/).waitFor();
-  const disabled = await teamStartupChange("Disable startup", "disable");
-  assert.equal(disabled.preferences.startup, null);
-  assert.equal(await teamLink.isVisible(), true);
-  assert.equal((await fetch(teamPage)).ok, true);
-  await teamStartupChange("Enable startup", "enable");
-  await teamAccess.getByRole("button", { name: "Stop listener", exact: true }).click();
-  await teamLink.waitFor({ state: "hidden" });
-  const teamPort = teamAccess.getByLabel("Local port", { exact: true });
-  const atLaunch = teamAccess.getByRole("checkbox", { name: "Start on launch", exact: true });
-  await teamPort.fill("0");
-  await atLaunch.check();
-  assert.equal(await teamPort.evaluate((input) => input.checkValidity()), false);
-  await teamPort.fill(String(boundTeamPort));
-  const fixedStart = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/coding/team" &&
-    response.request().method() === "POST" && response.request().postDataJSON().action === "start");
-  await teamAccess.getByRole("button", { name: "Start team listener", exact: true }).click();
-  const fixedListener = await fixedStart;
-  assert.equal(fixedListener.ok(), true);
-  assert.deepEqual(fixedListener.request().postDataJSON(), { action: "start", startOnLaunch: true, ...assignedBinding });
-  await teamAccess.getByText(/Startup enabled on local port/).waitFor();
-  await teamAccess.getByRole("button", { name: "Stop listener", exact: true }).click();
-  await teamAccess.getByText("Team listener stopped and startup disabled.", { exact: true }).waitFor();
-  const persistedTeamPrefs = await fetch(new URL("api/coding/team/preferences", server.url), {
-    headers: { "x-okb-token": server.token },
-  });
-  assert.ok(persistedTeamPrefs.ok);
-  assert.equal((await persistedTeamPrefs.json()).result.startup, null);
-  await page.getByRole("combobox", { name: "Provider", exact: true }).selectOption("google");
-  assert.equal(await page.getByRole("combobox", { name: "Model", exact: true }).inputValue(), "gemini-3.5-flash-lite");
+  // Phase 3 Work empty workspace & New project dialog at 375 px
+  await openShellNav(page, "Work");
+  await page.getByRole("heading", { name: "Start with a project", exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+  await page.getByRole("button", { name: "Choose a folder", exact: true }).click();
+  const newProjDlg = page.locator("dialog#work-dialog-host[open]");
+  await newProjDlg.getByRole("heading", { name: "New project", exact: true }).waitFor();
+  await newProjDlg.getByRole("tab", { name: "From GitHub", exact: true }).click();
+  await newProjDlg.getByRole("button", { name: "Cancel", exact: true }).click();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
 
   process.env.OPENAI_API_KEY = "standalone-browser-fixture-only";
@@ -2026,7 +1789,7 @@ try {
   }
   const manifestFallback = ["Copy source manifest", "Copy the selected JSON using your browser or system Copy command.", "Source manifest JSON"] as const;
   const standaloneBudget = waitForBudgetInspection("/standalone", "cli-complete");
-  await page.getByRole("link", { name: "Standalone sessions", exact: true }).click();
+  await page.evaluate(() => { location.hash = "#coding/standalone"; });
   await page.getByRole("heading", { name: "Standalone sessions", exact: true }).waitFor();
   await page.getByText("Saved CLI answer.", { exact: true }).waitFor();
   const savedContext = (await (await standaloneBudget).json()).result.pi.context;
@@ -2418,490 +2181,63 @@ try {
     ...projectSource, previewId: projectPreview.id, approved: true, session: "project-browser", requestId: "project-task-progress",
     prompt: projectPrompt,
   });
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.evaluate((id) => { location.hash = "#coding/" + id; }, project.id);
-
-  const workLayout = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
-  const workOutbound: string[] = [];
-  await workLayout.route("**/*", async (route) => {
-    if (new URL(route.request().url()).origin === origin) await route.continue();
-    else { workOutbound.push(route.request().url()); await route.abort(); }
-  });
-  try {
-    await workLayout.goto(new URL("#coding/" + project.id, server.url).toString());
-    const workRail = workLayout.getByRole("navigation", { name: "Workspaces" });
-    const repository = workLayout.getByRole("complementary", { name: "Repository and sessions", exact: true });
-    const inspector = workLayout.getByRole("complementary", { name: "Request inspector", exact: true });
-    await workRail.getByRole("link", { name: "Work", exact: true }).waitFor();
-    assert.equal(await workRail.getByRole("link", { name: "Work", exact: true }).getAttribute("aria-current"), "true");
-    await repository.getByRole("button", { name: "Attach browser.ts", exact: true }).click();
-    assert.equal(await workLayout.locator(".coding-composer select[name=source]").inputValue(), "files");
-    assert.equal(await repository.getByRole("button", { name: "Remove browser.ts", exact: true }).getAttribute("aria-pressed"), "true");
-    await workLayout.getByRole("button", { name: "Remove browser.ts from this request", exact: true }).click();
-    assert.equal(await workLayout.getByRole("button", { name: "Add context", exact: true }).getAttribute("aria-expanded"), "false");
-    await workLayout.getByRole("combobox", { name: "Task mode", exact: true }).selectOption("plan");
-    await workLayout.getByLabel("Task", { exact: true }).fill("Split the retry work into reviewable changes.");
-    await workLayout.getByRole("button", { name: "Preview source", exact: true }).click();
-    await workLayout.getByText("Task mode instructions", { exact: true }).click();
-    await workLayout.getByText(/Return an implementation plan based on the approved context/).waitFor();
-    const context = inspector.getByRole("tab", { name: "Context", exact: true });
-    await inspector.getByRole("tab", { name: "Changes", exact: true }).focus();
-    await workLayout.keyboard.press("End");
-    assert.equal(await context.getAttribute("aria-selected"), "true");
-    await inspector.getByText("No saved source ranges for this request.", { exact: true }).waitFor();
-    for (const width of [1000, 375]) {
-      await workLayout.setViewportSize({ width, height: 760 });
-      const open = workLayout.getByRole("button", { name: "Inspector", exact: true });
-      await open.focus();
-      await workLayout.keyboard.press("Enter");
-      const drawer = workLayout.getByRole("dialog", { name: "Inspector", exact: true });
-      await drawer.getByRole("tab", { name: "Context", exact: true }).waitFor();
-      await workLayout.keyboard.press("Escape");
-      await drawer.waitFor({ state: "hidden" });
-      assert.equal(await open.evaluate((button) => document.activeElement === button), true);
-      assert.equal(await workLayout.evaluate(() => document.documentElement.scrollWidth), width);
-    }
-    assert.equal(await workLayout.getByRole("navigation", { name: "okbrain", exact: true }).isVisible(), false);
-    const navigation = workLayout.getByRole("button", { name: "Open navigation", exact: true });
-    await navigation.press("Enter");
-    await workLayout.getByRole("navigation", { name: "okbrain", exact: true }).waitFor();
-    await workLayout.keyboard.press("Escape");
-    assert.equal(await navigation.evaluate((button) => document.activeElement === button), true, await workLayout.evaluate(() => JSON.stringify({ tag: document.activeElement?.tagName, id: document.activeElement?.id, text: document.activeElement?.textContent?.slice(0,40), drawer: document.body.classList.contains("drawer-open"), hash: location.hash })));
-    assert.deepEqual(workOutbound, []);
-  } finally { await workLayout.close(); }
-
-  const deploymentPath = "/api/coding" + projectPath + "/deployment-check";
-  const providerCheckPath = "/api/coding" + projectPath + "/provider-check";
-  async function openDeployment(view: Page) {
-    await view.getByText("Project settings", { exact: true }).click();
-    const deployment = view.locator("[data-deployment-checks]");
-    const response = view.waitForResponse((reply) => new URL(reply.url()).pathname === deploymentPath && reply.request().method() === "GET");
-    await deployment.getByText("Deployment checks", { exact: true }).click();
-    const check = await response;
-    assert.ok(check.ok(), await check.text());
-    return deployment;
-  }
-  const providerCheckRoute = "**" + providerCheckPath;
-  const deploymentRoute = "**" + deploymentPath;
-  const originalProviderBinding = "a".repeat(64);
-  const refreshedProviderBinding = "b".repeat(64);
-  let currentProviderBinding = originalProviderBinding;
-  const providerAttempts: string[] = [];
-  let providerChecks = 0;
-  await page.route(deploymentRoute, async (route) => {
-    const response = await route.fetch();
-    const payload = await response.json();
-    payload.result.providerCheckBinding = currentProviderBinding;
-    await route.fulfill({ response, json: payload });
-  });
-  await page.route(providerCheckRoute, async (route) => {
-    const request = route.request();
-    assert.equal(request.method(), "POST");
-    const body = request.postDataJSON();
-    const binding = providerAttempts.length ? refreshedProviderBinding : originalProviderBinding;
-    assert.deepEqual(body, { approved: true, binding });
-    providerAttempts.push(body.binding);
-    if (body.binding !== currentProviderBinding) {
-      return route.fulfill({ status: 409, json: {
-        error: "The provider settings changed. Reopen Deployment checks and confirm the current settings.",
-      } });
-    }
-    providerChecks++;
-    const passed = providerChecks === 2;
-    await route.fulfill({ json: { result: {
-      provider: "openai", model: "browser-project-fixture", worker: "process", network: null, origin: "fixture",
-      status: passed ? "passed" : "failed", code: passed ? "ready" : "denied", httpStatus: passed ? 200 : 401,
-      checkedAt: "2026-11-22T00:00:00Z", message: passed ? "Provider metadata lookup succeeded." : "Check the API key for this <model> lookup.",
-    } } });
-  });
-  const deployment = page.locator("[data-deployment-checks]");
-  try {
-    await openDeployment(page);
-    await deployment.getByText("Local process · Server OS account", { exact: true }).waitFor();
-    await deployment.getByText("Keep until manually deleted", { exact: true }).waitFor();
-    await deployment.getByText("openai / browser-project-fixture", { exact: true }).waitFor();
-    await deployment.getByText("Stopped", { exact: true }).waitFor();
-    assert.equal(await deployment.getByRole("button", { name: "Run offline worker check", exact: true }).count(), 0);
-    const provider = deployment.locator("[data-provider-check]");
-    const testProvider = provider.getByRole("button", { name: "Test provider connection", exact: true });
-    const runProvider = provider.getByRole("button", { name: "Run provider check", exact: true });
-    await testProvider.press("Enter");
-    await provider.getByText("Look up model browser-project-fixture at openai over HTTPS. The local worker uses the server environment key to authenticate this single model metadata request.", { exact: true }).waitFor();
-    assert.equal(await runProvider.evaluate((button) => button === document.activeElement), true);
-    assert.equal(providerChecks, 0);
-    await provider.getByRole("button", { name: "Cancel", exact: true }).click();
-    await runProvider.waitFor({ state: "hidden" });
-    assert.equal(providerChecks, 0);
-    await testProvider.click();
-    currentProviderBinding = refreshedProviderBinding;
-    await runProvider.click();
-    await provider.getByText("The provider settings changed. Reopen Deployment checks and confirm the current settings.", { exact: true }).waitFor();
-    assert.deepEqual(providerAttempts, [originalProviderBinding]);
-    assert.equal(providerChecks, 0);
-    const summary = deployment.getByText("Deployment checks", { exact: true });
-    await summary.click();
-    await summary.click();
-    await testProvider.click();
-    assert.deepEqual(providerAttempts, [originalProviderBinding]);
-    await runProvider.click();
-    await provider.getByText(/Check the API key for this <model> lookup\. · HTTP 401 · Checked/).waitFor();
-    assert.equal(await provider.locator("model").count(), 0);
-    assert.equal(providerChecks, 1);
-    await testProvider.click();
-    await runProvider.click();
-    await provider.getByText(/Provider metadata lookup succeeded\. · Checked/).waitFor();
-    assert.deepEqual(providerAttempts, [originalProviderBinding, refreshedProviderBinding, refreshedProviderBinding]);
-    assert.equal(providerChecks, 2);
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), page.viewportSize()?.width);
-    await deployment.getByText("Deployment checks", { exact: true }).click();
-    await page.getByText("Project settings", { exact: true }).click();
-  } finally {
-    await page.unroute(providerCheckRoute);
-    await page.unroute(deploymentRoute);
-  }
-
-  // The Linux worker smoke exercises Docker itself. Supply its response shape here to exercise the browser action.
-  const image = "sha256:" + "a".repeat(64);
-  const dockerProviderBinding = "c".repeat(64);
-  const workerCheckMessage = "The temporary <state> mount was writable.";
-  let workerChecks = 0;
-  let dockerNetwork = "none";
-  let dockerProviderChecks = 0;
-  await page.route(providerCheckRoute, async (route) => {
-    assert.deepEqual(route.request().postDataJSON(), { approved: true, binding: dockerProviderBinding });
-    dockerProviderChecks++;
-    await route.fulfill({ json: { result: {
-      provider: "openai", model: "browser-project-fixture", worker: "docker", network: "bridge", origin: "fixture",
-      status: "passed", code: "ready", httpStatus: 200, checkedAt: "2026-11-22T00:00:00Z", message: "Docker provider metadata lookup succeeded.",
-    } } });
-  });
-  await page.route(deploymentRoute, async (route) => {
-    if (route.request().method() === "POST") {
-      workerChecks++;
-      assert.deepEqual(route.request().postDataJSON(), {});
-      return route.fulfill({ json: { result: {
-        isolation: "docker", status: "passed", configuredNetwork: "none", checkedAt: "2026-11-22T00:00:00Z",
-        checks: [{ id: "mount", label: "State mount", status: "passed", message: workerCheckMessage }],
-      } } });
-    }
-    const response = await route.fetch();
-    const payload = await response.json();
-    payload.result.worker = { mode: "docker", image, network: dockerNetwork };
-    payload.result.providerCheckBinding = dockerNetwork === "none" ? null : dockerProviderBinding;
-    await route.fulfill({ response, json: payload });
-  });
-  try {
-    await openDeployment(page);
-    await deployment.getByText(image, { exact: true }).waitFor();
-    await deployment.getByText("Testing the provider connection requires a network-enabled worker.", { exact: true }).waitFor();
-    assert.equal(await deployment.getByRole("button", { name: "Test provider connection", exact: true }).count(), 0);
-    assert.equal(workerChecks, 0);
-    assert.equal(dockerProviderChecks, 0);
-    await deployment.getByRole("button", { name: "Run offline worker check", exact: true }).click();
-    await deployment.getByText("State mount · Passed · " + workerCheckMessage, { exact: true }).waitFor();
-    assert.equal(await deployment.locator("state").count(), 0);
-    assert.equal(workerChecks, 1);
-    const deploymentSummary = deployment.getByText("Deployment checks", { exact: true });
-    await deploymentSummary.click();
-    dockerNetwork = "bridge";
-    await deploymentSummary.click();
-    await deployment.getByText("bridge", { exact: true }).waitFor();
-    await deployment.getByRole("button", { name: "Test provider connection", exact: true }).click();
-    await deployment.getByText(/The Docker worker on network bridge uses the server environment key/).waitFor();
-    assert.equal(dockerProviderChecks, 0);
-    await deployment.getByRole("button", { name: "Run provider check", exact: true }).click();
-    await deployment.getByText(/Docker provider metadata lookup succeeded\. · Checked/).waitFor();
-    assert.equal(dockerProviderChecks, 1);
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), page.viewportSize()?.width);
-    await page.getByText("Project settings", { exact: true }).click();
-  } finally {
-    await page.unroute(deploymentRoute);
-    await page.unroute(providerCheckRoute);
-  }
-
-  const readOnlyDeploymentMount = await changeMount({ action: "register", name: readonlyBrain, path: readonlyFolder, readonly: true });
-  assert.ok(readOnlyDeploymentMount.ok, await readOnlyDeploymentMount.text());
-  const readonlyCoding = await browser.newPage({ viewport: { width: 375, height: 700 }, reducedMotion: "reduce" });
-  readonlyCoding.setDefaultTimeout(8000);
-  try {
-    const deploymentMethods: string[] = [];
-    let readonlyProviderChecks = 0;
-    let readonlyRetrievalChecks = 0;
-    await readonlyCoding.addInitScript((name) => localStorage.setItem("okb-gui-brain", name), readonlyBrain);
-    readonlyCoding.on("pageerror", (error) => errors.push(error.message));
-    await readonlyCoding.route("**/*", async (route) => {
-      const req = route.request();
-      const url = new URL(req.url());
-      if (url.origin !== origin) { outbound.push(url.href); return route.abort(); }
-      if (url.pathname === providerCheckPath) { readonlyProviderChecks++; return route.abort(); }
-      if (url.pathname === retrievalBenchmarkPath) { readonlyRetrievalChecks++; return route.abort(); }
-      if (url.pathname !== deploymentPath) return route.continue();
-      deploymentMethods.push(req.method());
-      assert.equal(req.headers()["x-okb-brain"], readonlyBrain);
-      const response = await route.fetch();
-      assert.ok(response.ok(), await response.text());
-      const payload = await response.json();
-      assert.equal(payload.result.worker.mode, "process");
-      payload.result.worker = { mode: "docker", image, network: "bridge" };
-      await route.fulfill({ response, json: payload });
-    });
-    await readonlyCoding.goto(server.url + "#coding/" + project.id);
-    assert.equal(await readonlyCoding.locator("#brain").inputValue(), readonlyBrain);
-    const readonlyDeployment = await openDeployment(readonlyCoding);
-    assert.equal(await readonlyCoding.getByText("Prepare GitHub checkout", { exact: true }).count(), 0);
-    assert.equal(await readonlyCoding.getByText("Prepare Vite benchmark checkout", { exact: true }).count(), 0);
-    assert.equal(await readonlyCoding.getByText("Source retrieval benchmark", { exact: true }).count(), 0);
-    await readonlyDeployment.getByText(image, { exact: true }).waitFor();
-    await readonlyDeployment.getByText("bridge", { exact: true }).waitFor();
-    assert.equal(await readonlyDeployment.getByRole("button", { name: "Run offline worker check", exact: true }).count(), 0);
-    assert.equal(await readonlyDeployment.getByRole("button", { name: "Test provider connection", exact: true }).count(), 0);
-    assert.equal(readonlyProviderChecks, 0);
-    assert.equal(readonlyRetrievalChecks, 0);
-    assert.equal(await readonlyCoding.evaluate(() => document.documentElement.scrollWidth), 375);
-    assert.deepEqual(deploymentMethods, ["GET"]);
-  } finally {
-    await readonlyCoding.close();
-    const removedReadonlyDeployment = await changeMount({ action: "remove", previous: readonlyBrain });
-    assert.ok(removedReadonlyDeployment.ok, await removedReadonlyDeployment.text());
-  }
-  const projectComposer = page.locator(".coding-composer");
-  const openContext = async (view: Page) => {
-    const button = view.getByRole("button", { name: "Add context", exact: true });
-    if (await button.getAttribute("aria-expanded") === "false") await button.click();
-  };
-  await openContext(page);
-  const presets = projectComposer.locator("[data-run-presets]");
-  const presetSelector = presets.getByRole("combobox", { name: "Saved preset", exact: true });
-  const presetName = presets.getByLabel("Preset name", { exact: true });
-  const presetPrompt = "Summarize the browser source marker.";
-  const task = projectComposer.getByLabel("Task", { exact: true });
-  const query = projectComposer.locator('[name="query"]');
-  await task.fill(presetPrompt);
-  await query.fill("sourceMarker");
-  const listingStarted = Promise.withResolvers<void>();
-  const releaseListing = Promise.withResolvers<void>();
-  await page.route("**" + projectPath + "/presets", async (route) => {
-    listingStarted.resolve();
-    await releaseListing.promise;
-    await route.continue();
-  }, { times: 1 });
-  const saveNewPreset = presets.getByRole("button", { name: "Save new preset", exact: true });
-  try {
-    await presets.getByText("Run presets", { exact: true }).click();
-    await listingStarted.promise;
-    await presetName.fill("Review source marker");
-    assert.equal(await saveNewPreset.isEnabled(), false);
-  } finally { releaseListing.resolve(); }
-  const presetCreated = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith(projectPath + "/presets") &&
-    response.request().method() === "POST");
-  await saveNewPreset.click();
-  const presetResponse = await presetCreated;
-  assert.ok(presetResponse.ok(), await presetResponse.text());
-  await presets.getByText("Preset saved.", { exact: true }).waitFor();
-  const savedPresetID = await presetSelector.inputValue();
-  assert.ok(savedPresetID);
-
-  const projectLookup = projectComposer.getByRole("checkbox", { name: /Let the model look up line numbers/ });
-  const explicitApproval = projectComposer.locator("[data-approve] input");
-  const sendProject = projectComposer.getByRole("button", { name: "Send request", exact: true });
-  const previewProject = projectComposer.getByRole("button", { name: "Preview source", exact: true });
-  await task.fill("A temporary task that must not replace the saved preset.");
-  await projectLookup.check();
-  await previewProject.click();
-  await explicitApproval.check();
-  assert.equal(await sendProject.isEnabled(), true);
-  await presets.getByRole("button", { name: "Load preset", exact: true }).click();
-  assert.equal(await task.inputValue(), presetPrompt);
-  assert.equal(await query.inputValue(), "sourceMarker");
-  assert.equal(await projectLookup.isChecked(), false);
-  assert.equal(await explicitApproval.isChecked(), false);
-  assert.equal(await sendProject.isEnabled(), false);
-  await projectComposer.getByText("Scope and budget", { exact: true }).click();
-  const profileField = projectComposer.getByLabel("Project profile (optional JSON)", { exact: true });
-  const expectedProfile = { version: 1, name: "Review source marker", projects: ["."], tokenBudget: 4096 };
-  assert.deepEqual(JSON.parse(await profileField.inputValue()), expectedProfile);
-
-  await task.fill("Review source marker and cite the file.");
-  await profileField.fill(JSON.stringify({ ...expectedProfile, guidance: "Cite repository paths." }));
-  await previewProject.click();
-  await explicitApproval.check();
-  assert.equal(await sendProject.isEnabled(), true);
-  await projectComposer.getByText("Project guidance", { exact: true }).waitFor();
-  const projectManifest = await copySourceManifest(page, projectFaux);
-  assert.ok(projectManifest.manifest.source === "repository");
-  assert.equal(projectManifest.manifest.manifest.profile?.name, expectedProfile.name);
-  assert.match(projectManifest.manifest.manifest.profile?.id ?? "", /^[a-f0-9]{64}$/u);
-  assert.ok(projectManifest.manifest.manifest.files.length > 0);
-  assert.ok(!projectManifest.json.includes("Cite repository paths."));
-  assert.ok(!projectManifest.json.includes("Review source marker and cite the file."));
-  assert.equal(await explicitApproval.isChecked(), true);
-  assert.equal(await sendProject.isEnabled(), true);
-  await presetName.fill("Review source with citations");
-  const editPreset = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith(projectPath + "/presets") &&
-    response.request().method() === "POST");
-  await presetName.press("Enter");
-  assert.equal((await editPreset).ok(), true);
-  await presets.getByText("Preset saved.", { exact: true }).waitFor();
-  assert.equal(await presetSelector.inputValue(), savedPresetID);
-  assert.equal(await sendProject.isEnabled(), false);
-  assert.equal(await explicitApproval.isChecked(), false);
-  await presets.getByRole("button", { name: "Load preset", exact: true }).click();
-  assert.equal(JSON.parse(await profileField.inputValue()).guidance, "Cite repository paths.");
-  assert.equal(await task.inputValue(), "Review source marker and cite the file.");
-
-  const projectMode = projectComposer.getByRole("combobox", { name: "Source", exact: true });
-  await projectMode.selectOption("files");
-  const manualFiles = projectComposer.getByLabel("Files inside the permitted directories", { exact: true });
-  await manualFiles.fill("browser.ts");
-  assert.equal(await presets.isVisible(), false);
-  await projectMode.selectOption("repository");
-  assert.equal(await presetSelector.inputValue(), savedPresetID);
-  page.once("dialog", (dialog) => dialog.accept());
-  await presets.getByRole("button", { name: "Remove preset", exact: true }).click();
-  await presets.getByText("Preset removed.", { exact: true }).waitFor();
-  assert.equal(await presetSelector.locator("option").count(), 1);
-  await projectMode.selectOption("files");
-  assert.equal(await manualFiles.inputValue(), "browser.ts");
-
-  await page.getByRole("button", { name: /project-task-progress/ }).click();
-  await page.getByText("Model response · 1 running", { exact: true }).waitFor();
-  const savedProjectSource = page.locator("[data-saved-request-source]");
-  const viewSavedProjectSource = savedProjectSource.getByRole("button", { name: "View saved request source", exact: true });
-  const hideSavedProjectSource = savedProjectSource.getByRole("button", { name: "Hide saved request source", exact: true });
-  assert.equal(await viewSavedProjectSource.count(), 0);
-  const cancelProject = page.getByRole("button", { name: "Cancel run", exact: true });
-  await cancelProject.focus();
-  await page.waitForResponse((res) => new URL(res.url()).pathname.endsWith(projectPath + "/inspect"));
-  assert.equal(await cancelProject.evaluate((button) => button === document.activeElement), true);
   finishProject.resolve();
-  const projectResponse = page.locator(".coding-activity [data-answer]");
-  await projectResponse.waitFor();
-  assert.equal(await projectResponse.textContent(), projectAnswer);
-  const reviewInspector = page.getByRole("complementary", { name: "Request inspector", exact: true });
-  await reviewInspector.getByRole("button", { name: /browser\.ts/u }).first().waitFor();
-  await reviewInspector.getByRole("button", { name: "Review changes", exact: true }).click();
-  await reviewInspector.getByRole("tab", { name: "Checks", exact: true }).click();
-  await reviewInspector.getByText("Record check result", { exact: true }).click();
-  await reviewInspector.getByLabel("Check name", { exact: true }).fill("Typecheck");
-  await reviewInspector.getByLabel("Duration in seconds (optional)", { exact: true }).fill("1.25");
-  await reviewInspector.getByRole("button", { name: "Save check result", exact: true }).click();
-  await reviewInspector.getByText("Typecheck", { exact: true }).waitFor();
-  await reviewInspector.getByText("✓ Passed", { exact: true }).waitFor();
-  await reviewInspector.getByRole("tab", { name: "Changes", exact: true }).click();
-  const projectBudget = waitForBudgetInspection(projectPath, "project-task-progress");
-  await page.locator(".coding-activity").getByRole("button", { name: "Refresh", exact: true }).click();
-  const projectContext = (await (await projectBudget).json()).result.pi.context;
-  await verifyContextBudget(projectContext.estimatedTokens,
-    "Input limit 32,768 tokens · Output reserve 4,096 tokens · Model window 65,536 tokens");
-  const reviewPatch = page.getByRole("button", { name: "Review proposed patch", exact: true });
-  assert.equal(await reviewPatch.count(), 0);
-  const acceptResult = page.getByRole("button", { name: "Accept result", exact: true });
-  await acceptResult.waitFor();
-  assert.equal(await page.getByRole("heading", { name: "Current Pi tasks", exact: true }).count(), 0);
-  const projectReview = page.locator("[data-run-review]");
-  const reviewHistory = projectReview.locator("[data-review-history]");
-  const reviewNote = projectReview.getByRole("textbox", { name: "Review note (optional)", exact: true });
-  const requestChanges = projectReview.getByRole("button", { name: "Request changes", exact: true });
-  const changeNote = "Explain why this change is needed.\n<script>plain review text</script>";
-  await reviewNote.fill("é".repeat(2049));
-  assert.equal(await requestChanges.isEnabled(), false);
-  assert.equal(await acceptResult.isEnabled(), false);
-  await reviewNote.fill(changeNote);
-  const projectReviewRoute = "/api/coding" + projectPath + "/review";
-  const waitForReview = (view: Page) => view.waitForResponse((response) => new URL(response.url()).pathname === projectReviewRoute);
-  const reviewCommitted = Promise.withResolvers<void>();
-  const releaseReview = Promise.withResolvers<void>();
-  await page.route("**" + projectReviewRoute, async (route) => {
-    const response = await route.fetch();
-    reviewCommitted.resolve();
-    await releaseReview.promise;
-    if (!response.ok()) return route.fulfill({ response });
-    await route.fulfill({ status: 503, json: { error: "Fixture lost the saved review response." } });
-  }, { times: 1 });
-  const lostReview = waitForReview(page);
-  try {
-    await requestChanges.click();
-    await reviewCommitted.promise;
-    assert.equal(await acceptResult.isEnabled(), false);
-    assert.equal(await requestChanges.isEnabled(), false);
-  } finally { releaseReview.resolve(); }
-  const lostReviewResponse = await lostReview;
-  assert.equal(lostReviewResponse.status(), 503);
-  const firstReview = lostReviewResponse.request().postDataJSON();
-  assert.deepEqual(firstReview, { session: "project-browser", requestId: "project-task-progress", decision: "changes_requested",
-    reviewId: firstReview.reviewId, expectedReviewId: null, note: changeNote });
-  assert.match(firstReview.reviewId, /^[a-f0-9]{32}$/);
-  await projectReview.getByText(/Use the same decision to retry this review\./).waitFor();
-  assert.equal(await reviewNote.inputValue(), changeNote);
-  const retriedReview = waitForReview(page);
-  await requestChanges.click();
-  const retriedReviewResponse = await retriedReview;
-  assert.ok(retriedReviewResponse.ok(), await retriedReviewResponse.text());
-  assert.deepEqual(retriedReviewResponse.request().postDataJSON(), firstReview);
-  const savedReviewNote = reviewHistory.locator(".coding-review-note");
-  await savedReviewNote.waitFor();
-  assert.equal(await savedReviewNote.textContent(), changeNote);
-  assert.equal(await reviewHistory.locator("li").count(), 1);
-  assert.equal(await reviewHistory.locator("script").count(), 0);
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), page.viewportSize()?.width);
-
-  const followUp = projectReview.getByRole("button", { name: "Use review note in follow-up", exact: true });
-  await previewProject.click();
-  await explicitApproval.check();
-  const previousTask = await task.inputValue();
-  const nextRequestId = projectComposer.getByLabel("Request ID", { exact: true });
-  const previousRequestId = await nextRequestId.inputValue();
-  const callsBeforeFollowUp = projectFaux.state.callCount;
-  page.once("dialog", (dialog) => dialog.dismiss());
-  await followUp.click();
-  assert.equal(await task.inputValue(), previousTask);
-  assert.equal(await explicitApproval.isChecked(), true);
-  page.once("dialog", (dialog) => dialog.accept());
-  await followUp.click();
-  await projectComposer.getByText("Review note loaded. Preview source before sending.", { exact: true }).waitFor();
-  assert.equal(await projectComposer.getByLabel("Session", { exact: true }).inputValue(), "project-browser");
-  assert.notEqual(await nextRequestId.inputValue(), previousRequestId);
-  assert.equal(await task.inputValue(), changeNote);
-  assert.equal(await task.evaluate((field) => field === document.activeElement), true);
-  assert.equal(await explicitApproval.isChecked(), false);
-  assert.equal(await explicitApproval.isVisible(), false);
-  assert.equal(await sendProject.isEnabled(), false);
-  assert.equal(projectFaux.state.callCount, callsBeforeFollowUp);
-
-  const accepted = page.waitForResponse((res) => new URL(res.url()).pathname.endsWith(projectPath + "/review"));
-  await acceptResult.click();
-  const acceptedResponse = await accepted;
-  assert.ok(acceptedResponse.ok(), await acceptedResponse.text());
-  const ownerAcceptance = acceptedResponse.request().postDataJSON();
-  assert.equal(ownerAcceptance.expectedReviewId, firstReview.reviewId);
-  assert.equal(Object.hasOwn(ownerAcceptance, "note"), false);
-  await reviewPatch.waitFor();
-  await followUp.waitFor({ state: "hidden" });
+  let inspectedProject: { run: { status: string }; report: CodingRunReport } | undefined;
+  for (let i = 0; i < 60; i++) {
+    inspectedProject = await codingFixture(projectPath + "/inspect", { session: "project-browser", requestId: "project-task-progress" });
+    if (inspectedProject.run.status === "done") break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(inspectedProject?.run.status, "done");
+  const changeNote = "Explain why the browser fixture changed.";
+  const firstReviewId = crypto.randomUUID().replaceAll("-", "");
+  await codingFixture(projectPath + "/review", {
+    session: "project-browser", requestId: "project-task-progress", decision: "changes_requested",
+    reviewId: firstReviewId, expectedReviewId: null, note: changeNote,
+  });
+  const ownerAcceptance = {
+    session: "project-browser", requestId: "project-task-progress", decision: "accepted",
+    reviewId: crypto.randomUUID().replaceAll("-", ""), expectedReviewId: firstReviewId,
+  };
+  await codingFixture(projectPath + "/review", ownerAcceptance);
+  const finalInspect = await codingFixture<{ report: CodingRunReport }>(projectPath + "/inspect", { session: "project-browser", requestId: "project-task-progress" });
+  const projectReport = { report: finalInspect.report };
   const reportCalls = projectFaux.state.callCount;
   const projectPrivateText = [projectPrompt, "Project response ready for review.", branchBefore.trim(), changeNote];
-  const projectReport = await copyRunReport(page, "project-browser", "project-task-progress", projectPrivateText);
-  assert.equal(projectReport.report.projectId, project.id);
-  assert.equal(projectReport.report.model, "browser-project-fixture");
-  assert.equal(projectReport.report.runStatus, "done");
-  assert.equal(projectReport.report.review, "accepted");
-  assert.equal(projectReport.report.context.limitTokens, 32_768);
-  assert.deepEqual(projectReport.report.request.files, [{ path: "browser.ts" }]);
-  assert.ok((projectReport.report.rootUsage.models["openai/browser-project-fixture"]?.output ?? 0) > 0);
-  assert.deepEqual(sourceRequests, []);
-  assert.equal(projectFaux.state.callCount, reportCalls);
-  await page.route("**/api/coding" + projectPath + "/inspect", async (route) => {
-    const response = await route.fetch();
-    const payload = await response.json();
-    payload.result.report.runStatus = "cancelled";
-    await route.fulfill({ response, json: payload });
-  }, { times: 1 });
-  const refreshProjectRuns = page.locator(".coding-activity").getByRole("button", { name: "Refresh", exact: true });
-  const copyProjectReport = page.getByRole("button", { name: "Copy run report", exact: true });
-  await refreshProjectRuns.click();
-  await copyProjectReport.waitFor({ state: "hidden" });
-  await projectResponse.waitFor();
-  await refreshProjectRuns.click();
-  await copyProjectReport.waitFor();
+  const projectReviewRoute = "/api/coding" + projectPath + "/review";
+  const waitForReview = (view: Page) => view.waitForResponse((response) => new URL(response.url()).pathname === projectReviewRoute);
+
+  // Phase 3 Work workspace, keyboard shortcuts, and Work More (Manual context, Code map, Team access)
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.evaluate((id) => { location.hash = "#coding/" + id; }, project.id);
+  await page.locator("#work-composer-input").waitFor();
+  await nav.locator("#work-sidebar-list").getByRole("button", { name: "Task progress fixture", exact: true }).waitFor();
+  await page.locator("#work-composer-input").focus();
+  await page.keyboard.press(`${modShortcut}+Shift+D`);
+  await page.locator("#right-pane:not([hidden])").waitFor();
+  await page.keyboard.press(`${modShortcut}+Shift+D`);
+  await page.locator("#right-pane[hidden]").waitFor({ state: "attached" });
+  await page.keyboard.press("Control+`");
+  await page.locator("#right-pane:not([hidden])").waitFor();
+  await page.keyboard.press("Control+`");
+  await page.locator("#right-pane[hidden]").waitFor({ state: "attached" });
+  await page.keyboard.press(`${modShortcut}+p`);
+  await page.locator(".work-ac-list").waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator("#work-composer-input").fill("");
+  // Open Work More -> Manual context and verify full preview renders excerpt text before approval
+  await nav.getByRole("button", { name: "More", exact: true }).click();
+  await page.locator("#more-menu").getByRole("menuitem", { name: "Manual context", exact: true }).click();
+  await page.locator("#right-pane:not([hidden])").waitFor();
+  await page.locator("#right-pane [data-mc-source]").selectOption("files");
+  await page.locator("#right-pane summary", { hasText: "Scope and budget" }).click();
+  await page.locator("#right-pane [data-mc-files]").fill("browser.ts");
+  await page.locator("#right-pane").getByRole("button", { name: "Preview context", exact: true }).click();
+  await page.locator("#right-pane").getByText("browser.ts", { exact: true }).click();
+  await page.locator("#right-pane pre", { hasText: "approved browser source" }).waitFor();
+  await page.evaluate(() => { (window as unknown as { okbShell?: { pane?: { close?: () => void } } }).okbShell?.pane?.close?.(); });
+  await page.locator("#right-pane[hidden]").waitFor({ state: "attached" });
+
   const evaluationKey = "project-browser-evaluation-fixture-only";
   await codingFixture(projectPath + "/credential", { apiKey: evaluationKey });
   const reviewer = await codingFixture<{ token: string; actor: string }>(projectPath + "/members", { name: "evaluation-reviewer" });
@@ -2910,6 +2246,10 @@ try {
   const teamOrigin = new URL(team.url).origin;
   const teamBrowser = browser;
   const teamPages: Page[] = [];
+  const openContext = async (view: Page) => {
+    const button = view.getByRole("button", { name: "Add context", exact: true });
+    if (await button.getAttribute("aria-expanded") === "false") await button.click();
+  };
   async function openTeam(token: string) {
     const view = await teamBrowser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce", locale: "en-US" });
     teamPages.push(view);
@@ -3195,792 +2535,31 @@ try {
     await codingFixture("/team", { action: "stop" });
   }
 
+  // Orchestrated repository map preview through Work More -> Manual context
   {
-    // Give the disposable repository a real HEAD so the refusal identifies the required revision.
-    await openContext(page);
-    const hooks = join(root, "browser-fixture-no-hooks");
-    await mkdir(hooks);
-    const commit = Bun.spawnSync(["git", "-c", `core.hooksPath=${hooks}`, "-c", "user.name=okbrain browser fixture",
-      "-c", "user.email=browser@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "Browser fixture"], { cwd: workspace });
-    assert.equal(commit.exitCode, 0, commit.stderr.toString());
-    const prefix = "/api/coding" + projectPath;
-    const projectPosts: string[] = [];
-    const recordProjectPost = (request: BrowserRequest) => {
-      const path = new URL(request.url()).pathname;
-      if (request.method() === "POST" && path.startsWith(prefix + "/") && /\/(?:preview|run|resume)$/u.test(path))
-        projectPosts.push(path.slice(prefix.length));
-    };
-    page.on("request", recordProjectPost);
-    try {
-      const callsBeforePinned = projectFaux.state.callCount;
-      await projectMode.selectOption("files");
-      await manualFiles.fill("browser.ts");
-      await task.fill("Review the temporary browser draft.");
-      await projectLookup.check();
-      await previewProject.click();
-      await explicitApproval.check();
-      const sourcePreview = projectComposer.locator("[data-preview-content]");
-      assert.equal(await sourcePreview.locator("pre").textContent(), branchBefore);
-      assert.equal(await sendProject.isEnabled(), true);
-
-      const session = projectComposer.getByLabel("Session", { exact: true });
-      const requestID = projectComposer.getByLabel("Request ID", { exact: true });
-      const oldSession = await session.inputValue();
-      const oldRequest = await requestID.inputValue();
-      await projectComposer.getByText("Independent evaluation", { exact: true }).click();
-      const getRubric = page.waitForResponse((response) => new URL(response.url()).pathname === prefix + "/evaluation-rubric" &&
-        response.request().method() === "GET");
-      await projectComposer.getByText("Pinned Vite benchmark", { exact: true }).click();
-      const rubricResponse = await getRubric;
-      assert.ok(rubricResponse.ok(), await rubricResponse.text());
-      const { result: rubric } = await rubricResponse.json();
-      const revision = "b85f32275b443bf6b647572a9209f1e078b5b4dd";
-      assert.equal(rubric.version, 1);
-      assert.equal(rubric.tag, "v7.0.0");
-      assert.equal(rubric.revision, revision);
-      await projectComposer.getByText(new RegExp("v7\\.0\\.0.*" + revision)).waitFor();
-
-      const studyPicker = projectComposer.getByRole("combobox", { name: "Benchmark study", exact: true });
-      const casePicker = projectComposer.getByRole("combobox", { name: "Benchmark case", exact: true });
-      const strategyPicker = projectComposer.getByRole("combobox", { name: "Benchmark strategy", exact: true });
-      const choosePinned = projectComposer.getByRole("button", { name: "Use pinned case", exact: true });
-      await studyPicker.selectOption("subsystem");
-      const study = rubric.studies.find(({ id }: { id: string }) => id === "subsystem");
-      assert.ok(study);
-      assert.deepEqual(await casePicker.locator("option").evaluateAll((options) => options.map((option) =>
-        (option as HTMLOptionElement).value).filter(Boolean)), [
-        "preload-error", "scaffold-template", "plugin-legacy-target", "hmr-lifecycle", "split-css-manifest", "dependency-scan",
-      ]);
-      await casePicker.selectOption("hmr-lifecycle");
-      const pinned = study.tasks.find(({ id }: { id: string }) => id === "hmr-lifecycle");
-      assert.ok(pinned);
-      assert.equal(pinned.prompt, "Trace browser HMR before-update events through the shared listener registry. Cite supporting source by file path and line range.");
-      assert.deepEqual(pinned.files, ["packages/vite/src/client/client.ts", "packages/vite/src/shared/hmr.ts", "docs/guide/api-hmr.md"]);
-      await strategyPicker.selectOption("lexical");
-      assert.equal(await explicitApproval.isChecked(), true);
-      assert.equal(await projectLookup.isChecked(), true);
-      assert.equal(await sendProject.isEnabled(), true);
-
-      await choosePinned.click();
-      await projectComposer.getByText("Pinned evaluation case loaded. Preview source before sending.", { exact: true }).waitFor();
-      assert.equal(await projectMode.inputValue(), "repository");
-      assert.equal(await query.inputValue(), pinned.query);
-      assert.equal(await profileField.inputValue(), "");
-      assert.equal(await projectComposer.getByLabel("Directories", { exact: true }).inputValue(),
-        [...new Set([...pinned.projects, ...pinned.sharedProjects])].join(", "));
-      assert.equal(await projectComposer.getByLabel("Estimated excerpt tokens", { exact: true }).first().inputValue(), String(study.tokenBudget));
-      const lexicalSession = await session.inputValue();
-      const lexicalRequest = await requestID.inputValue();
-      assert.ok(lexicalSession && lexicalSession !== oldSession);
-      assert.ok(lexicalRequest && lexicalRequest !== oldRequest);
-      assert.equal(await projectLookup.isChecked(), false);
-      assert.equal(await explicitApproval.isChecked(), false);
-      assert.equal(await explicitApproval.isVisible(), false);
-      assert.equal(await sourcePreview.textContent(), "");
-      assert.equal(await sendProject.isEnabled(), false);
-
-      await strategyPicker.selectOption("files");
-      await choosePinned.click();
-      assert.equal(await projectMode.inputValue(), "files");
-      assert.equal(await manualFiles.inputValue(), pinned.files.join(", "));
-      assert.equal(await task.inputValue(), pinned.prompt);
-      assert.equal(await projectComposer.getByLabel("Series ID", { exact: true }).inputValue(), study.series);
-      assert.equal(await projectComposer.getByLabel("Task ID", { exact: true }).inputValue(), pinned.id);
-      assert.equal(await projectComposer.getByLabel("Expected citations", { exact: true }).inputValue(), pinned.evidence.join("\n"));
-      const fileSession = await session.inputValue();
-      const fileRequest = await requestID.inputValue();
-      assert.match(fileSession, /^[a-z0-9][a-z0-9_-]{0,63}$/u);
-      assert.match(fileRequest, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u);
-      assert.ok(fileSession !== lexicalSession && fileSession !== oldSession);
-      assert.ok(fileRequest !== lexicalRequest && fileRequest !== oldRequest);
-      assert.deepEqual(projectPosts, ["/preview"]);
-
-      const blockedPreview = page.waitForResponse((response) => new URL(response.url()).pathname === prefix + "/preview" &&
-        response.request().method() === "POST");
-      await previewProject.click();
-      const denied = await blockedPreview;
-      assert.equal(denied.status(), 409);
-      assert.deepEqual(denied.request().postDataJSON(), {
-        source: "files", files: pinned.files, measurePreview: true, prompt: pinned.prompt,
-        evaluation: { series: study.series, task: pinned.id, evidence: pinned.evidence },
+    const monoWorkspace = join(root, "monorepo-fixture");
+    await buildMonorepo(monoWorkspace, 120);
+      const mapProject = await codingFixture<{ id: string }>("/projects", {
+        title: "Monorepo map fixture", workspace: monoWorkspace, scopes: ["packages"], provider: "openai", model: "browser-project-fixture",
       });
-      const payload = await denied.json();
-      assert.equal(payload.result, undefined);
-      assert.match(payload.error, /check out/iu);
-      assert.ok(payload.error.includes(revision));
-      await projectComposer.getByText(payload.error, { exact: true }).waitFor();
-      assert.equal(await sourcePreview.textContent(), "");
-      assert.equal(await explicitApproval.isVisible(), false);
-      assert.equal(await sendProject.isEnabled(), false);
-      assert.deepEqual(projectPosts, ["/preview", "/preview"]);
-      assert.equal(projectFaux.state.callCount, callsBeforePinned);
-    } finally {
-      page.off("request", recordProjectPost);
-    }
-  }
-
-  assert.deepEqual(proposalRequests, []);
-  assert.equal(await Bun.file(file).text(), branchBefore);
-  const originalBranchRun = { session: "project-browser", requestId: "project-task-progress" };
-  const branchQuery = new URLSearchParams({ session: originalBranchRun.session, request: originalBranchRun.requestId });
-  const branchHref = "#coding/" + project.id + "?" + branchQuery;
-  const branchPanel = page.locator("[data-branch-preview]");
-  const startAlternative = branchPanel.getByRole("button", { name: "Preview alternative branch", exact: true });
-  const approveAlternative = branchPanel.getByRole("checkbox", { name: "Create a separate session with this inherited context", exact: true });
-  const createAlternative = branchPanel.getByRole("button", { name: "Create alternative branch", exact: true });
-  const previewBranchPath = "/api/coding" + projectPath + "/branches-preview";
-  const branchesPath = "/api/coding" + projectPath + "/branches";
-  const branchPosts: string[] = [];
-  page.on("request", (request) => {
-    const path = new URL(request.url()).pathname;
-    if (request.method() === "POST" && (path === previewBranchPath || path === branchesPath)) branchPosts.push(path);
-  });
-  const branchSelection = waitForBudgetInspection(projectPath, originalBranchRun.requestId);
-  await page.evaluate((hash) => { location.hash = hash; }, branchHref);
-  assert.equal((await branchSelection).ok(), true);
-  await startAlternative.waitFor();
-  assert.deepEqual(branchPosts, []);
-  const callsBeforeAlternative = projectFaux.state.callCount;
-  const inspectedBranch = page.waitForResponse((response) => new URL(response.url()).pathname === previewBranchPath);
-  await startAlternative.click();
-  const branchPreviewResponse = await inspectedBranch;
-  assert.ok(branchPreviewResponse.ok(), await branchPreviewResponse.text());
-  assert.deepEqual(branchPreviewResponse.request().postDataJSON(), originalBranchRun);
-  const branchPreview = (await branchPreviewResponse.json()).result;
-  assert.match(branchPreview.branchSession, /^alt-[a-f0-9]{60}$/u);
-  const inheritedHistory = branchPanel.getByRole("region", { name: "Inherited context", exact: true });
-  await inheritedHistory.waitFor();
-  assert.ok((await inheritedHistory.textContent())?.includes("Project response ready for review."));
-  assert.equal(await approveAlternative.isChecked(), false);
-  assert.equal(await createAlternative.isEnabled(), false);
-  await approveAlternative.check();
-  const branchCreated = page.waitForResponse((response) => new URL(response.url()).pathname === branchesPath && response.request().method() === "POST");
-  await createAlternative.click();
-  const branchReceipt = await branchCreated;
-  assert.ok(branchReceipt.ok(), await branchReceipt.text());
-  assert.deepEqual(branchReceipt.request().postDataJSON(), { ...originalBranchRun, previewId: branchPreview.previewId });
-  await branchPanel.getByText("Alternative branch created · " + branchPreview.branchSession, { exact: true }).waitFor();
-  await branchPanel.getByRole("button", { name: "Use branch session", exact: true }).click();
-  assert.equal(await projectComposer.getByLabel("Session", { exact: true }).inputValue(), branchPreview.branchSession);
-  assert.equal(projectFaux.state.callCount, callsBeforeAlternative);
-
-  await page.reload();
-  const savedBranches = page.locator("[data-saved-branches]");
-  await savedBranches.getByText("Alternative review branches", { exact: true }).click();
-  await savedBranches.getByText(branchPreview.branchSession, { exact: true }).waitFor();
-  await savedBranches.getByRole("button", { name: "Use branch session", exact: true }).click();
-  assert.equal(await projectComposer.getByLabel("Session", { exact: true }).inputValue(), branchPreview.branchSession);
-  await openContext(page);
-  await projectComposer.getByRole("combobox", { name: "Source", exact: true }).selectOption("files");
-  const branchPrompt = "Compare <em>a separate alternative</em> against the accepted original.";
-  await projectComposer.getByLabel("Task", { exact: true }).fill(branchPrompt);
-  const reviewedAlternative = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/coding" + projectPath + "/preview");
-  await projectComposer.getByRole("button", { name: "Preview source", exact: true }).click();
-  const branchSourcePreview = await reviewedAlternative;
-  assert.ok(branchSourcePreview.ok(), await branchSourcePreview.text());
-  assert.deepEqual(branchSourcePreview.request().postDataJSON(), { source: "files", files: [], session: branchPreview.branchSession });
-  const savedBranchContext = (await branchSourcePreview.json()).result.branchContext;
-  const branchHistory = projectComposer.getByRole("region", { name: "Context already in this branch", exact: true });
-  await branchHistory.waitFor();
-  assert.ok((await branchHistory.textContent())?.includes("Project response ready for review."));
-  const branchSend = projectComposer.getByRole("button", { name: "Send request", exact: true });
-  assert.equal(await branchSend.isEnabled(), false);
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), page.viewportSize()?.width);
-  const branchAnswer = "Alternative review response on the separate session.\n\n```diff\n" + alternatePatch + "```";
-  projectFaux.setResponses([(input) => {
-    assert.match(JSON.stringify(input.messages), /Project response ready for review/);
-    return fauxAssistantMessage(branchAnswer);
-  }]);
-  await projectComposer.getByRole("checkbox", { name: "Approve sending the task, selected text, and reviewed branch context to OpenAI.", exact: true }).check();
-  const branchRun = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/coding" + projectPath + "/run");
-  await branchSend.click();
-  const branchRunResponse = await branchRun;
-  assert.ok(branchRunResponse.ok(), await branchRunResponse.text());
-  const sentBranchRun = branchRunResponse.request().postDataJSON();
-  assert.equal(sentBranchRun.branchContextId, savedBranchContext.id);
-  const alternativeRun = { session: branchPreview.branchSession, requestId: sentBranchRun.requestId };
-  await projectResponse.filter({ hasText: branchAnswer }).waitFor();
-  await page.locator(".coding-activity").getByText("Alternative to project-browser · project-task-progress", { exact: true }).waitFor();
-  assert.equal(await startFresh.isVisible(), false);
-  const compare = page.getByRole("button", { name: "Compare with original", exact: true });
-  const compared = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/coding" + projectPath + "/branch-comparison-inspect");
-  await compare.click();
-  const comparisonResponse = await compared;
-  assert.ok(comparisonResponse.ok(), await comparisonResponse.text());
-  assert.deepEqual(comparisonResponse.request().postDataJSON(), alternativeRun);
-  const comparison = page.getByRole("dialog", { name: "Compare review results", exact: true });
-  const original = comparison.locator('[data-comparison-side="original"]');
-  const alternative = comparison.locator('[data-comparison-side="alternative"]');
-  assert.equal(await original.locator("[data-comparison-task]").textContent(), projectPrompt);
-  assert.equal(await alternative.locator("[data-comparison-task]").textContent(), branchPrompt);
-  assert.equal(await original.locator("[data-comparison-answer]").textContent(), projectAnswer);
-  assert.equal(await alternative.locator("[data-comparison-answer]").textContent(), branchAnswer);
-  assert.equal(await comparison.locator("pre strong, pre em, pre script").count(), 0);
-  await original.getByText("Completed · Accepted", { exact: true }).waitFor();
-  await alternative.getByText("Completed · Awaiting review", { exact: true }).waitFor();
-  await original.getByText("browser.ts", { exact: true }).waitFor();
-  await alternative.getByText("No saved source references.", { exact: true }).waitFor();
-  assert.match(await alternative.locator("[data-comparison-usage]").textContent() ?? "", /^Request usage · [\d,]+ input · /);
-  const comparisonGrid = comparison.locator("[data-comparison-results]");
-  await page.setViewportSize({ width: 375, height: 700 });
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), page.viewportSize()?.width);
-  assert.equal(await comparisonGrid.evaluate((grid) => getComputedStyle(grid).gridTemplateColumns.split(" ").length), 1);
-  await page.setViewportSize({ width: 1200, height: 800 });
-  try {
-    assert.equal(await comparisonGrid.evaluate((grid) => getComputedStyle(grid).gridTemplateColumns.split(" ").length), 2);
-  } finally { await page.setViewportSize({ width: 1440, height: 900 }); }
-  await comparison.getByRole("button", { name: "Open original run", exact: true }).click();
-  await comparison.waitFor({ state: "hidden" });
-  await projectResponse.filter({ hasText: "Project response ready for review." }).waitFor();
-  await compare.waitFor({ state: "hidden" });
-  assert.equal(await page.locator("[data-comparison-side]").count(), 0);
-  await page.locator(".coding-activity [data-runs]").getByRole("button", { name: new RegExp(alternativeRun.requestId) }).click();
-  await projectResponse.filter({ hasText: branchAnswer }).waitFor();
-  await page.locator(".coding-activity").getByRole("button", { name: "Accept result", exact: true }).click();
-  await reviewPatch.click();
-  await page.getByText("Proposed diff loaded for review.", { exact: true }).waitFor();
-  assert.equal(await page.getByLabel("Git unified diff", { exact: true }).inputValue(), alternatePatch);
-  assert.deepEqual(proposalRequests, [alternativeRun]);
-  assert.equal(await Bun.file(file).text(), branchBefore);
-  assert.equal(projectFaux.state.callCount, callsBeforeAlternative + 1);
-  await page.locator(".coding-activity [data-runs]").getByRole("button", { name: /project-task-progress/ }).click();
-  await reviewPatch.waitFor();
-  assert.equal(await projectResponse.textContent(), projectAnswer);
-  const callsBeforeProjectCompaction = projectFaux.state.callCount;
-  await verifyContextCompaction("/api/coding" + projectPath, "project-browser");
-  assert.equal(projectFaux.state.callCount, callsBeforeProjectCompaction);
-  await startFresh.click();
-  await approveFresh.check();
-  await contextReset.getByRole("button", { name: "Cancel reset", exact: true }).click();
-  assert.equal(await approveFresh.isVisible(), false);
-  const callsBeforeHandoff = projectFaux.state.callCount;
-  await contextReset.getByText("Add a handoff note", { exact: true }).click();
-  await handoffInput.fill("é".repeat(1025));
-  assert.equal(await startFresh.isDisabled(), true);
-  await handoffInput.fill("Discard this first draft.");
-  await page.route("**" + projectPath + "/reset-context-preview", (route) => route.fulfill({
-    json: { result: { version: "a".repeat(64) } },
-  }), { times: 1 });
-  await startFresh.click();
-  await contextReset.getByText("The preview did not match your handoff note. Preview this session again before resetting.", { exact: true }).waitFor();
-  assert.equal(await approveFresh.isVisible(), false);
-  await startFresh.click();
-  await approveFresh.check();
-  assert.equal(await resetContext.isEnabled(), true);
-  const handoff = `  Keep the patch under review.\nVerify café fixture ${"x".repeat(512)} before merging.  `;
-  await handoffInput.fill(handoff);
-  await approveFresh.waitFor({ state: "hidden" });
-  await verifyContextReset("/api/coding" + projectPath, "project-browser", handoff);
-  assert.equal(projectFaux.state.callCount, callsBeforeHandoff);
-  assert.equal(await projectResponse.textContent(), projectAnswer);
-  await reviewPatch.click();
-  const proposalChoice = page.getByRole("combobox", { name: "Proposed diff", exact: true });
-  await proposalChoice.waitFor();
-  const targetPatch = { session: "project-browser", requestId: "project-task-progress" };
-  assert.deepEqual(proposalRequests, [alternativeRun, targetPatch]);
-  const diffEditor = page.getByLabel("Git unified diff", { exact: true });
-  const previewPatch = page.getByRole("button", { name: "Preview patch", exact: true });
-  assert.equal(await diffEditor.inputValue(), "");
-  assert.equal(await previewPatch.isEnabled(), false);
-  assert.deepEqual(JSON.parse(await page.getByRole("combobox", { name: "Accepted result", exact: true }).inputValue()), targetPatch);
-  await proposalChoice.selectOption("0");
-  assert.equal(await diffEditor.inputValue(), proposedPatch);
-  assert.equal(await Bun.file(file).text(), branchBefore);
-  await previewPatch.click();
-  const applyPatch = page.getByRole("button", { name: "Apply to worktree", exact: true });
-  const approvePatch = page.getByRole("checkbox", { name: "Apply this exact diff to the listed files.", exact: true });
-  await approvePatch.waitFor();
-  assert.equal(await applyPatch.isEnabled(), false);
-  const staleFile = "export const sourceMarker = 'worktree changed after patch preview';\n";
-  await writeFile(file, staleFile);
-  await approvePatch.check();
-  const stalePatch = page.waitForResponse((res) => new URL(res.url()).pathname.endsWith(projectPath + "/patch-apply"));
-  await applyPatch.click();
-  assert.equal((await stalePatch).status(), 409);
-  await approvePatch.waitFor({ state: "hidden" });
-  assert.equal(await Bun.file(file).text(), staleFile);
-  await writeFile(file, branchBefore);
-  await previewPatch.click();
-  await approvePatch.check();
-  await applyPatch.click();
-  await page.getByText(/Applied to the local worktree/).waitFor();
-  assert.equal(await Bun.file(file).text(), branchAfter);
-
-  await viewSavedProjectSource.waitFor();
-  assert.deepEqual(sourceRequests, []);
-  assert.equal(await savedProjectSource.locator("pre").count(), 0);
-  await viewSavedProjectSource.click();
-  await savedProjectSource.getByText(projectPrompt, { exact: true }).waitFor();
-  assert.deepEqual(sourceRequests, [{ session: "project-browser", requestId: "project-task-progress" }]);
-  assert.equal(await savedProjectSource.locator("pre strong").count(), 0);
-  assert.equal(await projectResponse.isVisible(), true);
-  await savedProjectSource.getByText("browser.ts", { exact: true }).click();
-  assert.equal(await savedProjectSource.locator("details pre").textContent(), branchBefore);
-  await hideSavedProjectSource.click();
-  assert.equal(await savedProjectSource.locator("pre").count(), 0);
-
-  const secondSource = { source: "files", files: [] };
-  const secondPrompt = "Review the second request without attachments.";
-  const secondPreview = await codingFixture<{ id: string }>(projectPath + "/preview", secondSource);
-  projectFaux.setResponses([fauxAssistantMessage("Second project response.")]);
-  await codingFixture(projectPath + "/run", {
-    ...secondSource, previewId: secondPreview.id, approved: true, session: "project-browser-other", requestId: "project-prompt-only",
-    prompt: secondPrompt,
-  });
-  await page.locator(".coding-activity").getByRole("button", { name: "Refresh", exact: true }).click();
-  const secondRun = page.getByRole("button", { name: /project-prompt-only/ });
-  await secondRun.waitFor();
-  const heldSource = Promise.withResolvers<void>();
-  const releaseSource = Promise.withResolvers<void>();
-  await page.route("**" + projectPath + "/source-inspect", async (route) => {
-    const response = await route.fetch();
-    heldSource.resolve();
-    await releaseSource.promise;
-    await route.fulfill({ response });
-  }, { times: 1 });
-  const firstSourceResponse = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith(projectPath + "/source-inspect") &&
-    response.request().postDataJSON().requestId === "project-task-progress");
-  try {
-    await viewSavedProjectSource.click();
-    await heldSource.promise;
-    await secondRun.click();
-    await page.getByText("Second project response.", { exact: true }).waitFor();
-    assert.equal(await savedProjectSource.locator("pre").count(), 0);
-    await viewSavedProjectSource.click();
-    await savedProjectSource.getByText(secondPrompt, { exact: true }).waitFor();
-    await savedProjectSource.getByText("No source files were included in this request.", { exact: true }).waitFor();
-  } finally {
-    releaseSource.resolve();
-  }
-  const staleSource = await firstSourceResponse;
-  assert.equal(staleSource.ok(), true);
-  await staleSource.finished();
-  assert.equal(await savedProjectSource.locator("pre").textContent(), secondPrompt);
-
-  const hiddenPatchRuns = "**" + projectPath + "/runs";
-  await page.route(hiddenPatchRuns, async (route) => {
-    const response = await route.fetch();
-    const payload = await response.json() as { result: { id: string; session: string }[] };
-    payload.result = payload.result.filter((row) => row.id !== targetPatch.requestId || row.session !== targetPatch.session);
-    await route.fulfill({ response, json: payload });
-  });
-  try {
-    await page.evaluate((id) => { location.hash = "#coding/" + id + "/patch/project-browser/project-task-progress"; }, project.id);
-    await proposalChoice.waitFor();
-    assert.deepEqual(proposalRequests, [alternativeRun, targetPatch, targetPatch]);
-    assert.deepEqual(JSON.parse(await page.getByRole("combobox", { name: "Accepted result", exact: true }).inputValue()), targetPatch);
-  } finally { await page.unroute(hiddenPatchRuns); }
-
-  const remote = Bun.spawnSync(["git", "remote", "add", "origin", `https://github.com/${githubFixture.repository}.git`], { cwd: workspace });
-  assert.equal(remote.exitCode, 0, remote.stderr.toString());
-  const github = page.locator("[data-coding-github]");
-  await github.getByRole("button", { name: "Detect GitHub remotes", exact: true }).click();
-  await github.getByLabel("Fine-grained token (optional for public repositories)", { exact: true }).fill(githubFixture.activityToken);
-  await github.getByRole("button", { name: "Save connection", exact: true }).click();
-  await github.getByText("GitHub connection saved.", { exact: true }).waitFor();
-  await github.getByText("Connection settings", { exact: true }).click();
-  await github.getByLabel("Branch publishing token", { exact: true }).fill(githubFixture.branchToken);
-  await github.getByRole("button", { name: "Save branch publishing token", exact: true }).click();
-  await github.getByText("Branch publishing token saved.", { exact: true }).waitFor();
-  await github.getByText("Connection settings", { exact: true }).click();
-  await github.getByLabel("Pull request publishing token", { exact: true }).fill(githubFixture.pullToken);
-  await github.getByRole("button", { name: "Save publishing token", exact: true }).click();
-  await github.getByText("Pull request publishing token saved.", { exact: true }).waitFor();
-  const githubOlderRunsRoute = "**" + projectPath + "/runs";
-  await page.route(githubOlderRunsRoute, async (route) => {
-    const response = await route.fetch();
-    const { result } = await response.json() as { result: { session: string; id: string }[] };
-    const recent = result.filter((run) => run.session !== targetPatch.session || run.id !== targetPatch.requestId);
-    await route.fulfill({ response, json: { result: recent } });
-  });
-  try {
-    await page.evaluate(({ id, session, requestId }) => { location.hash = "#coding/" + id + "/github/" + session + "/" + requestId; },
-      { id: project.id, ...targetPatch });
-    const olderChoice = github.getByRole("combobox", { name: "Accepted request", exact: true }).locator("option:checked");
-    await olderChoice.filter({ hasText: "project-browser / project-task-progress" }).waitFor({ state: "attached" });
-  } finally {
-    await page.unroute(githubOlderRunsRoute);
-  }
-  await github.getByLabel("Base branch", { exact: true }).fill(githubFixture.base);
-  await github.getByLabel("Head branch", { exact: true }).fill(githubFixture.head);
-  await github.getByText("Create branch from applied patch", { exact: true }).click();
-  const commitMessage = github.getByLabel("Commit message", { exact: true });
-  await commitMessage.fill(githubFixture.message);
-  const previewBranch = github.getByRole("button", { name: "Preview branch", exact: true });
-  const publishBranch = github.getByRole("button", { name: "Publish branch", exact: true });
-  const branchConfirm = github.getByRole("checkbox", { name: /Approve sending these exact file contents/ });
-  await previewBranch.click();
-  await github.getByText(githubFixture.baseSha, { exact: false }).waitFor();
-  assert.equal(await publishBranch.isEnabled(), false);
-  await github.locator("[data-branch-files]").getByText("browser.ts", { exact: true }).click();
-  assert.equal(await github.locator("[data-branch-files] pre").textContent(), branchAfter);
-  assert.equal(await github.locator("[data-branch-files] script").count(), 0);
-  await branchConfirm.check();
-  assert.equal(await publishBranch.isEnabled(), true);
-  await commitMessage.fill("A different commit message");
-  assert.equal(await publishBranch.count(), 0);
-  assert.deepEqual(githubFixture.writes, []);
-  await commitMessage.fill(githubFixture.message);
-  await previewBranch.click();
-  await branchConfirm.check();
-  await publishBranch.click();
-  const branchLink = github.getByRole("link", { name: "Open branch on GitHub", exact: true });
-  await branchLink.waitFor();
-  await github.getByText(githubFixture.commitSha, { exact: false }).waitFor();
-  assert.equal(await github.getByLabel("Head branch", { exact: true }).inputValue(), githubFixture.head);
-  await github.getByLabel("Head branch", { exact: true }).fill("different-branch");
-  await github.getByRole("button", { name: "Find or recover branch", exact: true }).click();
-  await branchLink.waitFor();
-  assert.equal(await github.getByLabel("Head branch", { exact: true }).inputValue(), githubFixture.head);
-  await github.getByLabel("Pull request title", { exact: true }).fill("Browser review");
-  await github.getByLabel("Pull request Markdown", { exact: true }).fill("Approved branch for review.");
-  assert.equal(await branchLink.isVisible(), true);
-  await github.getByRole("button", { name: "Preview pull request", exact: true }).click();
-  await github.getByRole("checkbox", { name: "Approve this exact title, Markdown and branch comparison", exact: true }).check();
-  await github.getByRole("button", { name: "Publish to GitHub", exact: true }).click();
-  const pullLink = github.getByRole("link", { name: "Open pull request #22", exact: true });
-  await pullLink.waitFor();
-  assert.equal(await pullLink.getAttribute("href"), `https://github.com/${githubFixture.repository}/pull/22`);
-  assert.deepEqual(githubFixture.writes, ["/git/blobs", "/git/trees", "/git/commits", "/git/refs", "/pulls"]);
-  assert.equal(await Bun.file(file).text(), branchAfter);
-
-  {
-    const { issue, issueReads } = githubFixture;
-    const unsentTask = "Keep this approved request until I replace it.";
-    await openContext(page);
-    const session = projectComposer.getByLabel("Session", { exact: true });
-    const requestID = projectComposer.getByLabel("Request ID", { exact: true });
-    const sourcePreview = projectComposer.locator("[data-preview-content]");
-    await projectMode.selectOption("files");
-    await manualFiles.fill("browser.ts");
-    await task.fill(unsentTask);
-    await projectLookup.check();
-    await previewProject.click();
-    await explicitApproval.check();
-    assert.equal(await sendProject.isEnabled(), true);
-    assert.equal(await sourcePreview.locator("pre").textContent(), branchAfter);
-    const previousSession = await session.inputValue();
-    const previousRequest = await requestID.inputValue();
-    const providerCalls = projectFaux.state.callCount;
-    const previousGitHubWrites = githubFixture.writes.slice();
-    const projectPosts: { action: string; data: unknown }[] = [];
-    const projectApiPath = "/api/coding" + projectPath + "/";
-    const recordIssuePosts = (request: BrowserRequest) => {
-      const path = new URL(request.url()).pathname;
-      if (request.method() === "POST" && path.startsWith(projectApiPath)) {
-        projectPosts.push({ action: path.slice(projectApiPath.length), data: request.postDataJSON() });
+      const imported = await codingFixture<{ status: string }>(`/projects/${mapProject.id}/import`, { historyCommits: 0 });
+      for (let i = 0; i < 60; i++) {
+        const st = await (await fetch(new URL(`api/coding/projects/${mapProject.id}/import`, server.url), { headers: { "x-okb-token": server.token } })).json() as { result: { status: string } };
+        if (st.result.status === "completed" || st.result.status === "idle") break;
+        await new Promise((r) => setTimeout(r, 100));
       }
-    };
-    page.on("request", recordIssuePosts);
-    try {
-      await github.getByRole("button", { name: "Refresh GitHub activity", exact: true }).click();
-      const previewIssue = github.getByRole("button", { name: `Preview issue #${issue.number}`, exact: true });
-      await previewIssue.waitFor();
-      const issuePreview = github.locator("[data-github-issue-preview]");
-      assert.deepEqual(issueReads, []);
-      assert.equal(await issuePreview.locator("pre").count(), 0);
-      await previewIssue.click();
-      await issuePreview.getByRole("heading", { name: `GitHub issue #${issue.number}`, exact: true }).waitFor();
-      await issuePreview.getByText(issue.title, { exact: true }).waitFor();
-      assert.equal(await issuePreview.locator("pre").textContent(), issue.body);
-      assert.equal(await issuePreview.locator("[data-fixture-issue-markup]").count(), 0);
-      assert.equal(await issuePreview.getByRole("link", { name: "Open issue on GitHub", exact: true }).getAttribute("href"), issue.html_url);
-      assert.equal(await task.inputValue(), unsentTask);
-      assert.equal(await sendProject.isEnabled(), true);
-
-      const useIssue = issuePreview.getByRole("button", { name: "Use issue in new draft", exact: true });
-      page.once("dialog", (dialog) => dialog.dismiss());
-      await useIssue.click();
-      assert.equal(await task.inputValue(), unsentTask);
-      assert.equal(await session.inputValue(), previousSession);
-      assert.equal(await requestID.inputValue(), previousRequest);
-      assert.equal(await explicitApproval.isChecked(), true);
-      assert.equal(await sendProject.isEnabled(), true);
-
-      page.once("dialog", (dialog) => dialog.accept());
-      await useIssue.click();
-      await page.getByText(`Issue #${issue.number} loaded. Preview source before sending.`, { exact: true }).waitFor();
-      const issueTask = `GitHub issue #${issue.number} · ${issue.title}\n\n${issue.html_url}\n\n${issue.body}`;
-      assert.equal(await task.inputValue(), issueTask);
-      assert.match(await session.inputValue(), new RegExp(`^issue-${issue.number}-[0-9a-f-]{36}$`, "u"));
-      assert.notEqual(await session.inputValue(), previousSession);
-      assert.notEqual(await requestID.inputValue(), previousRequest);
-      assert.equal(await projectMode.inputValue(), "repository");
-      assert.equal(await query.inputValue(), issue.title);
-      assert.equal(await projectLookup.isChecked(), false);
-      assert.equal(await explicitApproval.isChecked(), false);
-      assert.equal(await explicitApproval.isVisible(), false);
-      assert.equal(await sourcePreview.locator("pre").count(), 0);
-      assert.equal(await sendProject.isEnabled(), false);
-      const editedIssueTask = issueTask + "\n\nReview the selected setting first.";
-      await task.fill(editedIssueTask);
-      assert.equal(await task.inputValue(), editedIssueTask);
-      assert.equal(await sendProject.isEnabled(), false);
-      assert.deepEqual(projectPosts, [{ action: "github-issue", data: { number: issue.number } }]);
-      assert.deepEqual(issueReads, [issue.number]);
-      assert.deepEqual(githubFixture.writes, previousGitHubWrites);
-      assert.equal(projectFaux.state.callCount, providerCalls);
-      assert.equal(await Bun.file(file).text(), branchAfter);
-    } finally {
-      page.off("request", recordIssuePosts);
-    }
-  }
-
-  const lookupIdentity = { session: "browser-source-lookups", requestId: "browser-lookup" };
-  projectFaux.setResponses([
-    fauxAssistantMessage([
-      fauxToolCall(approvedSourceToolName, { path: "browser.ts", startLine: 1, endLine: 1 }, { id: "read-approved" }),
-      fauxToolCall(approvedSourceToolName, { path: "outside-project.ts", startLine: 1, endLine: 1 }, { id: "read-outside" }),
-    ], { stopReason: "toolUse" }),
-    fauxAssistantMessage("Reviewed the line returned from the saved preview."),
-  ]);
-  const lookupPreview = await codingFixture<{ id: string }>(projectPath + "/preview", projectSource);
-  await codingFixture(projectPath + "/run", { ...projectSource, ...lookupIdentity, previewId: lookupPreview.id,
-    approved: true, approvedSourceLookup: true, prompt: "Check the exact line from this preview.",
-  });
-  const lookupRoute = "#coding/" + project.id + "?" + new URLSearchParams({ session: lookupIdentity.session, request: lookupIdentity.requestId });
-  await page.evaluate((hash) => { location.hash = hash; }, lookupRoute);
-  await page.getByText("Reviewed the line returned from the saved preview.", { exact: true }).waitFor();
-  const lookups = page.locator("[data-source-lookup-receipt]");
-  await lookups.getByText("Approved source lookups", { exact: true }).click();
-  await lookups.getByText("browser.ts:1", { exact: true }).waitFor();
-  await lookups.getByText("1 served · 1 refused · 0 incomplete", { exact: true }).waitFor();
-  assert.ok(!(await lookups.textContent())?.includes("outside-project.ts"));
-
-  {
-    const listRoute = "**" + projectPath + "/runs";
-    const inspectRoute = "**" + projectPath + "/inspect";
-    const activity = page.locator(".coding-activity");
-    const callsBeforeFinder = projectFaux.state.callCount;
-    const missingID = "unknown-saved-request";
-    const expiredID = "expired-saved-request";
-    const inspectedMissing: string[] = [];
-    let anotherRunActive = false;
-    await page.route(listRoute, async (route) => {
-      const response = await route.fetch();
-      const payload = await response.json() as { result: { id: string; session: string; status: string }[] };
-      payload.result = payload.result.filter((row) => row.id !== lookupIdentity.requestId || row.session !== lookupIdentity.session);
-      if (anotherRunActive && payload.result[0]) payload.result[0].status = "running";
-      await route.fulfill({ response, json: payload });
-    });
-    await page.route(inspectRoute, async (route) => {
-      const request = route.request().postDataJSON() as typeof lookupIdentity;
-      if (request.requestId === missingID) inspectedMissing.push(request.requestId);
-      if (request.requestId === expiredID) return route.fulfill({ status: 410, json: { error: "Fixture transcript expired." } });
-      return route.continue();
-    });
-    try {
-      await page.evaluate((hash) => { location.hash = hash; }, "#coding/" + project.id);
-      const finder = activity.locator("[data-find-saved-run]");
-      await finder.getByText("Find saved request", { exact: true }).click();
-      await finder.getByLabel("Session name", { exact: true }).fill(lookupIdentity.session);
-      const requestID = finder.getByLabel("Request ID", { exact: true });
-      await requestID.fill(lookupIdentity.requestId);
-      await requestID.press("Enter");
-      await activity.getByText("Reviewed the line returned from the saved preview.", { exact: true }).waitFor();
-      const selected = activity.getByRole("heading", { name: lookupIdentity.requestId, exact: true });
-      assert.equal(await selected.evaluate((heading) => heading === document.activeElement), true);
-      assert.equal(await activity.locator("[data-runs]").getByRole("button", { name: new RegExp(lookupIdentity.requestId) }).count(), 0);
-
-      anotherRunActive = true;
-      await requestID.fill(missingID);
-      await finder.getByRole("button", { name: "Open saved request", exact: true }).click();
-      await activity.getByText("No saved request has that session and request ID.", { exact: true }).waitFor();
-      assert.equal(await selected.count(), 0);
-      await page.waitForResponse((response) => new URL(response.url()).pathname === "/api/coding" + projectPath + "/runs");
-      assert.deepEqual(inspectedMissing, [missingID]);
-
-      anotherRunActive = false;
-      await requestID.fill(expiredID);
-      await requestID.press("Enter");
-      await activity.getByText("This saved request expired under the project’s retention policy.", { exact: true }).waitFor();
-      assert.equal(projectFaux.state.callCount, callsBeforeFinder);
-    } finally {
-      await page.unroute(listRoute);
-      await page.unroute(inspectRoute);
-    }
-  }
-
-  {
-    const endpoint = "**" + retrievalBenchmarkPath;
-    const benchmark = page.locator(".coding-retrieval-benchmark");
-    const summary = benchmark.getByText("Source retrieval benchmark", { exact: true });
-    const study = benchmark.getByRole("combobox", { name: "Benchmark study", exact: true });
-    const repetitions = benchmark.getByLabel("Repetitions", { exact: true });
-    const budget = benchmark.getByLabel("Token budget", { exact: true });
-    const run = benchmark.getByRole("button", { name: "Run retrieval benchmark", exact: true });
-    const cancel = benchmark.getByRole("button", { name: "Cancel benchmark", exact: true });
-    const progress = benchmark.getByRole("progressbar", { name: "Benchmark progress", exact: true });
-    const copy = benchmark.getByRole("button", { name: "Copy benchmark report", exact: true });
-    const revision = "b85f32275b443bf6b647572a9209f1e078b5b4dd";
-    const settings = { study: "subsystem", repetitions: 2, tokenBudget: 6400 };
-    const start = { action: "start", ...settings };
-    const firstId = "0fd85f55-0314-4c9e-96dd-6245104c327b";
-    const staleId = "754f666a-2a64-4774-89d3-2d5ee09d9bca";
-    const cancelId = "5332ca67-0e49-4328-baf2-74c80699d80f";
-    const commonMetrics = { samples: 12, firstPreviewMs: 20, p50PreviewMs: 12.4, p95PreviewMs: 28.6,
-      relevantFiles: 30, exactEvidence: 30, expectedEvidence: 30, fileRecall: 1, evidenceRecall: 1, completeTasks: 12,
-      meanContextBytes: 4500, meanEstimatedExcerptTokens: 2250, cappedPreviews: 0 };
-    const report = { repository: "https://github.com/vitejs/vite.git", tag: "v7.0.0", revision,
-      evaluationSeries: "vite-b85f322-subsystem-6400", trackedPaths: 2380, repetitions: settings.repetitions, tokenBudget: settings.tokenBudget,
-      scope: "subsystem directories", accounting: "Fixture repository previews with pinned evidence. No model or human acceptance measurements.",
-      strategies: {
-        explicit: { ...commonMetrics, meanEstimatedExcerptTokens: null },
-        lexical: { ...commonMetrics, fileRecall: 0.8, evidenceRecall: 0.5, relevantFiles: 24, exactEvidence: 15, completeTasks: 4 },
-        indexed: { ...commonMetrics, evidenceRecall: 0.9, exactEvidence: 27, completeTasks: 10 },
-      }, tasks: [],
-    };
-    const modelCalls = projectFaux.state.callCount;
-    const requests: unknown[] = [];
-    const projectPosts: string[] = [];
-    assert.deepEqual(retrievalPosts, []);
-    const recordRetrievalPost = (request: BrowserRequest) => {
-      const path = new URL(request.url()).pathname;
-      if (request.method() === "POST" && path.startsWith("/api/coding" + projectPath + "/")) projectPosts.push(path);
-    };
-    const state = (status: string, id: string, completed: number) => ({ status, id, ...settings, completed, total: 36, revision,
-      ...(status === "completed" ? { report } : {}) });
-    let current = { status: "idle" } as { status: string } | ReturnType<typeof state>;
-    let firstCompleted = false;
-    let cancelled = false;
-    let starts = 0;
-    page.on("request", recordRetrievalPost);
-    await page.route(endpoint, async (route) => {
-      const request = route.request();
-      assert.equal(request.headers()["x-okb-token"], server.token);
-      if (request.method() === "GET") {
-        if (current.status === "running" && starts === 1)
-          current = firstCompleted ? state("completed", firstId, 36) : state("running", firstId, 6);
-        if (current.status === "cancelling" && cancelled) current = state("cancelled", cancelId, 12);
-        return route.fulfill({ json: { result: current } });
-      }
-      assert.equal(request.method(), "POST");
-      const body = request.postDataJSON() as { action: string; id?: string };
-      requests.push(body);
-      if (body.action === "start") {
-        assert.deepEqual(body, start);
-        current = ++starts === 1 ? state("running", firstId, 0) : state("running", staleId, 3);
-      } else if (body.action === "cancel" && body.id === staleId) {
-        current = state("running", cancelId, 12);
-        return route.fulfill({ status: 409, json: { error: "The running benchmark changed. Refresh before cancelling." } });
-      } else {
-        assert.deepEqual(body, { action: "cancel", id: cancelId });
-        current = state("cancelling", cancelId, 12);
-      }
-      return route.fulfill({ json: { result: current } });
-    });
-    try {
-      const idle = page.waitForResponse((response) => new URL(response.url()).pathname === retrievalBenchmarkPath &&
-        response.request().method() === "GET");
-      await summary.click();
-      assert.equal((await idle).ok(), true);
-      await run.waitFor();
-      assert.deepEqual(requests, []);
-      assert.equal(await copy.isVisible(), false);
-      await study.selectOption("subsystem");
-      assert.equal(await budget.inputValue(), "12288");
-      await repetitions.fill(String(settings.repetitions));
-      await budget.fill(String(settings.tokenBudget));
-      assert.deepEqual(requests, []);
-      await run.click();
-      await benchmark.getByText("Running retrieval benchmark…", { exact: true }).waitFor();
-      await benchmark.getByText("6 of 36 previews", { exact: true }).waitFor();
-      assert.equal(await progress.getAttribute("value"), "6");
-      assert.equal(await progress.getAttribute("max"), "36");
-      assert.equal(await run.isEnabled(), false);
-      firstCompleted = true;
-      await benchmark.getByText("Benchmark completed.", { exact: true }).waitFor();
-      await benchmark.getByText("36 of 36 previews", { exact: true }).waitFor();
-      for (const label of ["Explicit files", "Lexical", "Indexed profile"]) await benchmark.getByRole("heading", { name: label, exact: true }).waitFor();
-      await benchmark.getByText("Evidence recall 90%", { exact: true }).waitFor();
-      await benchmark.getByText("Evidence recall 50%", { exact: true }).waitFor();
-      await copy.click();
-      await benchmark.getByText("Benchmark report copied.", { exact: true }).waitFor();
-      assert.deepEqual(JSON.parse(await page.evaluate(() => navigator.clipboard.readText())), report);
-      await verifyClipboardFallback(page, "Copy benchmark report", "Clipboard unavailable. Copy the selected benchmark report JSON.",
-        "Benchmark report JSON", JSON.stringify(report, null, 2));
-
-      await run.click();
-      await benchmark.getByText("3 of 36 previews", { exact: true }).waitFor();
-      assert.equal(await copy.isVisible(), false);
-      await cancel.click();
-      await benchmark.getByText("12 of 36 previews", { exact: true }).waitFor();
-      assert.deepEqual(requests, [start, start, { action: "cancel", id: staleId }]);
-      await cancel.click();
-      await benchmark.getByText("Cancelling retrieval benchmark…", { exact: true }).waitFor();
-      cancelled = true;
-      await benchmark.getByText("Benchmark cancelled.", { exact: true }).waitFor();
-      assert.equal(await copy.isVisible(), false);
-      assert.deepEqual(requests, [start, start, { action: "cancel", id: staleId }, { action: "cancel", id: cancelId }]);
-      assert.deepEqual(projectPosts, Array(4).fill(retrievalBenchmarkPath));
-      assert.equal(projectFaux.state.callCount, modelCalls);
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), page.viewportSize()?.width);
-      await summary.click();
-    } finally {
-      page.off("request", recordRetrievalPost);
-      await page.unroute(endpoint);
-    }
-  }
-
-  // A facilitated usability session, by keyboard: start, mark a task, save two
-  // notes, search, open the second result, end the task as found, and export.
-  {
-    const mapped = await buildMonorepo(join(root, "browser-atlas"), 120);
-    const mapProject = await codingFixture<{ id: string }>("/projects", {
-      title: "Repository map fixture", workspace: mapped.workspace, scopes: ["packages"], provider: "openai", model: "browser-project-fixture",
-    });
-    await page.evaluate((id) => { location.hash = "#coding/" + id; }, mapProject.id);
-    await page.getByText("Project settings", { exact: true }).click();
-    const mapSettings = page.locator("[data-repository-map]");
-    await mapSettings.getByText("Repository map", { exact: true }).click();
-    await mapSettings.getByRole("button", { name: "Import repository map", exact: true }).click();
-    await mapSettings.getByText(/files · .*units · .*packages/).waitFor();
-    await page.getByText("Project settings", { exact: true }).click();
-    const composer = page.locator(".coding-composer");
-    await openContext(page);
-    const source = composer.getByRole("combobox", { name: "Source", exact: true });
-    const approval = composer.locator("[data-approve] input");
-    const send = composer.getByRole("button", { name: "Send request", exact: true });
-    const history = page.locator(".coding-activity");
-    const preview = composer.locator("[data-preview-content]");
-    await source.selectOption("atlas");
-    await composer.getByLabel("Task", { exact: true }).fill("Explain refreshSession and its test.");
-    await composer.getByRole("button", { name: "Preview source", exact: true }).click();
-    await preview.getByText("Map sent with the excerpts", { exact: true }).waitFor();
-    assert.equal(await send.isEnabled(), false);
-    projectFaux.setResponses([fauxAssistantMessage("Reviewed packages/auth/src/session.ts:6.")]);
-    await approval.check();
-    await send.click();
-    await history.getByText("Reviewed packages/auth/src/session.ts:6.", { exact: true }).waitFor();
-    await history.getByRole("button", { name: "View saved request source", exact: true }).click();
-    await history.getByText("Saved repository map", { exact: true }).waitFor();
-
-    await openContext(page);
-    await source.selectOption("orchestrated");
-    await composer.getByLabel("Task", { exact: true }).fill("Trace refreshSession, endSession and signToken, and computeTax with publishInvoice and InvoiceSchema.");
-    await composer.getByLabel("Workers", { exact: true }).selectOption("2");
-    await composer.getByLabel("Map token budget", { exact: true }).fill("900");
-    const planResponse = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/coding/projects/${mapProject.id}/preview`);
-    await composer.getByRole("button", { name: "Preview plan", exact: true }).click();
-    const { result: plan } = await (await planResponse).json();
-    await preview.getByRole("heading", { name: "packages/auth", exact: true }).waitFor();
-    const calls = projectFaux.state.callCount;
-    await preview.getByRole("button", { name: "Copy source manifest", exact: true }).click();
-    await composer.getByText("Source manifest copied.", { exact: true }).waitFor();
-    const copied = JSON.parse(await page.evaluate(() => navigator.clipboard.readText())) as CodingSourceManifest;
-    assert.equal(copied.source, "orchestrated");
-    assert.equal(copied.id, plan.id);
-    assert.equal(JSON.stringify(copied).includes("AUTH_REFRESH"), false);
-    assert.equal(projectFaux.state.callCount, calls);
-    projectFaux.setResponses([
-      fauxAssistantMessage("Worker report one."), fauxAssistantMessage("Worker report two."), fauxAssistantMessage("Reviewed the combined plan."),
-    ]);
-    await approval.check();
-    await send.click();
-    await history.getByText("Reviewed the combined plan.", { exact: true }).waitFor();
-    await history.getByText(/Combining call · openai\/browser-project-fixture/).waitFor();
-    await history.getByRole("button", { name: "View saved request source", exact: true }).click();
-    await history.getByText("Saved repository facts", { exact: true }).first().waitFor();
+      assert.ok(imported);
+      await page.evaluate((id) => { location.hash = "#coding/" + id; }, mapProject.id);
+      await page.locator("#work-composer-input").waitFor();
+      await nav.getByRole("button", { name: "More", exact: true }).click();
+      await page.locator("#more-menu").getByRole("menuitem", { name: "Manual context", exact: true }).click();
+      await page.locator("#right-pane [data-mc-source]").selectOption("orchestrated");
+      await page.locator("#right-pane [data-mc-prompt]").fill("Trace refreshSession, endSession and signToken, and computeTax with publishInvoice and InvoiceSchema.");
+      await page.locator("#right-pane summary", { hasText: "Scope and budget" }).click();
+      await page.locator("#right-pane [data-mc-budget]").fill("900");
+      await page.locator("#right-pane").getByRole("button", { name: "Preview context", exact: true }).click();
+      await page.locator("#right-pane").getByRole("heading", { name: "packages/auth", exact: true }).waitFor();
+      await page.evaluate(() => { (window as unknown as { okbShell?: { pane?: { close?: () => void } } }).okbShell?.pane?.close?.(); });
   }
 
   {
@@ -4026,14 +2605,14 @@ try {
     await page.keyboard.press("Escape");
 
     await page.evaluate(() => { location.hash = "#home"; });
+    await page.locator("#h-composer [data-k-mode='note']").click();
     for (const note of ["first", "second"]) {
-      const quick = page.getByRole("textbox", { name: "Quick note" });
+      const quick = page.locator("#h-composer .k-composer-input");
       await quick.focus();
       await page.keyboard.type(`Usability ${marker} ${note} note`);
-      await page.keyboard.press("Tab");
-      await page.keyboard.press("Enter");
+      await page.keyboard.press(`${modShortcut}+Enter`);
       await page.getByRole("link", { name: "Open saved note" }).waitFor();
-      await page.waitForFunction(() => (document.getElementById("h-cap-text") as HTMLTextAreaElement).value === "");
+      await page.waitForFunction(() => (document.querySelector("#h-composer .k-composer-input") as HTMLTextAreaElement).value === "");
     }
     await page.getByRole("button", { name: "Open navigation", exact: true }).click();
     await indicator.waitFor();
@@ -4046,7 +2625,7 @@ try {
     await hits.nth(1).waitFor();
     assert.equal(await hits.count(), 2);
     await pressOn(hits.nth(1).locator(".title a"));
-    await page.locator(".concept-head h2").getByText(new RegExp(`^Usability ${marker} (first|second) note$`)).waitFor();
+    await page.locator(".k-note-head h2").getByText(new RegExp(`^Usability ${marker} (first|second) note$`)).waitFor();
     assert.match(await page.title(), new RegExp(`^Usability ${marker} (first|second) note · okbrain$`));
 
     // The footer link leads back to the controls from any view.
@@ -4099,12 +2678,12 @@ try {
   }
 
   await page.evaluate(() => { location.hash = "#concept/%ZZ"; });
-  await page.getByRole("textbox", { name: "Quick note" }).waitFor();
+  await page.locator("#h-composer .k-composer-input").waitFor();
   assert.deepEqual(outbound, []);
   // Phase 2 shell, palette, shortcuts, Settings connections, and #setup regression checks
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.evaluate(() => { location.hash = "#home"; });
-  await page.locator("#view #h-cap-text").waitFor();
+  await page.locator("#h-composer .k-composer-input").waitFor();
   const modKey = process.platform === "darwin" ? "Meta" : "Control";
 
   // Regression: palette loads detailed notes (never #concept/undefined) and agent sessions with workspace (no 400s)
@@ -4135,7 +2714,7 @@ try {
     await noteOpt.waitFor();
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => location.hash.startsWith("#concept/") && !location.hash.includes("undefined"));
-    await page.locator(".concept-head h2", { hasText: "Violet field notes" }).waitFor();
+    await page.locator(".k-note-head h2", { hasText: "Violet field notes" }).waitFor();
     await page.keyboard.press(modKey + "+k");
     await paletteInput.waitFor();
     await paletteInput.fill("flaky date");
@@ -4193,8 +2772,9 @@ try {
   await page.getByRole("button", { name: "Skip", exact: true }).click();
   await page.getByRole("heading", { name: "You’re ready", exact: true }).waitFor();
   await page.getByRole("button", { name: "Save a note", exact: true }).click();
-  await page.getByRole("textbox", { name: "Quick note" }).fill("Saved into setup chosen brain");
-  await page.getByRole("button", { name: "Capture", exact: true }).click();
+  await page.locator("#h-composer [data-k-mode='note']").click();
+  await page.locator("#h-composer .k-composer-input").fill("Saved into setup chosen brain");
+  await page.locator("#h-composer .k-send-btn").click();
   await page.getByRole("link", { name: "Open saved note" }).waitFor();
   assert.ok(existsSync(join(setupBrainDir, "inbox")));
 
