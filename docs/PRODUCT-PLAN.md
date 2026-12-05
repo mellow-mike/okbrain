@@ -13,10 +13,14 @@ diff before applying or publishing it.
 - The app and CLI share operations and settings. Task-specific views explain
   consequential choices and show previews before approval. Host administration
   belongs to the local operator. Team and MCP access retain their own scopes.
-- The app uses the supplied Figma design for its workspace structure. Knowledge
-  centers browsing, Ask, and Sources. Work centers the request, its repository
-  and session navigation, and the review inspector. Both show real state and
-  support keyboard and narrow-window use.
+- Knowledge and Work share one responsive three-column shell with a workspace
+  switch, collapsible sidebar, command palette (`Cmd/Ctrl+K`), keyboard
+  shortcuts pane (`Cmd/Ctrl+/`), resizable right pane, and first-run **Setup**
+  at `#setup`. Knowledge centers **Home**, **Ask**, **Library**, and **Add**
+  (with **Sources**). Work centers the streaming agent thread, session
+  navigation, and **Changes** / **Checks** / **Commands** / **Context** review
+  pane. Both show real state and support keyboard, narrow-window, light/dark
+  theme, and reduced-motion use.
 
 ## Knowledge
 

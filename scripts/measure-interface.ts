@@ -44,6 +44,8 @@ function measureStaticAssets() {
   let ownJsBytes = 0;
   let ownCssBytes = 0;
   let setIntervalCount = 0;
+  let cssGradients = 0;
+  let cssShadows = 0;
   for (const name of guiFiles) {
     if (name.startsWith(".")) continue;
     const full = join(guiDir, name);
@@ -55,6 +57,9 @@ function measureStaticAssets() {
       if (matches) setIntervalCount += matches.length;
     } else if (name.endsWith(".css")) {
       ownCssBytes += statSync(full).size;
+      const css = readFileSync(full, "utf8");
+      cssGradients += (css.match(/gradient\(/g) || []).length;
+      cssShadows += (css.match(/box-shadow\s*:/g) || []).length;
     }
   }
   const tokensCss = join(vizDir, "tokens.css");
@@ -66,7 +71,7 @@ function measureStaticAssets() {
     const full = join(vizDir, name);
     if (existsSync(full)) sharedVizBytes += statSync(full).size;
   }
-  return { ownJsBytes, ownCssBytes, sharedVizBytes, setIntervalCount };
+  return { ownJsBytes, ownCssBytes, sharedVizBytes, setIntervalCount, cssGradients, cssShadows };
 }
 
 async function startServer(bundle: string, xdgConfig: string, xdgData: string) {
@@ -202,16 +207,19 @@ async function auditScreen(page: Page, width: number) {
 
     const unnamed: string[] = [];
     let smallTargets = 0;
-    let shellSmallTargets = 0;
-    const shellSmallDetails: string[] = [];
+    const smallDetails: string[] = [];
     let primaryButtons = 0;
 
     for (const el of controls) {
       const rect = el.getBoundingClientRect();
-      const inShellOrSetup = Boolean(el.closest("#nav, .shell-bar, #right-pane, #shell-palette, #more-menu, #shell-brain-menu, .setup-page, .work-root, .work-dialog, .work-popover, .k-page, .k-dialog, .k-popover"));
       if (rect.width < 24 || rect.height < 24) {
-        smallTargets += 1;
-        if (inShellOrSetup) { shellSmallTargets += 1; shellSmallDetails.push(`${el.tagName.toLowerCase()}#${el.id}.${el.className}(${Math.round(rect.width)}x${Math.round(rect.height)})`); }
+        // Inline prose text links inside paragraphs/lists/tables are exempt from 24x24 button sizing per WCAG 2.5.8 inline exception.
+        const isInlineTextLink = el.tagName === "A" && !el.classList.contains("link-button") && !el.classList.contains("tag-link") &&
+          Boolean(el.closest("p, li, dd, td, .md, .notice, .k-composer-status, .k-note-status, .settings-related, #nav-status"));
+        if (!isInlineTextLink) {
+          smallTargets += 1;
+          smallDetails.push(`${el.tagName.toLowerCase()}#${el.id}.${el.className}(${Math.round(rect.width)}x${Math.round(rect.height)})`);
+        }
       }
       if (el.classList.contains("primary")) primaryButtons += 1;
 
@@ -248,8 +256,7 @@ async function auditScreen(page: Page, width: number) {
       scrollWidth: document.documentElement.scrollWidth,
       unnamed,
       smallTargets,
-      shellSmallTargets,
-      shellSmallDetails,
+      smallDetails,
       primaryButtons,
       domNodes: document.querySelectorAll("*").length,
       buttonsTotal: document.querySelectorAll("button").length,
@@ -389,11 +396,29 @@ async function main() {
           await page.locator("#right-pane[hidden]").waitFor({ state: "attached" });
         },
       },
+      { name: "edit", hash: "#edit" },
+      { name: "graph", hash: "#graph" },
+      { name: "map", hash: "#map" },
+      { name: "search", hash: "#search" },
       { name: "ask", hash: "#ask" },
+      { name: "ask-plan", hash: "#ask-plan" },
       { name: "add", hash: "#add" },
       { name: "sources", hash: "#sources" },
+      { name: "review", hash: "#review" },
+      { name: "inbox", hash: "#inbox" },
+      { name: "claims", hash: "#claims" },
+      { name: "stats", hash: "#stats" },
+      { name: "accounts", hash: "#accounts" },
       { name: "settings-overview", hash: "#settings/overview" },
+      { name: "settings-brains", hash: "#settings/brains" },
+      { name: "settings-ai", hash: "#settings/ai" },
+      { name: "settings-sync", hash: "#settings/sync" },
+      { name: "settings-search", hash: "#settings/search" },
+      { name: "settings-maintenance", hash: "#settings/maintenance" },
+      { name: "settings-exports", hash: "#settings/exports" },
       { name: "settings-connections", hash: "#settings/connections" },
+      { name: "settings-privacy", hash: "#settings/privacy" },
+      { name: "settings-advanced", hash: "#settings/advanced" },
       { name: "setup", hash: "#setup" },
       { name: "coding", hash: "#coding" },
       {
@@ -425,9 +450,10 @@ async function main() {
     const widths = [1440, 900, 375];
     const themes = ["dark", "light"] as const;
     const sweepFailures: string[] = [];
-    let maxShellSmallTargets = 0;
+    let maxSmallTargets = 0;
     let totalUnnamed = 0;
     let totalOverflows = 0;
+    let maxPrimaryButtons = 0;
 
     for (const theme of themes) {
       await page.evaluate((t) => {
@@ -451,10 +477,10 @@ async function main() {
             totalUnnamed += audit.unnamed.length;
             sweepFailures.push(`unnamed controls on ${screen.name} (${theme} ${width}px): ${audit.unnamed.join(", ")}`);
           }
-          if (audit.shellSmallTargets > maxShellSmallTargets) maxShellSmallTargets = audit.shellSmallTargets;
-          if (audit.shellSmallTargets > 0) sweepFailures.push(`small shell/setup target on ${screen.name} (${theme} ${width}px): ${audit.shellSmallDetails.join(", ")}`);
-
-          if (["home", "browse", "note", "note-pane", "ask", "add", "sources"].includes(screen.name) && audit.primaryButtons > 1) {
+          if (audit.smallTargets > maxSmallTargets) maxSmallTargets = audit.smallTargets;
+          if (audit.smallTargets > 0) sweepFailures.push(`small target on ${screen.name} (${theme} ${width}px): ${audit.smallDetails.join(", ")}`);
+          if (audit.primaryButtons > maxPrimaryButtons) maxPrimaryButtons = audit.primaryButtons;
+          if (audit.primaryButtons > 1) {
             sweepFailures.push(`${screen.name} (${theme} ${width}px) has ${audit.primaryButtons} visible primary buttons (target <= 1)`);
           }
           if (screenshotsDir && ["home", "browse", "note", "note-pane", "ask", "add", "sources", "setup", "coding", "coding-project", "palette", "shortcuts", "settings-overview", "settings-connections"].includes(screen.name)) {
@@ -494,6 +520,58 @@ async function main() {
     await page.keyboard.press("/");
     const workFilterFocused = await page.evaluate(() => document.activeElement?.id === "work-session-filter");
     if (!workFilterFocused) sweepFailures.push("pressing / in Work did not focus #work-session-filter");
+    await page.keyboard.press("Escape");
+    await page.locator("#work-composer-input").focus();
+    await page.keyboard.press(`${mod}+Shift+D`);
+    const workChangesOpened = await page.locator("#right-pane:not([hidden])").isVisible();
+    if (!workChangesOpened) sweepFailures.push("Cmd/Ctrl+Shift+D in Work did not open Changes right pane");
+    await page.keyboard.press(`${mod}+Shift+D`);
+    await page.locator("#right-pane[hidden]").waitFor({ state: "attached" });
+    await page.keyboard.press("Control+`");
+    const workCommandsOpened = await page.locator("#right-pane:not([hidden])").isVisible();
+    if (!workCommandsOpened) sweepFailures.push("Ctrl+` in Work did not open Commands right pane");
+    await page.keyboard.press("Control+`");
+    await page.locator("#right-pane[hidden]").waitFor({ state: "attached" });
+    await page.keyboard.press(`${mod}+p`);
+    const workFileFilterOk = await page.evaluate(() => (document.getElementById("work-composer-input") as HTMLTextAreaElement | null)?.value.includes("@"));
+    if (!workFileFilterOk) sweepFailures.push("Cmd/Ctrl+P in Work did not insert @ file filter");
+    await page.evaluate(() => {
+      const ta = document.getElementById("work-composer-input") as HTMLTextAreaElement | null;
+      if (ta) { ta.value = ""; ta.dispatchEvent(new Event("input", { bubbles: true })); }
+    });
+
+    // 375px narrow keyboard pass (drawer focus trap + full-screen sheet Esc restore)
+    await page.setViewportSize({ width: 375, height: 700 });
+    await page.evaluate(() => { location.hash = "#home"; });
+    await page.locator("#shell-drawer-toggle").waitFor();
+    await page.locator("#shell-drawer-toggle").click();
+    await page.locator("body.drawer-open").waitFor();
+    await page.keyboard.press("Shift+Tab");
+    const drawerTrapped = await page.evaluate(() => Boolean(document.getElementById("nav")?.contains(document.activeElement)));
+    if (!drawerTrapped) sweepFailures.push("375px drawer did not trap Shift+Tab focus inside #nav");
+    await page.keyboard.press("Escape");
+    const drawerRestored = await page.evaluate(() => document.activeElement?.id === "shell-drawer-toggle");
+    if (!drawerRestored) sweepFailures.push("375px drawer Escape did not restore focus to #shell-drawer-toggle");
+
+    // Reduced-motion pass: no route animation and no theme flood class
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const reducedOk = await page.evaluate(async () => {
+      const okb = (window as unknown as { Okb?: { reduced: () => boolean; theme: { toggle: (el?: Element | null) => Promise<void>; get: () => string } } }).Okb;
+      if (!okb || !okb.reduced()) return { ok: false, reason: "Okb.reduced() returned false" };
+      const before = okb.theme.get();
+      const btn = document.getElementById("theme");
+      await okb.theme.toggle(btn);
+      const flooding = document.documentElement.classList.contains("flooding");
+      const after = okb.theme.get();
+      await okb.theme.toggle(btn);
+      location.hash = "#browse";
+      await new Promise((r) => setTimeout(r, 60));
+      const entering = document.getElementById("view")?.classList.contains("route-entering") || false;
+      return { ok: before !== after && !flooding && !entering, reason: `before=${before} after=${after} flooding=${flooding} entering=${entering}` };
+    });
+    if (!reducedOk.ok) sweepFailures.push(`reduced-motion check failed: ${reducedOk.reason}`);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.setViewportSize({ width: 1440, height: 900 });
 
     // Work idle check (3s after settle -> 0 requests, 0 long tasks)
     let workIdleRequests = 0;
@@ -506,6 +584,172 @@ async function main() {
     const workIdleLongTasks = await page.evaluate(() => (window as unknown as { __idleLongTasks: number }).__idleLongTasks);
     if (workIdleRequests > 0) sweepFailures.push(`Work had ${workIdleRequests} requests while idle`);
     if (workIdleLongTasks > 0) sweepFailures.push(`Work had ${workIdleLongTasks} long tasks while idle`);
+
+    // 500-step faux streaming + typing + scripted scroll benchmark (plan §10)
+    const streamPerf = {
+      stepsRendered: 0,
+      typingIntact: false,
+      maxStreamLongTaskMs: 0,
+      maxScrollFrameMs: 0,
+      scrollLongTasks: 0,
+    };
+    {
+      const projId = await page.evaluate(async () => {
+        const token = (window as unknown as { OKB_TOKEN?: string }).OKB_TOKEN || "";
+        const r = await fetch("/api/coding/projects", { headers: { "x-okb-token": token } });
+        const j = await r.json() as { result?: Array<{ id: string }> };
+        return j.result?.[0]?.id || "";
+      });
+      await page.evaluate((ws) => {
+        const origFetch = window.fetch.bind(window);
+        (window as unknown as { __origFetch?: typeof window.fetch }).__origFetch = origFetch;
+        const enc = new TextEncoder();
+        const summary = {
+          session: "perf-500",
+          workspace: ws,
+          title: "500-step stream benchmark",
+          branch: "okb/perf-500",
+          status: "working",
+          mode: "agent",
+          provider: "openai",
+          model: "gpt-4o-mini",
+          thinking: "medium",
+          checks: [],
+        };
+        window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.includes("/api/coding/agent/sessions")) {
+            return Promise.resolve(new Response(JSON.stringify({ result: [summary] }), { status: 200, headers: { "content-type": "application/json" } }));
+          }
+          if (url.includes("/api/coding/agent/changes") && url.includes("perf-500")) {
+            return Promise.resolve(new Response(JSON.stringify({ result: { files: [], insertions: 0, deletions: 0, diff: "" } }), { status: 200, headers: { "content-type": "application/json" } }));
+          }
+          if (url.includes("/api/coding/agent/events") && url.includes("perf-500")) {
+            let timer: ReturnType<typeof setInterval> | null = null;
+            const stream = new ReadableStream({
+              start(controller) {
+                const send = (ev: string, data: unknown) => {
+                  controller.enqueue(enc.encode(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`));
+                };
+                send("snapshot", {
+                  session: summary,
+                  entries: [{ id: "u0", model: [{ role: "user", content: "Inspect 500 steps." }] }],
+                  tools: [],
+                  approvals: [],
+                  plan: null,
+                  checks: [],
+                  inbox: [],
+                  usage: { input: 1200, output: 400, cacheRead: 0, totalTokens: 1600 },
+                  generation: null,
+                  compactions: [],
+                });
+                let step = 0;
+                timer = setInterval(() => {
+                  const batch: unknown[] = [];
+                  for (let k = 0; k < 10 && step < 500; k += 1, step += 1) {
+                    const cid = `call-${step}`;
+                    batch.push({
+                      type: "entry_appended",
+                      entry: {
+                        id: `a-${step}`,
+                        model: [{ role: "assistant", content: [{ type: "toolCall", id: cid, name: "read", arguments: { path: `src/file-${step}.ts` } }] }],
+                      },
+                    });
+                    batch.push({
+                      type: "entry_appended",
+                      entry: {
+                        id: `r-${step}`,
+                        model: [{ role: "toolResult", toolCallId: cid, content: [{ type: "text", text: `line 1 of file-${step}.ts` }], isError: false }],
+                      },
+                    });
+                  }
+                  send("events", batch);
+                  if (step >= 500) {
+                    if (timer) clearInterval(timer);
+                    send("session", { ...summary, status: "done" });
+                  }
+                }, 12);
+              },
+              cancel() {
+                if (timer) clearInterval(timer);
+              },
+            });
+            return Promise.resolve(new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } }));
+          }
+          return origFetch(input, init);
+        };
+      }, demoRepo);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.evaluate((id) => { location.hash = `#coding/${id}?agent=perf-500`; }, projId);
+      await page.locator("#work-composer-input").waitFor();
+      await page.getByRole("button", { name: "Detailed", exact: true }).click();
+      await page.evaluate(() => {
+        (window as unknown as { __streamMaxLt?: number; __streamObs?: PerformanceObserver }).__streamMaxLt = 0;
+        const obs = new PerformanceObserver((list) => {
+          for (const e of list.getEntries()) {
+            if (e.duration > ((window as unknown as { __streamMaxLt: number }).__streamMaxLt || 0)) {
+              (window as unknown as { __streamMaxLt: number }).__streamMaxLt = Math.round(e.duration);
+            }
+          }
+        });
+        obs.observe({ type: "longtask", buffered: false });
+        (window as unknown as { __streamObs?: PerformanceObserver }).__streamObs = obs;
+      });
+      const sampleText = "Steer the 500-step run cleanly";
+      await page.locator("#work-composer-input").focus();
+      await page.keyboard.type(sampleText, { delay: 15 });
+      await page.waitForFunction(() => document.querySelectorAll(".work-activity-row").length >= 500, { timeout: 10000 });
+      const streamCheck = await page.evaluate((expected) => {
+        const ta = document.getElementById("work-composer-input") as HTMLTextAreaElement | null;
+        const maxLt = (window as unknown as { __streamMaxLt?: number }).__streamMaxLt || 0;
+        (window as unknown as { __streamObs?: PerformanceObserver }).__streamObs?.disconnect();
+        return {
+          stepsRendered: document.querySelectorAll(".work-activity-row").length,
+          typingIntact: Boolean(ta && ta.value === expected && document.activeElement === ta),
+          maxStreamLongTaskMs: maxLt,
+        };
+      }, sampleText);
+      streamPerf.stepsRendered = streamCheck.stepsRendered;
+      streamPerf.typingIntact = streamCheck.typingIntact;
+      streamPerf.maxStreamLongTaskMs = streamCheck.maxStreamLongTaskMs;
+
+      // Scripted 500-step thread scroll measurement
+      const scrollCheck = await page.evaluate(async () => {
+        const sc = document.getElementById("work-thread-scroll");
+        if (!sc) return { maxFrameMs: 999, longTasks: 1 };
+        let longTasks = 0;
+        const obs = new PerformanceObserver((list) => { longTasks += list.getEntries().length; });
+        obs.observe({ type: "longtask", buffered: false });
+        sc.scrollTop = 0;
+        await new Promise((r) => requestAnimationFrame(r));
+        const maxTop = Math.max(1, sc.scrollHeight - sc.clientHeight);
+        let maxFrameMs = 0;
+        let prev = performance.now();
+        for (let i = 1; i <= 20; i += 1) {
+          sc.scrollTop = Math.round((maxTop * i) / 20);
+          await new Promise((r) => requestAnimationFrame(r));
+          const now = performance.now();
+          const dt = now - prev;
+          if (dt > maxFrameMs) maxFrameMs = dt;
+          prev = now;
+        }
+        obs.disconnect();
+        return { maxFrameMs: Math.round(maxFrameMs), longTasks };
+      });
+      streamPerf.maxScrollFrameMs = scrollCheck.maxFrameMs;
+      streamPerf.scrollLongTasks = scrollCheck.longTasks;
+      await page.evaluate(() => {
+        const orig = (window as unknown as { __origFetch?: typeof window.fetch }).__origFetch;
+        if (orig) window.fetch = orig;
+        const ta = document.getElementById("work-composer-input") as HTMLTextAreaElement | null;
+        if (ta) { ta.value = ""; ta.dispatchEvent(new Event("input", { bubbles: true })); }
+      });
+      if (!streamPerf.typingIntact) sweepFailures.push("typing into composer during 500-step stream lost focus or characters");
+      if (streamPerf.maxStreamLongTaskMs > 50) sweepFailures.push(`500-step stream had long task ${streamPerf.maxStreamLongTaskMs} ms (> 50 ms)`);
+      if (streamPerf.maxScrollFrameMs > 50 || streamPerf.scrollLongTasks > 0) {
+        sweepFailures.push(`500-step thread scroll had frame ${streamPerf.maxScrollFrameMs} ms / ${streamPerf.scrollLongTasks} long tasks`);
+      }
+    }
 
     for (const theme of themes) {
       await page.evaluate((t) => {
@@ -547,8 +791,9 @@ async function main() {
         if (audit.primaryButtons > 1) {
           sweepFailures.push(`coding-project (${theme} ${width}px) has ${audit.primaryButtons} visible primary buttons (target <= 1)`);
         }
-        if (audit.shellSmallTargets > maxShellSmallTargets) maxShellSmallTargets = audit.shellSmallTargets;
-        if (audit.shellSmallTargets > 0) sweepFailures.push(`small Work target on coding-project (${theme} ${width}px): ${audit.shellSmallDetails.join(", ")}`);
+        if (audit.smallTargets > maxSmallTargets) maxSmallTargets = audit.smallTargets;
+        if (audit.smallTargets > 0) sweepFailures.push(`small Work target on coding-project (${theme} ${width}px): ${audit.smallDetails.join(", ")}`);
+        if (audit.primaryButtons > maxPrimaryButtons) maxPrimaryButtons = audit.primaryButtons;
         if (screenshotsDir) {
           await page.screenshot({ path: join(screenshotsDir, `coding-project-${theme}-${width}.png`) });
         }
@@ -565,6 +810,8 @@ async function main() {
         ownCssTarget: 86202,
         sharedVizBytes: staticStats.sharedVizBytes,
         setIntervalCount: staticStats.setIntervalCount,
+        cssGradients: staticStats.cssGradients,
+        cssShadows: staticStats.cssShadows,
       },
       load: {
         serverReadyMs: srv.readyMs,
@@ -584,6 +831,7 @@ async function main() {
         idleLongTasks,
       },
       workProject: workProjectMetrics,
+      workStream500: streamPerf,
       checks: {
         keyboardShortcutsTitle: shortcutsVisible,
         slashFocusesSearch: searchFocused,
@@ -592,7 +840,9 @@ async function main() {
         externalRequests: allExternal,
         totalOverflows,
         totalUnnamed,
-        maxShellSmallTargets,
+        maxSmallTargets,
+        maxPrimaryButtons,
+        reducedMotionOk: reducedOk.ok,
         sweepFailures,
       },
     };
@@ -617,7 +867,12 @@ async function main() {
       console.log(`| Idle requests / long tasks | ${report.load.idleRequests} / ${report.load.idleLongTasks} | 0 / 0 |`);
       console.log(`| Horizontal overflows (1440/900/375, both themes) | ${report.checks.totalOverflows} | 0 |`);
       console.log(`| Controls without accessible name | ${report.checks.totalUnnamed} | 0 |`);
-      console.log(`| Shell/Setup targets < 24 px | ${report.checks.maxShellSmallTargets} | 0 |`);
+      console.log(`| Targets < 24 px (all 31 screens) | ${report.checks.maxSmallTargets} | 0 |`);
+      console.log(`| Max visible primary buttons (all 31 screens) | ${report.checks.maxPrimaryButtons} | <= 1 |`);
+      console.log(`| CSS gradients / decorative shadows | ${report.static.cssGradients} / ${report.static.cssShadows} | 0 / 0 |`);
+      console.log(`| Reduced-motion pass | ${report.checks.reducedMotionOk ? "pass" : "FAIL"} | pass |`);
+      console.log(`| 500-step Work stream typing / max long task | ${streamPerf.typingIntact ? "intact" : "DROPPED"} (${streamPerf.stepsRendered} rows) / ${streamPerf.maxStreamLongTaskMs} ms | intact / <= 50 ms |`);
+      console.log(`| 500-step thread scroll max frame / long tasks | ${streamPerf.maxScrollFrameMs} ms / ${streamPerf.scrollLongTasks} | <= 50 ms / 0 |`);
       console.log(`| Page errors / 5xx / external requests | ${allPageErrors.length} / ${allServerErrors.length} / ${allExternal.length} | 0 / 0 / 0 |`);
       const wp1440 = workProjectMetrics[1440];
       if (wp1440) {
@@ -637,10 +892,17 @@ async function main() {
       allExternal.length > 0 ||
       totalOverflows > 0 ||
       totalUnnamed > 0 ||
-      maxShellSmallTargets > 0 ||
+      maxSmallTargets > 0 ||
+      maxPrimaryButtons > 1 ||
       staticStats.setIntervalCount > 0 ||
+      staticStats.cssGradients > 0 ||
+      staticStats.cssShadows > 0 ||
+      staticStats.ownJsBytes > 740562 ||
+      staticStats.ownCssBytes > 86202 ||
       report.load.homeScriptBytes > 400000 ||
       !searchFocused ||
+      !reducedOk.ok ||
+      sweepFailures.length > 0 ||
       shortcutsVisible !== "Keyboard shortcuts";
 
     if (failed) process.exit(1);

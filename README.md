@@ -3,20 +3,23 @@
 [![CI](https://github.com/mellow-mike/okbrain/actions/workflows/ci.yml/badge.svg)](https://github.com/mellow-mike/okbrain/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-4c6ef5?style=flat)](LICENSE)
 
-okbrain is a local-first second brain and a review workspace for recoverable
-coding requests. Use the macOS app, the local web app, or the `okb` CLI.
+okbrain is a local-first second brain and a review-first coding agent
+workspace. Use the macOS app, the local web app, or the `okb` CLI.
 
 - **Knowledge** captures notes and imports conversations, bookmarks, Markdown,
   Notion pages, email, and calendar files. Preview individual items from
   Google Drive, Slack, and Linear before importing private drafts. Browse,
-  search, map, and review notes
-  offline. Ask questions with citations using a local model, a provider API key,
-  or an eligible ChatGPT plan. [Personal guide](docs/PERSONAL.md)
-- **Work** previews source from explicit files or tracked repository excerpts,
-  runs coding requests through Pi Durable, and saves the exact approved input
-  for inspection and recovery. Import a large repository into a local map, split
-  cross-package work into previewed orders, and review results before applying
-  or publishing changes. [Coding guide](docs/CODING.md)
+  search, map, and review notes offline—the first saved note or import in the
+  app builds the local keyword and graph index automatically without AI calls.
+  Ask questions with citations using a local model, a provider API key, or an
+  eligible ChatGPT plan. [Personal guide](docs/PERSONAL.md)
+- **Work** runs the Pi Durable coding agent in an isolated Git worktree copy of
+  each project, streams every read, edit, and command live, enforces per-project
+  consent and command approvals, and holds all changes in the **Changes** /
+  **Checks** / **Commands** / **Context** review pane until you apply them to
+  your checkout or open a pull request. Previewed **Manual context**, **Quick
+  sessions**, repository maps, orchestrated plans, and project-scoped **Team
+  access** stay available alongside it. [Coding guide](docs/CODING.md)
 
 Knowledge lives in portable Markdown and YAML compatible with
 [Open Knowledge Format v0.2](https://github.com/GoogleCloudPlatform/open-knowledge-format).
@@ -28,8 +31,11 @@ per-user application data.
 
 Download the macOS app or the VS Code and Cursor extension from a successful
 [CI run](https://github.com/mellow-mike/okbrain/actions/workflows/ci.yml).
-Open the app, then use **File → Open Brain Folder** to open an existing bundle.
-In the editor, use **Extensions → Install from VSIX**.
+On first launch without an existing brain, okbrain defaults to `~/okbrain` and
+opens **Setup** (`#setup`) to pick or create a brain folder and optionally
+connect an AI model, save a per-user fine-grained GitHub token, or add a first
+coding project. Use **File → Open Brain Folder…** to open an existing bundle.
+In VS Code or Cursor, use **Extensions → Install from VSIX**.
 
 Build the CLI and local browser app from source with [Bun](https://bun.com)
 1.4.3 or newer. CI tests macOS, Linux, and Windows.
@@ -50,11 +56,14 @@ SQLite setup, native builds, release assets, and signature status.
 
 ## Save and find a note
 
-Open **Knowledge** and capture a note. Use **Library** to browse the bundle,
-**Sources** to preview an import, and **Ask** to start or reopen a
-conversation. To
-launch the browser app from your terminal, run `okb serve --open` from your
-brain directory. The server binds to loopback.
+Open **Knowledge** and write a note in the **Ask | Note** composer (or select
+**New note**). Use **Library** to filter notes or switch between **List**,
+**Graph**, and **Focused map** (`/` focuses Library search from anywhere in
+Knowledge), **Add** (and its **Sources** section) to clip links or preview
+imports, and **Ask** to start or reopen conversations. Press `Cmd/Ctrl+K` for
+the command palette or `Cmd/Ctrl+/` for keyboard shortcuts. To launch the
+browser app from your terminal, run `okb serve --open` from your brain
+directory. The server binds to loopback.
 
 To create a brain and search it from the terminal:
 
@@ -81,14 +90,20 @@ okb --bundle bundles/example list --detail
 okb --bundle bundles/acme_retail doctor
 ```
 
-## Preview and review a coding request
+## Run and review a coding session
 
-Open **Work** in the Mac app or local browser. Register a project or open a
-standalone session. Choose the model, describe the task, and use **Add
-context** to prepare a project request. Inspect the exact source preview
-before approving the send. Reopen an interrupted run with its
-saved request ID. A finished result can be inspected alongside its admitted
-source, usage, and project review history.
+Open **Work** in the Mac app or local browser. Add a project **From GitHub**
+(using your saved per-user fine-grained GitHub token or a public URL) or from a
+**Local folder**, describe a task in the composer (use `@` or `Cmd/Ctrl+P` to
+mention tracked files, `/` for `/plan`, `/ask`, `/compact`, `/review`,
+`/manual`, `/reset`), and review the per-project **Consent** dialog before the
+agent starts in its isolated copy. Follow live steps in **Normal** or
+**Detailed** mode, approve or deny commands inline, steer (`Enter`), queue
+(`Alt+Enter`), or stop (`Esc`). Open the right pane (`Cmd/Ctrl+Shift+D` for
+**Changes**, ``Ctrl+` `` for **Commands**) to inspect unified diffs, add line
+comments (`Cmd/Ctrl+Enter`), run recorded checks, and **Apply to my checkout**
+or **Create pull request**. Previewed **Manual context**, **Quick sessions**,
+repository maps, and **Team access** live under **More**.
 
 To preview tracked source in the terminal from the project directory:
 
@@ -98,16 +113,19 @@ okb code context --workspace . --projects . \
 ```
 
 Use the displayed ID and the same source options to approve the selection in
-`okb code run`, or use **Preview source** in Work to review a new selection
-there. Hosted runs require a provider API key. The coding guide covers
-standalone runs, repository maps, team access, model routing, and GitHub
-handoff. [Coding guide](docs/CODING.md)
+`okb code run`, or open **More → Manual context** in Work to review a previewed
+selection there. Hosted runs require a provider API key. The coding guide covers
+agent runs, quick sessions, repository maps, team access, model routing, and
+GitHub handoff. [Coding guide](docs/CODING.md)
 
 ## Configure and connect
 
 - Use **Settings** for AI defaults, provider keys, brain folders, cache
   backend, and maintenance. Its overview shows the active brain and local
-  status. **Settings sections** opens each group of controls. **Advanced
+  status, with a link to **Run setup again**. The **Settings** sidebar opens
+  each group of controls (**Overview**, **Brain folders**, **AI providers**,
+  **Git sync**, **Search and cache**, **Maintenance**, **Exports**,
+  **Connections**, **Privacy and usage**, **Advanced operations**). **Advanced
   operations** provides typed forms and JSON output for shared CLI commands.
   Choose SQLite or local PostgreSQL with pgvector for the derived cache. Export Markdown or synchronize the bundle through Git.
   [Personal guide](docs/PERSONAL.md)

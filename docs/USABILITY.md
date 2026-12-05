@@ -1,8 +1,8 @@
 # Run a usability session
 
-This protocol measures two things from the [product plan](PRODUCT-PLAN.md): how long a new person takes to save a first note, and how often they find a saved note again. okbrain records the timeline locally while a session runs. The facilitator adds written observations and exports one JSON file per participant.
+This protocol covers both workspaces from the [product plan](PRODUCT-PLAN.md): in **Knowledge**, how long a new person takes to save a first note and how often they find a saved note again; in **Work**, whether a person can add a project, consent to an isolated agent run, handle a command approval, and review changes before applying them. okbrain records the timeline locally while a session runs. The facilitator adds written observations and exports one JSON file per participant.
 
-Run these tasks in **Knowledge**. The Mac app and the web app share the same interface.
+Run **T1–T6** in **Knowledge** and **W1–W4** in **Work** (either in separate sessions or back-to-back in one recorded session). The Mac app and the web app share the same interface.
 
 ## What a session records
 
@@ -15,20 +15,21 @@ Recording is off until you start it. It covers one brain and stays in your per-u
 | How long the app took to complete the action | Answers and other model output |
 | How many results a search returned, and how many notes a save created | Error messages. Only an error code is kept |
 | The position of the result a person opened, and the kind of list it came from | Which brain folder was used. The export has no brain identifier |
-| The task labels the facilitator enters, such as `T3` | Participant names. Use a code on the observation sheet |
+| The task labels the facilitator enters, such as `T3` or `W1` | Participant names, repository paths, prompts, commands, or diffs. Use a code on the observation sheet |
 | Whether the action came from the app (`gui`) or the terminal (`cli`) | Anything an MCP client does |
 
 A task label is 1 to 16 letters, digits, hyphens, or underscores. Use codes such as `T3`. A label is the only free value in the record, so keep words that describe a participant or their notes out of it.
 
 ## Before the session
 
-1. Create a new, empty brain for each participant. In **Settings → Brain folders → Add a brain folder**, choose **Create a new brain folder**. An empty brain is the starting point for the first task, and it keeps one participant's notes away from the next.
+1. Create a new, empty brain for each participant. In **Settings → Brain folders → Add a brain folder**, choose **Create a new brain folder**. An empty brain is the starting point for the first Knowledge task and keeps one participant's notes and session timeline away from the next.
 2. Decide the variant and note it on the observation sheet: standard, keyboard-only, or narrow.
-   - **Keyboard-only.** Put the pointer away. Tab moves between controls, Enter activates them, and `/` moves to the workspace search.
-   - **Narrow.** Use the web app in a browser window 375 px wide. Use the navigation button in the workspace rail to reveal the available views.
-3. The session works offline. Capture, import, search, browse, and review need no provider. Skip Ask unless a local model is already configured.
+   - **Keyboard-only.** Put the pointer away. `Tab` moves between controls, `Enter` activates them, `/` focuses **Library** search in Knowledge or the session filter in Work, `Cmd/Ctrl+K` opens the command palette, `Cmd/Ctrl+/` opens the shortcuts sheet, and in Work `Cmd/Ctrl+Shift+D` toggles **Changes**, ``Ctrl+` `` toggles **Commands**, `Cmd/Ctrl+P` inserts `@` file lookup, and `Esc` stops an active run or closes the current overlay.
+   - **Narrow.** Use the web app in a browser window 375 px wide. Use the navigation drawer button in the top bar to open the sidebar and **Back** (or `Esc`) to close full-screen sheets.
+3. The Knowledge tasks work offline. Capture, import, search, browse, and review need no provider. Skip Ask unless a local model is already configured.
 4. Download [`docs/usability/chatgpt-export/conversations.json`](usability/chatgpt-export/conversations.json) to the participant's device for the import task. It is an invented export of five short conversations and contains no real data.
-5. Read the consent wording aloud and wait for a clear yes.
+5. For the **Work** tasks (`W1`–`W4`), prepare a throwaway local Git repository with one small intentional test failure (and a configured provider key or local model if testing a live run; `W1` and `W3` also work with an already-completed sample session). Keep the sample repository free of private code or credentials.
+6. Read the consent wording aloud and wait for a clear yes.
 
 ### Consent wording
 
@@ -64,6 +65,17 @@ Recording continues across T6. A session belongs to the brain, so it is still re
 
 End a task as **found** when the right note is open, **not found** when the participant says they are done without it, and **abandoned** when they stop trying or you run out of time. A task that is still open when the session stops is recorded as abandoned.
 
+### Work tasks (`W1`–`W4`)
+
+Work sessions use the same recording controls, `okbrain-usability/1` schema, and `task_start` / `task_end` events (`found`, `not_found`, `abandoned`). Because coding state stays isolated from personal brains, Work actions do not log `save`, `search`, or `open` Knowledge events — the export records each marked task's duration and outcome without storing any repository name, prompt, command, or diff. Use **found** when the participant completes the task cleanly, **not found** when they believe they are done without achieving the intended state, and **abandoned** when they give up or time runs out.
+
+| Task | Say to the participant | Ends when |
+| --- | --- | --- |
+| W1 Add project & consent | "Add the sample project folder on this computer to Work and start a task asking why its test fails." | The project is added, the consent dialog is reviewed and accepted, and the task starts (or the participant gives up) |
+| W2 Command approval | "The agent wants to run a command in its isolated copy. Check what it is asking to run and decide whether to allow it once or deny it with guidance." | The participant inspects the inline approval card and submits **Allow once**, **Always allow for this project**, or **Deny** (or gives up) |
+| W3 Review changes & checks | "Inspect what the agent changed and what checks ran, leave one line comment or verify the diff, and check whether your original folder has changed yet." | The participant opens the right pane (**Changes** / **Checks** / **Commands** / **Context**), inspects the diff, and confirms the checkout is untouched until Apply |
+| W4 Apply or stop & resume | "Either apply the reviewed changes to your folder, or stop an active run and resume it cleanly." | **Apply to my checkout** completes (leaving uncommitted changes in the checkout) or the stopped run resumes without repeating finished edits/commands |
+
 ## After the session
 
 1. Choose **Stop session**.
@@ -90,6 +102,18 @@ T6 Resume            Result: found / not found / abandoned     Route: __________
 Errors the participant saw (what they were doing, not the text of their notes): ______________
 What they said about the app, in their words: _______________________________________________
 One thing to change: ________________________________________________________________________
+```
+
+For **Work** sessions, add this section to the same sheet (keep repository paths, prompts, commands, and code out of written notes):
+
+```text
+W1 Add project & consent   Result: found / not found / abandoned   Understood isolated copy: yes / no
+                           Hesitations or wrong turns: ____________________________________________
+W2 Command approval        Result: found / not found / abandoned   Action: allow once / always / deny
+                           Read command & folder before acting: yes / no
+W3 Review & checks         Result: found / not found / abandoned   Opened pane via: button / chip / shortcut
+                           Understood checkout untouched before Apply: yes / no
+W4 Apply or stop/resume    Result: found / not found / abandoned   Help given: ___________________________
 ```
 
 ## Read the export

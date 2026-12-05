@@ -8,7 +8,7 @@ Open **okbrain.app**. On a brand-new launch without an existing brain, okbrain d
 
 Open **Knowledge** to see **Home**, **Ask**, **Library**, **Add**, and **New note** in the sidebar, with your brain switcher menu at the top and **Recent** conversations below. On an empty brain, write a first note in the **Ask | Note** composer and select **Save** (or import existing notes). In a writable brain, the first saved note or imported draft builds the local keyword and graph index automatically without making any AI provider calls; explicit index controls remain in **Settings → Search and cache**. Press `/` anywhere in Knowledge to jump to the **Library** search box (filter live by **Type**, **Source**, **Privacy**, **Changed**, and **Tag**, or press Enter for full-text **Search**). **Library** also switches cleanly between **List**, **Graph**, and **Focused map**, and opens notes before an index exists, including in a read-only brain.
 
-Open **Review** to see suggested notes and the reasons they surfaced. Overdue claims link directly to the outcome controls.
+Open **More → Review** (`#review`) to see suggested notes and the reasons they surfaced. Overdue claims link directly to the outcome controls.
 
 In **Search**, set **Maximum results** and choose your retrieval profile before submitting. Leave semantic retrieval off to search without provider calls.
 
@@ -16,7 +16,7 @@ In **Library**, choose **Tag** to show notes with that exact tag. Combine it wit
 
 In an open note, select **Edit** to edit it, **Links** to open the **Links and provenance** right pane (outgoing links, backlinks, sources, review status, privacy, and neighborhood depth under **Details**), or `…` for **Open in graph**, **Focused map**, **Review now**, **Suggest links**, **Copy link**, **Move to Inbox**, **View Markdown source**, **Deprecate**, and **Delete…**. To remove a note’s resource URL, open **Edit**, clear **Resource (URI)**, and save. Its source citations stay in the **Sources** field. Provenance entries for notes in the bundle open those notes from the reader or graph. The offline graph links to notes included in the export.
 
-Open **Inbox** and choose **File note** on an unread capture. Enter a new concept ID such as `projects/garden-notes`, preview the destination, then confirm. Filing preserves the note and its provenance in the chosen folder and removes the inbox tag. A forwarding note at the old address lets existing links reach the filed note. Links to old heading anchors land on the forwarding note, and the graph shows the forward as a separate link. Keep private notes within `db_only/`. If interrupted after copying, preview the same destination and confirm to finish an unchanged filing.
+Open **More → Inbox** (`#inbox`) and choose **File note** on an unread capture. Enter a new concept ID such as `projects/garden-notes`, preview the destination, then confirm. Filing preserves the note and its provenance in the chosen folder and removes the inbox tag. A forwarding note at the old address lets existing links reach the filed note. Links to old heading anchors land on the forwarding note, and the graph shows the forward as a separate link. Keep private notes within `db_only/`. If interrupted after copying, preview the same destination and confirm to finish an unchanged filing.
 
 The terminal equivalent is `okb inbox file <inbox-id> <destination-id>`. Run it again with `--confirm <preview-id>` to approve the displayed move.
 
@@ -26,18 +26,18 @@ Use **Add** to paste text or a web link into one box (links automatically switch
 
 Open **Focused map** with a question, project, or note. Filter by source, date, or private drafts. On a writable brain without an index, choose **Build index and map** to run the map with the filters you selected. Each row explains the link direction and can move the map to the linked note.
 
-In a note's links panel, set **Neighborhood depth** and choose **Show links** to see which notes are within that many hops. In **Stats**, open **Path between two concepts** and set **Max path hops** to bound the shortest-path search.
+In a note's **Links and provenance** right pane, open **Details** to set **Neighborhood depth** and choose **Show links** to see which notes are within that many hops. In **More → Activity** (`#stats`), open **Path between two concepts** and set **Max path hops** to bound the shortest-path search.
 
-Use **Sources** to import conversations, bookmarks, Markdown, Notion exports, email, and calendar events. It also links to web capture, RSS, and AI settings. The import forms show which brain receives drafts. If you have multiple brains mounted, select a writable brain before importing.
+The **Sources** section on **Add** (`#sources`) shows which brain receives imported drafts. If you have multiple brains mounted, select a writable brain in the brain switcher before importing.
 
-In **Add → Manage saved feeds**, enter one URL per line and select **Save feed URLs**. The list is shared across brain folders on this device. In **Pull RSS feeds**, enter one URL or leave it blank to pull every saved feed into the selected brain. Set **Max new items per feed** to limit how many entries each feed can add. The terminal equivalent for viewing the saved list is `okb rss settings`.
+In **Add → Pull RSS feeds → Manage saved feeds**, enter one URL per line and select **Save feed URLs**. The list is shared across brain folders on this device. In **Pull RSS feeds**, enter one URL or leave it blank to pull every saved feed into the selected brain. Set **Max new items per feed** to limit how many entries each feed can add. The terminal equivalent for viewing the saved list is `okb rss settings`.
 
 ### Navigate settings
 
 **Settings** opens a server overview with the active brain, cache status,
-retrieval profile, actor, and local port. Use **Settings sections** to open
-one group of controls at a time. On a phone, scroll the section links
-sideways. Each section can be bookmarked.
+retrieval profile, actor, and local port, plus a link to **Run setup again**.
+Use the **Settings** sidebar (or the horizontal strip on smaller windows) to
+open one group of controls at a time. Each section can be bookmarked.
 
 ### Use advanced operations
 
