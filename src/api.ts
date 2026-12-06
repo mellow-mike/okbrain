@@ -634,7 +634,7 @@ async function setupRequest(req: Request, url: URL, opts: ServeState, scope: Sco
         }
         const branch = typeof body.branch === "string" && body.branch.trim() ? body.branch.trim() : "main";
         const savedToken = savedUserGitHubToken();
-        const checkoutBody: Record<string, unknown> = { url: repoUrl, branch };
+        const checkoutBody: Record<string, unknown> = { url: repoUrl, branch, approved: body.approved };
         if (savedToken?.token && savedToken.login) {
           checkoutBody.login = savedToken.login;
           checkoutBody.token = savedToken.token;

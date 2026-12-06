@@ -47,6 +47,13 @@ const driveId = "smoke_DriveDoc123";
 const driveToken = "local.drive-browser-fixture-credential";
 const server = createApiServer({
   bundle, port: 0,
+  setup: { fetch: async (input) => {
+    const { pathname } = new URL(input);
+    if (pathname === "/user") return Response.json({ login: "fixture" });
+    if (pathname === "/user/repos") return Response.json([{ full_name: "fixture/private-project", default_branch: "trunk" }]);
+    if (pathname === "/repos/fixture/private-project/branches") return Response.json([{ name: "release" }]);
+    return new Response(null, { status: 404 });
+  } },
   coding: { stateDir: join(root, "coding-projects"), models: projectModels, githubFetch: githubFixture.fetch },
   standaloneCoding: { stateDir: standaloneState, models: standaloneModels },
   liveSources: { directory: join(root, "source-credentials"), fetch: async (url, request) => {
@@ -2771,6 +2778,44 @@ try {
   await page.getByRole("button", { name: "Skip", exact: true }).click();
   await page.getByRole("button", { name: "Skip", exact: true }).click();
   await page.getByRole("heading", { name: "You’re ready", exact: true }).waitFor();
+
+  // Step 4 confirms only the repository and branch shown when Continue is clicked.
+  const setupProjects: unknown[] = [];
+  await page.route("**/api/setup", (route) => {
+    const body = route.request().postDataJSON();
+    if (body?.action !== "project") return route.continue();
+    setupProjects.push(body);
+    return route.fulfill({ json: { result: {} } });
+  });
+  try {
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await page.getByRole("tab", { name: "From GitHub" }).click();
+    const publicUrl = "https://github.com/fixture/public-project";
+    await page.getByLabel("Public repository URL").fill(publicUrl);
+    await page.getByLabel("Branch", { exact: true }).fill("stable");
+    assert.deepEqual(setupProjects, []);
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await page.getByRole("heading", { name: "You’re ready", exact: true }).waitFor();
+    assert.deepEqual(setupProjects, [{ action: "project", source: "github", url: publicUrl, branch: "stable", approved: true }]);
+
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await page.getByRole("button", { name: "Add a GitHub token" }).click();
+    await page.getByLabel("Paste the token").fill("github_pat_setup_fixture_0123456789abcdef");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await page.getByRole("radio", { name: "fixture/private-project" }).check();
+    const branches = page.getByRole("combobox", { name: "Branch", exact: true });
+    await branches.locator('option[value="release"]').waitFor({ state: "attached" });
+    assert.equal(await branches.inputValue(), "trunk");
+    await branches.selectOption("release");
+    assert.equal(setupProjects.length, 1);
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await page.getByRole("heading", { name: "You’re ready", exact: true }).waitFor();
+    assert.equal(setupProjects.length, 2);
+    assert.deepEqual(setupProjects[1], { action: "project", source: "github", repository: "fixture/private-project", branch: "release", approved: true });
+  } finally {
+    await page.unroute("**/api/setup");
+  }
+
   await page.getByRole("button", { name: "Save a note", exact: true }).click();
   await page.locator("#h-composer [data-k-mode='note']").click();
   await page.locator("#h-composer .k-composer-input").fill("Saved into setup chosen brain");

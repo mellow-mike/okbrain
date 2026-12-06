@@ -50,7 +50,6 @@ function mount(container,isCurrent){
  repoQuery:'',
  selectedRepo:'',
  selectedBranch:'main',
- branches:['main'],
  publicUrl:'',
  publicBranch:'main',
  localProjectPath:'',
@@ -404,16 +403,17 @@ function mount(container,isCurrent){
   '<button type="button" role="tab" data-tab="local" aria-selected="'+String(draft.projectTab==='local')+'">Local folder</button>'+
   '</div>'+
   '<div id="setup-project-panel"></div>'+
-  '<p class="muted">The agent asks for consent before its first task in this project.</p>'+
+  '<p class="muted"><span id="setup-checkout-hint">Continue makes a shallow checkout of the selected branch in private app data and adds it to Work. </span>'+
+  'The agent asks for consent before its first task in this project.</p>'+
   '<div id="setup-step4-status" class="setup-feedback" role="status"></div>';
  var panel=body.querySelector('#setup-project-panel'),statusEl=body.querySelector('#setup-step4-status');
  body.querySelectorAll('[role="tab"]').forEach((tab=>{tab.addEventListener('click',(()=>{draft.projectTab=tab.dataset.tab;body.querySelectorAll('[role="tab"]').forEach((btn=>{btn.setAttribute('aria-selected',String(btn===tab));}));renderProjectTab();}));}));
  async function loadBranches(repoFullName,selectEl){
   try{
   var res=await reqJson('/api/github-token/branches?repo='+encodeURIComponent(repoFullName));
-  if(!alive()||!selectEl.isConnected)return;
-  var list=(res.result&&res.result.branches&&res.result.branches.length)?res.result.branches:[draft.selectedBranch||'main'];
-  draft.branches=list;
+  if (!alive() || !selectEl.isConnected || draft.selectedRepo !== repoFullName) return;
+  var list = res.result.branches;
+  if (!list.includes(draft.selectedBranch)) list = [draft.selectedBranch].concat(list);
   selectEl.innerHTML=list.map((branch=>{return'<option value="'+esc(branch)+'"'+(branch===draft.selectedBranch?' selected':'')+'>'+esc(branch)+'</option>';})).join('');
   }catch(_){}
  }
@@ -440,6 +440,7 @@ function mount(container,isCurrent){
   '<label class="field"><span>Branch</span><select id="setup-repo-branch"><option value="'+esc(draft.selectedBranch)+'">'+esc(draft.selectedBranch)+'</option></select></label>'+
   '</div>';
   var searchInput=panel.querySelector('#setup-repo-search'),listEl=panel.querySelector('#setup-repo-list'),branchSelect=panel.querySelector('#setup-repo-branch');
+  if (draft.selectedRepo) void loadBranches(draft.selectedRepo, branchSelect);
   function drawRepos(){
   listEl.replaceChildren();
   var query=draft.repoQuery.toLowerCase();
@@ -475,11 +476,17 @@ function mount(container,isCurrent){
   var host=panel.querySelector('#setup-project-folders'),selectedText=panel.querySelector('#setup-project-selected');
   void loadFolderBrowser(host,draft.localProjectPath||'',((selectedPath,displayPath)=>{draft.localProjectPath=selectedPath;selectedText.textContent='Selected '+displayPath;}),'project');
  }
- function renderProjectTab(){if(draft.projectTab==='github')renderGitHubTab();else renderLocalTab();}
+ function renderProjectTab(){
+  body.querySelector('#setup-checkout-hint').hidden = readonly || draft.projectTab !== 'github';
+  if (draft.projectTab === 'github') renderGitHubTab();
+  else renderLocalTab();
+ }
  renderProjectTab();
  continueBtn.addEventListener('click',(async()=>{
+  var repo = panel.querySelector('input[name="setup-repo"]:checked');
+  var urlInput = panel.querySelector('#setup-public-url');
   var hasSelection=draft.projectTab==='github'
-  ?Boolean(draft.selectedRepo||draft.publicUrl)
+  ? Boolean(repo || (urlInput && urlInput.value.trim()))
   :Boolean(draft.localProjectPath);
   if(readonly||!hasSelection){step=5;await saveStep(step,'in_progress');render();return;}
   continueBtn.disabled=true;
@@ -489,9 +496,10 @@ function mount(container,isCurrent){
   ?{
   action:'project',
   source:'github',
-  repository:draft.selectedRepo||undefined,
-  url:draft.publicUrl||undefined,
-  branch:draft.selectedRepo?draft.selectedBranch:draft.publicBranch,
+  repository: repo ? repo.value : undefined,
+  url: urlInput ? urlInput.value.trim() : undefined,
+  branch: panel.querySelector(repo ? '#setup-repo-branch' : '#setup-public-branch').value.trim() || 'main',
+  approved: true,
   }
   :{action:'project',source:'local',workspace:draft.localProjectPath,};
   await reqJson('/api/setup',payload);
