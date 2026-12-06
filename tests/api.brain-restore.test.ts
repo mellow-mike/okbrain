@@ -123,10 +123,12 @@ async function fixtureProxy(port: number) {
   };
 }
 
-async function startRestoreApp(root: string, bundle: string, proxy: string) {
+async function startRestoreApp(root: string, bundle: string, proxy: string, credential?: { login: string; token: string }) {
   const script = `
     import { createApiServer } from "./src/api.ts";
-    const { bundle, token } = JSON.parse(process.argv.at(-1));
+    import { setUserGitHubToken } from "./src/core/github-token.ts";
+    const { bundle, token, credential } = JSON.parse(process.argv.at(-1));
+    if (credential) setUserGitHubToken(credential.token, credential.login);
     const api = createApiServer({ bundle, token, port: 0 });
     process.stdout.write(api.url + "\\n");
     await Bun.stdin.text();
@@ -134,7 +136,7 @@ async function startRestoreApp(root: string, bundle: string, proxy: string) {
   `;
   const config = join(root, "config");
   const data = join(root, "data");
-  const child = Bun.spawn([process.execPath, "-e", script, "--", JSON.stringify({ bundle, token: ownerToken })], {
+  const child = Bun.spawn([process.execPath, "-e", script, "--", JSON.stringify({ bundle, token: ownerToken, credential })], {
     cwd: project,
     stdin: "pipe", stdout: "pipe", stderr: "inherit",
     env: { ...process.env, XDG_CONFIG_HOME: config, APPDATA: config, XDG_DATA_HOME: data, LOCALAPPDATA: data,
@@ -172,6 +174,59 @@ interface RestoreResult {
   commit: string;
   credentialSaved?: boolean;
 }
+
+test("setup registers the approved GitHub repository and branch from the picker or a public URL", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "okb-setup-checkout-")));
+  const bundle = join(root, "brain");
+  const gitRoot = join(root, "git-root");
+  let tls: ReturnType<typeof Bun.serve> | undefined;
+  let proxy: Awaited<ReturnType<typeof fixtureProxy>> | undefined;
+  let api: Awaited<ReturnType<typeof startRestoreApp>> | undefined;
+  let gitRequests = 0;
+  try {
+    await mkdir(bundle);
+    const privateCommit = await makeRepository(root, gitRoot, "restricted", "Private fixture\n");
+    const publicCommit = await makeRepository(root, gitRoot, "open", "Public fixture\n");
+    tls = Bun.serve({ hostname: "127.0.0.1", port: 0, tls: { cert: Bun.file(cert), key: Bun.file(key) }, fetch(req) {
+      const url = new URL(req.url);
+      gitRequests++;
+      const expectedAuth = url.pathname.startsWith("/fixture/restricted.git/") ? basic(token) : null;
+      if (req.headers.get("authorization") !== expectedAuth) return new Response("Unexpected credentials", { status: 403 });
+      return smartGit(req, url, gitRoot);
+    } });
+    proxy = await fixtureProxy(tls.port!);
+    api = await startRestoreApp(root, bundle, proxy.url, { login, token });
+    const request = (path: string, body?: unknown) => fetch(new URL(path, api!.url), {
+      headers: { "x-okb-token": ownerToken, ...(body ? { "content-type": "application/json" } : {}) },
+      method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined,
+    });
+    const selection = { action: "project", source: "github", repository: "fixture/restricted", branch };
+    for (const approved of [undefined, false, "true"])
+      expect((await request("api/setup", { ...selection, approved })).status).toBe(400);
+    expect(gitRequests).toBe(0);
+
+    for (const [name, source, commit] of [
+      ["fixture/restricted", { repository: "fixture/restricted" }, privateCommit],
+      ["fixture/open", { url: github("open") }, publicCommit],
+    ] as const) {
+      if ("url" in source) expect((await request("api/github-token", { action: "remove" })).status).toBe(200);
+      const response = await request("api/setup", { action: "project", source: "github", ...source, branch, approved: true });
+      const body = await response.text();
+      expect(body).not.toContain(token);
+      expect(response.status).toBe(200);
+      const project = JSON.parse(body).result;
+      expect(project.title).toBe(name);
+      expect(git(project.workspace, "branch", "--show-current")).toBe(branch);
+      expect(git(project.workspace, "rev-parse", "HEAD")).toBe(commit);
+    }
+    expect(await (await request("api/setup")).json()).toMatchObject({ result: { project: { ready: true, count: 2 } } });
+  } finally {
+    await api?.stop();
+    await proxy?.stop();
+    await tls?.stop(true);
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
 
 test("restores public and private GitHub brains over real HTTPS and leaves existing siblings intact", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "okb-restore-https-")));

@@ -982,6 +982,7 @@ regression test; then mark `fixed` with the commit/PR ref.
 | B42 | 2026-12-04 | high | gui | Opening Note right-pane `sources:` threw on nonexistent `R.internalSourceId`/`R.sourceList`, RSS submit threw on `RssPullResult[]`, and `#coding/standalone` crashed when mounted via `work.js` without `coding.js` helpers or a `<header>`. | Phase 3/4 rewrites diverged from `okbRender` helper names, RSS return shape, and `coding-standalone.js` host dependencies. | fixed | Wired `R.sourceNoteCandidates`/`R.sourcesList`, iterated `RssPullResult[]`, extracted shared coding helpers into `src/gui/coding-preview.js`, and added local `<header>` + context controls fallback in `coding-standalone.js`. Regression tests in `tests/phase5-finish.test.ts` and `scripts/smoke-browser.ts`. |
 | B43 | 2026-12-04 | med | gui | Navigating or switching brains did not abort in-flight Ask streams, right panes stayed stale across `#concept/a` → `#concept/b` or brain switches, completing Ask could wipe unsent composer edits, and Work background composer refreshes could drop open `@` autocomplete or disturb typing. | Route/brain binding only keyed on route name, Ask abort/revision guards were missing, and `renderComposerBar()` replaced the textarea unconditionally. | fixed | Exposed `okbKnowledge.abortActiveAsk()`, bound right panes to `route|arg|brain`, added `mountComposer` revision guards (`getRevision`/`clearIfUnchanged`), and fingerprinted Work's header/composer with keyed incremental thread rendering and live `@` rebinding. Verified in `tests/phase5-finish.test.ts`, `scripts/smoke-browser.ts`, and `scripts/measure-interface.ts`. |
 | B44 | 2026-12-04 | med | packaging | macOS app smoke check (`bun run package:mac --smoke`) failed on CI after the Phase 3/4 UI redesign because `Okbrain.swift` still polled pre-redesign Knowledge/Work selectors. | Smoke selectors in `packaging/macos/Okbrain.swift` were not updated when Home and Work DOM changed. | fixed | Updated `Okbrain.swift` selectors to `#h-composer .k-composer-input` and `.work-empty-wrap, #work-composer-shell`. Verified locally with `bun run package:mac --smoke` (exit 0). |
+| B45 | 2026-12-06 | high | setup | Continue on step 4 rejected every GitHub project with a request to confirm the repository and branch. | Setup omitted checkout approval. | fixed | Continue sends the visible selection and the setup API forwards its approval to the checkout controller. |
 | _(example)_ | _2026-06-28_ | _med_ | _engine_ | _`okb index` doubles edges on re-run_ | _upsert not keyed on (src,dst,rel)_ | _open_ | _—_ |
 
 Severity: `crit` (data loss / corruption / non-conformant write) · `high`
@@ -1049,6 +1050,8 @@ Capture anything not yet placed in a stage; promote into a stage when picked up.
 ## Progress Log
 
 Newest first. Each entry records changes and the next work.
+- 2026-12-06 — Fixed GitHub project registration in setup step 4 (B45).
+  Regression tests cover the repository picker, public URLs, and checkout approval.
 - 2026-12-04 — Completed Phase 5 (interface finish, cleanup, and doc refresh):
   ran full keyboard, 375 px, dark/light theme, and reduced-motion passes across
   all 31 screens (`scripts/measure-interface.ts`) and updated `scripts/smoke-browser.ts`
