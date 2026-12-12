@@ -79,6 +79,9 @@ async function startServer(bundle: string, xdgConfig: string, xdgData: string) {
   const proc = Bun.spawn([BIN, "--bundle", bundle, "serve", "--desktop"], {
     env: {
       ...process.env,
+      // Render the composer even on machines without a configured provider.
+      // This benchmark simulates the stream and sends no model requests.
+      OPENAI_API_KEY: "offline-interface-fixture",
       XDG_CONFIG_HOME: xdgConfig,
       XDG_DATA_HOME: xdgData,
       APPDATA: xdgConfig,
@@ -585,7 +588,7 @@ async function main() {
     if (workIdleRequests > 0) sweepFailures.push(`Work had ${workIdleRequests} requests while idle`);
     if (workIdleLongTasks > 0) sweepFailures.push(`Work had ${workIdleLongTasks} long tasks while idle`);
 
-    // 500-step faux streaming + typing + scripted scroll benchmark (plan §10)
+    // 500-step faux streaming + typing + scripted scroll benchmark
     const streamPerf = {
       stepsRendered: 0,
       typingIntact: false,
