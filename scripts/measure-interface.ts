@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-/* Measures okbrain interface budgets from docs/plans/2026-12-04-interface.md §10
+/* Measures okbrain interface budgets from CONTEXT.md
    against the compiled bin/okb serving a copy of bundles/example in Chromium. */
 
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";

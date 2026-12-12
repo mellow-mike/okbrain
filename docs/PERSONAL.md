@@ -1,128 +1,329 @@
-# Use okbrain as a second brain
+# Knowledge guide
 
-An okbrain bundle is a directory of Markdown notes with Open Knowledge Format metadata. Start with your own notes or use the bundled example.
+A brain is a folder of Markdown files with YAML metadata. The app calls each
+note a *concept*. Its ID is the path without `.md`, so `notes/garden.md` has
+the ID `notes/garden`. You can capture, search, map and review notes offline.
+
+[Start](#start-on-macos-or-in-a-browser) · [Privacy](#keep-a-note-private) ·
+[Import](#import-conversations) · [Web and RSS](#clip-web-pages-and-manage-the-reading-inbox) ·
+[Review](#revisit-notes-with-the-review-queue) · [Ask](#ask-and-revisit-conversations) ·
+[Settings](#navigate-settings) · [Export and sync](#open-and-share-a-brain) ·
+[CSV](#verify-a-local-csv-computation) · [MCP](#connect-an-mcp-client)
 
 ## Start on macOS or in a browser
 
-Open **okbrain.app**. On a brand-new launch without an existing brain, okbrain defaults to `~/okbrain` and opens **Setup** (`#setup`), where you can create `~/okbrain` or open an existing folder, optionally connect an AI provider or local model, optionally save a per-user fine-grained GitHub token, and optionally add a first coding project. Existing brains saved in the app or in the legacy Application Support folder continue opening where they live. Use **File → Open Brain Folder…** to switch folders, **File → Knowledge** (`⌘1`) and **File → Work** (`⌘2`) to switch workspaces, **File → Open in Browser** (`⌘B`) to open the same brain in a browser, or **Settings → Overview → Run setup again** to revisit Setup. To start the local web server without the macOS app, run `okb serve --open` from the bundle directory. Press `Cmd/Ctrl+K` anywhere for the command palette, `Cmd/Ctrl+/` for the keyboard shortcuts sheet, or `/` to focus search; use **More** at the bottom of the sidebar for secondary views. [Installation and packaging](../packaging/README.md)
+1. [Install okbrain](../packaging/README.md). Open **okbrain.app**, or run
+   `okb --bundle /path/to/brain serve --open` with an existing directory.
+   In **Setup**, create `~/okbrain` or open a folder. You can skip AI, GitHub
+   and [Work](CODING.md). The Mac app remembers your last folder and still
+   opens existing brains in Application Support.
+2. In **Knowledge → Home**, check the active brain above the sidebar.
+   Choose **Note**, enter a sentence and select **Save**. For a structured
+   note with your own ID and privacy setting, use **New note**.
+   A first save in a writable app builds the local keyword and graph index
+   from all notes in the folder. This index needs no provider.
+3. Press `/` outside a text field to search **Library**. Type part of the
+   title, or press Enter to search inside notes. Open a result and select
+   **Links** to see its sources, backlinks, review status and privacy.
+4. In the note menu (`…`), choose **View Markdown source** to see the saved
+   YAML and body. **Edit** lets you clear **Resource (URI)** independently of
+   the citations in **Sources**.
 
-Open **Knowledge** to see **Home**, **Ask**, **Library**, **Add**, and **New note** in the sidebar, with your brain switcher menu at the top and **Recent** conversations below. On an empty brain, write a first note in the **Ask | Note** composer and select **Save** (or import existing notes). In a writable brain, the first saved note or imported draft builds the local keyword and graph index automatically without making any AI provider calls; explicit index controls remain in **Settings → Search and cache**. Press `/` anywhere in Knowledge to jump to the **Library** search box (filter live by **Type**, **Source**, **Privacy**, **Changed**, and **Tag**, or press Enter for full-text **Search**). **Library** also switches cleanly between **List**, **Graph**, and **Focused map**, and opens notes before an index exists, including in a read-only brain.
+Open the command palette with `Cmd/Ctrl+K` and keyboard shortcuts with
+`Cmd/Ctrl+/`. On macOS, the **File** menu offers **Open Brain Folder…**,
+**Knowledge** (`⌘1`), **Work** (`⌘2`) and **Open in Browser** (`⌘B`).
 
-Open **More → Review** (`#review`) to see suggested notes and the reasons they surfaced. Overdue claims link directly to the outcome controls.
+### Try the CLI
 
-In **Search**, set **Maximum results** and choose your retrieval profile before submitting. Leave semantic retrieval off to search without provider calls.
+The commands below assume `okb` is on your path and the intended brain is
+selected. Use `--brain <name>` for a registered folder or `--bundle <path>`
+for an explicit directory. A saved default or environment override can take
+precedence over the working directory.
 
-In **Library**, choose **Tag** to show notes with that exact tag. Combine it with a type or text filter. Selecting a tag on a note opens the filtered list. If you open a note from that list, use Back to return to the same tag and type.
+```sh
+okb capture 'Plant basil after the last frost.' --tags garden
+okb index
+okb search basil --keyword-only
+okb list --tag garden --detail
+```
 
-In an open note, select **Edit** to edit it, **Links** to open the **Links and provenance** right pane (outgoing links, backlinks, sources, review status, privacy, and neighborhood depth under **Details**), or `…` for **Open in graph**, **Focused map**, **Review now**, **Suggest links**, **Copy link**, **Move to Inbox**, **View Markdown source**, **Deprecate**, and **Delete…**. To remove a note’s resource URL, open **Edit**, clear **Resource (URI)**, and save. Its source citations stay in the **Sources** field. Provenance entries for notes in the bundle open those notes from the reader or graph. The offline graph links to notes included in the export.
+For an empty brain, **Home → Start with a template** creates an editable
+`start-here.md` with suggested types and tags. See `okb brain-templates`, then
+use `okb init --template personal` or `okb init --template projects`. Add
+`--no-default-bundle` to leave your default unchanged.
 
-Open **More → Inbox** (`#inbox`) and choose **File note** on an unread capture. Enter a new concept ID such as `projects/garden-notes`, preview the destination, then confirm. Filing preserves the note and its provenance in the chosen folder and removes the inbox tag. A forwarding note at the old address lets existing links reach the filed note. Links to old heading anchors land on the forwarding note, and the graph shows the forward as a separate link. Keep private notes within `db_only/`. If interrupted after copying, preview the same destination and confirm to finish an unchanged filing.
+### Find notes and follow links
 
-The terminal equivalent is `okb inbox file <inbox-id> <destination-id>`. Run it again with `--confirm <preview-id>` to approve the displayed move.
+- **Library → List** works even without an index. Filter by type, source,
+  privacy, change date or exact tag. A note's tag opens the filtered list.
+  Back restores the tag and type.
+- **Search** lets you set a profile and result limit. Leave **Use configured
+  semantic retrieval** off for local search. The CLI equivalent is
+  `okb search 'garden plans' --keyword-only`. For an unindexed writable
+  brain, choose **Build index and search**.
+- **Library → Graph** shows the whole network. For a question or a single
+  note, use **Focused map**. Choose source and date filters, opt into private
+  drafts if needed and select **Build map** or **Build index and map**. Each
+  row shows which note links to the other. Choose **Focus** to follow it.
+- In a note's **Links → Details**, set **Neighborhood depth** and select
+  **Show links**. **More → Activity → Path between two concepts** finds a
+  shortest path within **Max path hops**. Use **Suggest links** on a note
+  to inspect suggested relationships before accepting one.
 
-In **Review**, you can change the queue size and the number of days to snooze notes. To ask your configured model to relate queue items to recent notes, opt in, select a retrieval profile, and choose **Update queue**. The model receives IDs, titles, and descriptions for public notes. Private drafts still appear in the local queue. Review skips the model call in the lean profile or when either the queue or recent context has no public notes. Marking a note reviewed updates the local queue and the note's review metadata.
+### Keep a note private
 
-Use **Add** to paste text or a web link into one box (links automatically switch to **Clip**), upload Markdown files or folders directly, or open **Bookmarklet**, **Pull RSS feeds**, and **Import from server path**. The **Sources** section right below (`#sources` jumps straight to it) hosts **Conversation exports**, **Bookmarks and Markdown**, **Notion export**, **Live sources** (Google Drive, Slack, Linear), **Email and calendar**, and import history.
+In **New note**, give the note an explicit ID and select **Keep this note
+private**. For an existing unpublished note, use **Edit → Note privacy →
+Keep note private**. Either action writes `db_only: true` in YAML. A
+`db_only/` directory anywhere in the path also makes its contents private.
 
-Open **Focused map** with a question, project, or note. Filter by source, date, or private drafts. On a writable brain without an index, choose **Build index and map** to run the map with the filters you selected. Each row explains the link direction and can move the map to the linked note.
+```sh
+okb write notes/personal --type note --title "Personal" --description "Local draft" --private
+okb keep-private notes/another-unpublished-note
+```
 
-In a note's **Links and provenance** right pane, open **Details** to set **Neighborhood depth** and choose **Show links** to see which notes are within that many hops. In **More → Activity** (`#stats`), open **Path between two concepts** and set **Max path hops** to bound the shortest-path search.
+| Where | What privacy covers |
+| --- | --- |
+| This device | The Markdown stays readable. Local search, the full graph, Review and authorized MCP clients can see private notes. |
+| Git | okbrain excludes private notes from staging and shared indexes and logs. Per-note Git exclusions live in `.git/info/exclude`. A tracked or previously committed note cannot be made private this way. Existing history and copies remain visible. |
+| Exports | Markdown, graph JSON and HTML omit private notes by default. Check the public notes themselves for links, titles or text you copied from private material. |
+| AI | Ask and embeddings require an explicit option for private notes. ChatGPT source preview and focused maps also default to shared notes. Web enrichment excludes private notes. Check the actual question and any previous exchange you choose to send. |
 
-The **Sources** section on **Add** (`#sources`) shows which brain receives imported drafts. If you have multiple brains mounted, select a writable brain in the brain switcher before importing.
+## Import conversations
 
-In **Add → Pull RSS feeds → Manage saved feeds**, enter one URL per line and select **Save feed URLs**. The list is shared across brain folders on this device. In **Pull RSS feeds**, enter one URL or leave it blank to pull every saved feed into the selected brain. Set **Max new items per feed** to limit how many entries each feed can add. The terminal equivalent for viewing the saved list is `okb rss settings`.
+[Export ChatGPT](https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data)
+or [Claude](https://support.claude.com/en/articles/9450526-export-your-claude-data)
+data and extract the archive locally. Account sign-in is separate from import.
 
-### Navigate settings
+1. Switch to the destination brain and open **Add → Sources → Conversation
+   exports → Import**. The `#sources` route jumps to Sources.
+2. Choose the provider and one JSON file up to 128 MiB. Select **Preview
+   import**. Review draft titles, message counts and skipped rows. Reports
+   page in groups of 50.
+3. Select **Import drafts**. Repeat for any other JSON files in the export.
 
-**Settings** opens a server overview with the active brain, cache status,
-retrieval profile, actor, and local port, plus a link to **Run setup again**.
-Use the **Settings** sidebar (or the horizontal strip on smaller windows) to
-open one group of controls at a time. Each section can be bookmarked.
+Each `conversation` draft under `db_only/conversations/<provider>/` keeps
+source information and user and assistant text from the selected ChatGPT
+branch or Claude message list. Attachments and hidden messages stay in the
+export. Reimport skips an existing conversation, even if it gained turns.
 
-### Use advanced operations
+```sh
+okb import-conversations ~/Downloads/chatgpt/conversations.json --provider chatgpt --dry-run
+okb import-conversations ~/Downloads/chatgpt/conversations.json --provider chatgpt
+okb index
+okb list --type conversation --status draft --detail
+okb search 'spaced repetition' --keyword-only
+```
 
-Open **Settings → Advanced operations** to run a supported `okb` operation
-from the app. Select the command by its CLI name, fill in the named options,
-and choose **Run operation**. For an optional string, **Send an empty value**
-passes an explicit blank when the command uses one to clear a setting. For
-example, choose `list` and enter `note` for `--type` and `10` for `--limit`.
-Inspect the JSON result or choose **Save JSON**. A read-only brain limits the list to
-read operations. Use the dedicated app controls for local account consent,
-file selection, and coding sessions. Use the terminal for process launchers, standard input, or output redirection.
-`okb help` shows their command syntax.
+For Claude, change the file path and use `--provider claude`.
 
-### Manage brain folders
+## Import files and Notion pages
 
-Use **Settings → Brain folders → Add a brain folder** to create a brain in a new or empty directory, or register an existing folder by its absolute path. Create writes a portable OKF index. Registering an existing folder keeps its contents. The new named brain opens immediately and appears in the brain picker.
+**Add → Upload files** and **Upload a folder** open the Markdown picker.
+For other formats choose a row under **Add → Sources**. Name the source,
+choose files and select **Preview files**. Review new, changed, saved and
+skipped items, then choose **Import selected drafts**. These are private
+snapshots. For ordinary Markdown notes, use **Import from server path** or
+`okb import /path/to/notes`. That route can overwrite existing notes if you
+explicitly choose `--overwrite`.
 
-Choose **Use as default brain** in **Settings → Brain folders** to select the active writable folder for `okb` launches without a folder argument. The macOS app remembers the last folder opened from its File menu.
+| Format | What to select | What the draft keeps |
+| --- | --- | --- |
+| [Browser bookmarks](https://support.mozilla.org/en-US/kb/export-firefox-bookmarks-to-backup-or-transfer) | Bookmarks HTML export, up to 2,000 items | Folder names and web addresses |
+| Markdown | Files or a folder to preserve relative paths | Text and source paths. Links between selected notes point to their drafts. |
+| [Notion export](https://www.notion.com/help/export-your-content) | Extract the Markdown & CSV archive and select its Markdown or folder | Page text. CSV tables and attachments appear as skipped items. |
 
-In **Settings → Brain folders → Folder change log**, enter a public folder path such as `notes/projects` to create its `log.md`. It records subsequent changes in that folder and its descendants. The root log records changes across the brain. Private drafts are excluded from both logs. The CLI equivalent is `okb log create notes/projects`.
+Select up to 500 files and 24 MiB total. For another import, reuse the
+source name and relative paths. A Notion page ID in a filename can identify
+a renamed page. Changed content can become a separate draft. Earlier drafts
+retain local edits, including when absent from the new selection.
 
-In **Settings → Brain folders → Markdown indexes**, choose **OKF reference headings and relative links** for a brain you share with reference tooling. The layout choice travels in the root `index.md`. You can restore the grouped layout at any time, including with `okb manifests style grouped`.
+**Connected and recent imports** lists saved drafts and offers **Import
+from this source again**. `okb source history` also reads the history from
+draft provenance. It follows the bundle. Deleting a draft or removing its
+source can remove that history. Older conversation drafts may lack dates.
 
-In **Settings → Privacy and usage → Local note usage**, choose **Turn on local counts** for the current brain. Notes show the last 30 days of explicit opens and citations verified by Ask. A note’s internal sources also show their own local counts when recorded. These aggregate counts stay in per-user application data on this device. They survive an index rebuild and exclude MCP activity. **Turn off and clear counts** deletes the current brain’s counts. In the CLI, use `okb usage settings on` and read the `localUsage` field from `okb read <id> --json`.
+### Import email and calendar files
 
-### Choose a search cache
+Under **Email and calendar**, use the same preview and selection steps.
+Offline imports accept 2 MiB per file, 2,000 preview items and 128 KiB of
+readable text per draft, within the file selection limits above.
 
-SQLite is ready to use with the app. To use a local PostgreSQL database, install pgvector in the database and give your database user permission to create its own schema. In **Settings → Search and cache**, open **Change cache backend** and enter the connection URL and choose **Connect and use PostgreSQL**. Use a loopback address such as `127.0.0.1` or `[::1]` so searches and ChatGPT source previews stay on this computer. The database stores searchable note text, including private drafts, and graph data. It also stores any embeddings you choose to build. Use a database you trust.
+- **Email (.eml)** keeps the subject, sender, date and readable text.
+  HTML becomes plain text. Attachments, including attached forwards, are
+  skipped. Message-ID identifies repeat imports, falling back to the path.
+- **Calendar (.ics)** keeps event times, supplied time zones, summary,
+  location and description. A recurring series stays one draft with its
+  rule. Exceptions get separate drafts. The importer uses calendar UIDs,
+  ignores attachments and alarms and schedules nothing.
 
-The app checks the database before saving the selection. A connection URL stays in private per-user application data. Each brain uses a separate schema. Under **Settings → Maintenance**, choose **Re-index** to populate search and graph. If you use vector search, run **Embed** under **Settings → Search and cache**. PostgreSQL and SQLite use different keyword indexes, so the order of search hits can differ. Markdown and YAML remain the source for either cache.
+In the terminal, preview with `okb source import ~/Downloads/schedule.ics
+--kind calendar --name "Calendar export"`. Repeat with
+`--preview <receipt> --selected 1,3` to save rows 1 and 3. Use `--kind email`
+for email. A directory selects matching files at its top level.
 
-Choose **Use SQLite** to switch back and remove the saved connection URL. Choose **Re-index** again to pick up any changes since you used SQLite. Old derived tables stay in your PostgreSQL database. Your database administrator can remove the brain’s cache schema.
+### Connect selected Notion pages
 
-In the CLI, set a local environment variable containing the URL, then use `okb cache-settings postgres --connection-env OKB_CACHE_URL`. The commands `okb cache-settings` and `okb cache-settings sqlite` show the selection and switch to SQLite, respectively.
+Open **Sources → Notion export → Import → Live Notion pages**. Give an
+[internal connection](https://developers.notion.com/docs/authorization#internal-connection-auth-flow-set-up)
+read access to the pages you select. Enter its token in okbrain and confirm
+the access. Enter a shared URL or page ID and choose **Preview page**.
 
-### Schedule maintenance
+Inspect the [Markdown response](https://developers.notion.com/reference/retrieve-page-markdown)
+and any warnings about omitted or truncated blocks. **Save private draft**
+keeps the reviewed text and page link. Embedded media and meeting transcripts
+are excluded. Use **Disconnect Notion** to remove the local token.
 
-Open **Settings → Maintenance → Schedule maintenance** in a writable brain. Choose every six hours, daily, or weekly, select the jobs, and save the schedule. The app shows the next due time and the latest run’s job outcomes. You can pause, resume, or remove the schedule for this brain. A job already running can finish when you pause or remove its schedule.
+### Preview an item from Drive, Slack, or Linear
 
-Schedules run while the Mac app or local web server is open. When it reopens after a missed time, it runs at most one overdue pass for each brain. Settings and the latest run summary stay in local app data. The existing **Run jobs** button is available for a one-time pass.
+Use **Sources → Live sources → Connect**. Authorize the selected service,
+save its credential and choose **Preview item** to check access.
 
-Re-index, review, and Doctor work offline. To schedule RSS, approve the current saved feeds. To backfill embeddings, first build a matching vector store, then approve the displayed provider, model, and endpoint. The scheduled pass processes up to 100 public notes and keeps existing private vectors local. If the approved feeds or embedding settings change, review the new settings and save the schedule again.
+| Service | Credential | Item |
+| --- | --- | --- |
+| [Google Drive](https://developers.google.com/oauthplayground/) | OAuth access token with `https://www.googleapis.com/auth/drive.readonly` | Google Doc, Markdown or UTF-8 text by link or ID |
+| [Slack](https://docs.slack.dev/reference/methods/conversations.history/) | Bot or user token with channel access and `channels:history` or `groups:history` | One copied message link |
+| [Linear](https://linear.app/docs/api-and-webhooks) | Personal API key with read access | Issue title and description by link, key or UUID |
 
-### AI defaults
+**Save private draft** saves the reviewed snapshot with provenance. For
+changed text, save a new draft to retain previous edits. Connector tokens
+stay in per-user app data. Disconnecting removes the local credential and
+keeps imported notes. Revoke remote grants with the service itself.
 
-Set **Default retrieval profile** on a named brain folder to choose how Search and Ask use that brain by default. Use **Use app default** to inherit the global retrieval setting. A profile selected for a specific search or answer takes precedence.
+## Clip web pages and manage the reading inbox
 
-In **AI defaults for this brain**, choose a chat provider and an embedding provider independently. You can set a model for either capability. **Use app default** inherits the provider configured for the app. Leave a model blank to inherit the app's model for that provider or use the selected provider's default. Command overrides and `OKB_*` environment settings take precedence. Provider keys stay in the app's per-user settings. A custom endpoint carries over only when it belongs to the selected provider.
+Paste a single URL into **Add** to switch **Save** to **Clip**. Under
+**Options**, add a quote or tags, mark it read, or opt into AI tag
+suggestions. A clip creates a reference with the normalized URL and available
+title, byline and date. Another clip of the same URL appends quotes and notes
+under **Highlights**. Matching ignores fragments and configured tracking
+parameters.
 
-On the Knowledge home in an empty, writable brain, open **Start with a template** to choose **Personal knowledge** or **Projects and decisions**. Each adds one editable `start-here.md` guide with suggested types and tags. You can also begin by capturing a note or importing your own files. The terminal equivalents are `okb brain-templates` to list the starters and `okb init --template personal` or `okb init --template projects` to add one from the bundle folder. Add `--no-default-bundle` to keep your current default brain.
+```sh
+okb clip 'https://example.com/' --tags research --note 'Revisit the examples.'
+okb index
+okb inbox
+```
 
-Expand a named mount in **Brain folders** to rename it, set its read-only status, or remove it from the picker. Removing the mount leaves the directory and its contents in place. To change a mount while viewing a read-only brain, switch the brain picker to a writable brain first.
+- **Bookmarklet** in **Add** or **Settings → Connections** sends a URL and
+  selected text to the running local server. Check its port, then drag the
+  link to the bookmarks bar. Keep the embedded clip-only token private.
+  Replace old bookmarklets when prompted. `okb bookmarklet` prints one.
+- **Add → Pull RSS feeds** accepts a feed URL or pulls all saved feeds when
+  blank. Set a per-feed limit and use **Manage saved feeds** to edit the
+  device-wide list, one URL per line. `okb rss settings` lists saved feeds.
+- **More → Inbox** lists notes tagged `inbox`, newest first. Mark read
+  (`okb inbox read <id>`) to remove the tag without changing the content date.
+  Use `--read` when clipping to skip the inbox or `--quote` for a passage.
+- On an unread capture, select **File note**, enter an unused ID outside
+  the inbox such as `projects/garden` and confirm the preview. Keep the same
+  privacy scope. The filed copy retains provenance. A forwarding note at the
+  old ID preserves links, including a separate graph edge. Old heading links
+  land on the forwarding note. If interrupted after copying, preview the
+  unchanged destination again. In the CLI, run `okb inbox file <inbox-id>
+  <destination-id>` and repeat with `--confirm <preview-id>`.
 
-If you also edit notes in another app, open **Settings → Search and cache → Watch brain folder** and select **Start watching**. okbrain refreshes keyword search and graph links after saves, moves, and deletions. The watch runs while the macOS app or local server is open. Select **Stop watching** to end it sooner. The terminal equivalent is `okb watch`. Watching a named brain stops if its folder or write permission changes. Embeddings can be refreshed separately with **Settings → Search and cache → Embeddings**.
+AI tag suggestions (`--auto-tag`) send the article title, description, a
+short excerpt and public tag vocabulary to the chat model. `lean` disables
+this extra. In `config.json`, `clip.maxBodyBytes` caps extracted text,
+`clip.defaultTags` supplies tags and `clip.stripParams` removes additional
+URL parameters.
+
+Clip, RSS and enrichment check addresses on redirects. For hostname-based
+sites through `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY`, use HTTPS URLs.
+`NO_PROXY` matches the original source address.
+
+## Revisit notes with the review queue
+
+**Home** previews the queue. Open **More → Review** for reasons, queue size
+and snooze length. The local index ranks up to five notes by default. Ties
+favor older content, then concept ID. Deprecated and actively snoozed notes
+stay out. The default 30-day cooldown after review can be overridden by an
+overdue claim that has yet to be reviewed after its deadline.
+
+| Signal | Default weight |
+| --- | ---: |
+| Open overdue claim | 3 |
+| No links or backlinks | 2 |
+| Past `stale_after` | 2 |
+| At least three backlinks and unchanged for over 90 days | 1.5 |
+| Tagged `inbox` | 1.5 |
+| Draft | 1 |
+| Over 30 days old with a neighbor changed within seven days | 1 |
+| Time since content changed, scaled to one year | 0–1 |
+| Within one day of a 365-day anniversary | 0.5 |
+
+Set `review.queueSize`, `review.cooldownDays` or `review.weights` in
+`config.json`. Use **Resolve claim** for an overdue prediction. **More →
+Claims** records predictions with confidence and compares resolved outcomes.
+The equivalent commands are `okb take`, `okb resolve` and `okb calibrate`.
+
+```sh
+okb review --limit 10
+okb review done notes/spaced-repetition
+okb review snooze notes/evergreen-notes --days 7
+```
+
+Replace the sample IDs with your own. A position starting at 1 also works
+for the current queue. Prefer IDs if the order may have changed. For optional
+AI annotations, select the review model option and **Update queue**, or run
+`okb review --garnish`. Only public IDs, titles and descriptions from the
+queue and recent notes go to the model. Empty public sets and `lean` skip
+the call. For a maintenance report, use `okb jobs --only review` or the
+[daily note skill](../skills/daily-note/SKILL.md).
+
+### What survives a rebuild
+
+**Reviewed** adds a `verified` event with actor and time to the Markdown.
+The body and content date stay intact. Cooldown uses the latest human
+verification, falling back to legacy `last_reviewed`. Snoozes live in the
+index and disappear with `okb rebuild --confirm-destructive`.
 
 ## Ask and revisit conversations
 
-In **Knowledge → Ask** (or directly from the **Ask | Note** composer on Home),
-use the brain switcher under **Knowledge | Work** to change brains and
-**Recent** in the sidebar to reopen or filter saved threads. Switch between
-your configured API/local provider and any connected **ChatGPT plan** model
-from the composer's model menu (choosing a ChatGPT plan model opens
-**Ask with ChatGPT** with the explicit source preview before sending).
+From **Home → Ask** or **Ask**, choose a model and write a question.
+The default route uses your [API or local model](#ai-defaults). A connected
+ChatGPT plan model opens [a source preview](#ask-questions-with-your-chatgpt-plan).
+Each turn retrieves context again. **Include previous exchange** adds the
+displayed question and answer to the next request. Check that preview for
+sensitive information even when private retrieval is off.
 
-The local app saves completed exchanges for writable brains in per-user
-application data. When following up, select **Include previous exchange** above
-the composer (or toggle it in the **Citations** right pane) and inspect the
-exact previewed excerpt before sending. Each new turn retrieves sources again.
-Select **Citations** or any inline `[1]` badge to open the **Citations** right
-pane with excerpts and **Open note** links, use **Copy** or **Save as note**
-beneath an answer, and open `…` in the header to start a new conversation,
-rename it, or delete it.
+- **Stop** cancels a streaming answer. For terminal output, run
+  `okb ask --stream 'When should I plant basil?'`. Use `--json` for one
+  completed result.
+- **Citations** opens excerpts and note links. Verification checks that a
+  cited ID appeared in the context. Read the note to check the claim.
+- **Copy** copies Markdown with the question, answer and verified links.
+  If clipboard access fails, copy the selected text manually.
+- **Save as note → Save private draft** creates a Markdown note under
+  `db_only/answers/` with the question, answer, model attribution and verified
+  sources. The save approval lasts 30 minutes on the same running server.
+  Retrying opens the same draft and preserves edits.
+- The app keeps completed threads for writable brains in local per-user
+  data. Reopen them from **Recent**. Use the header menu to rename or
+  delete a thread or start a new conversation.
 
 ## Ask questions with your ChatGPT plan
 
-Sign in through your browser, choose your ChatGPT account and workspace, and grant plan usage. OpenAI offers this integration for eligible ChatGPT Plus and Pro subscribers. The connection authorizes inference for okbrain. To bring over your ChatGPT history, use the export workflow below. [OpenAI’s Sign in with ChatGPT guide](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt)
+1. In **Settings → AI providers → Manage ChatGPT accounts**, label an
+   eligible account. Choose **Start ChatGPT sign-in**, then **Continue with
+   ChatGPT**. Complete sign-in and grant plan access in the browser.
+2. Open **Ask with ChatGPT**, verify the account and model, type a question
+   and choose **Preview sources**. Retrieval uses the local keyword index
+   and graph. Private drafts are excluded by default.
+3. Review the exact excerpts and any previous exchange. **Send question and
+   excerpts** sends that context, including note IDs and titles, to OpenAI.
+   An empty result ends before inference. Refresh an expired preview.
+4. Switch accounts or **Sign out** in **Accounts**. Signing out removes
+   local credentials and attempts remote revocation. Check
+   [ChatGPT connection and usage controls](https://chatgpt.com/settings/usage)
+   if revocation fails.
 
-1. Open **Accounts**, give the connection a label, and select **Start ChatGPT sign-in**. Open **Continue with ChatGPT** and return to okbrain after granting access.
-2. Open **Ask with ChatGPT**, check the account, choose a model, and enter a question. **Preview sources** searches locally and leaves private drafts out by default.
-3. Expand the source rows and inspect the exact excerpts. Select **Send question and excerpts** to use the displayed account and model. The answer links to verified citations.
-4. Switch accounts or select **Sign out** in **Accounts**. A local sign-out also attempts to revoke the grant with OpenAI.
+Plan requests use the selected account's allowance or credits. Failure
+stays on that route. In the terminal, `ask-plan` sends the selected context
+directly, without the app's preview step.
 
-The terminal offers the same account controls for scripted or headless use. Run the following from your bundle directory.
-
-```bash
+```sh
 okb chatgpt connect --account personal
 okb chatgpt status
 okb chatgpt models
@@ -130,210 +331,196 @@ okb index
 okb ask-plan 'What did I conclude about spacing my reviews?'
 ```
 
-`--account` gives the connection a local label. Without it, `connect` uses the selected label or creates `default` on first sign-in. Use `okb chatgpt use personal` to select an existing connection. To choose a specific model, pass `--model <slug>` from the `chatgpt models` list.
+The account label is local. Without `--account`, sign-in uses the selected
+label or creates `default`. Use `okb chatgpt use personal` to switch and
+`okb chatgpt disconnect` to sign out. For `ask-plan`, `--model <slug>`
+selects a listed model, `--include-private` permits private excerpts and
+`--json` lists the notes provided as context.
 
-`ask-plan` searches the local keyword index and expands matches through the knowledge graph. It sends your question and selected excerpts, titles, and note IDs to OpenAI for the answer. Add `--include-private` to allow private notes in that context. The answer lists citations that match the supplied context. Use `--json` to inspect the full list of notes supplied as context.
+## Navigate settings
 
-Model calls use the selected account's ChatGPT plan allowance or available credits. If permission, usage, or the connection is unavailable when okbrain needs a model, the command returns an error on that route. An empty retrieval result ends before inference. Account credentials are stored per user outside the bundle. `okb chatgpt disconnect` clears the selected connection's local credentials and attempts remote revocation. If revocation fails, remove the connection from ChatGPT. [ChatGPT usage and connection controls](https://chatgpt.com/settings/usage)
+**Settings → Overview** shows the active brain, cache status, profile,
+actor and local port. Select **Run setup again** to revisit initial choices.
+Each Settings section has a bookmarkable address.
 
-`okb ask` and the app's **Ask** screen use the configured AI provider. Choose the provider, model, and optional endpoint in **Settings → AI providers**. For an API-backed provider, save its key under **Provider API keys**, or supply its environment variable. Saved keys stay in per-user application data. A local model runs without an API key.
+### Manage brain folders
 
-Select **Restore default chat endpoint** or **Restore default embedding endpoint**, then save to remove a custom endpoint from your settings.
+**Brain folders → Add a brain folder** creates an OKF index in a new or
+empty folder or registers an existing absolute path. Select a writable
+brain to manage named folders, change read-only access or **Use as default
+brain**. Removing a mount leaves the files intact. The Mac File menu
+remembers its last folder separately.
 
-**Ask** displays text as the provider returns it and verifies citations when the answer completes. **Stop** cancels the in-flight answer. Providers that return a complete response display it in one piece. Use `okb ask --stream 'your question'` for incremental terminal output. `--json` returns a single completed result.
+- **Folder change log** (`okb log create notes/projects`) records subsequent
+  changes in a public folder and its descendants. The root log covers the
+  brain. Both omit private drafts.
+- **Markdown indexes** switches between grouped indexes and OKF reference
+  headings with relative links. The choice travels in the root `index.md`.
+  To revert, use `okb manifests style grouped`.
+- **Privacy and usage → Local note usage** can count explicit opens and
+  verified Ask citations for the last 30 days, including counts for internal
+  sources. Counts stay in per-user data, survive rebuilds and exclude MCP.
+  Use **Turn off and clear counts** to delete them. In the CLI, enable
+  `okb usage settings on` and inspect `localUsage` in `okb read <id> --json`.
 
-In **Ask** or **Ask with ChatGPT**, choose **Copy answer with citations** after the answer completes. The copied Markdown includes your question, the original answer, and a list of verified links that resolve from anywhere in the same brain. If clipboard access is unavailable, the app selects the Markdown so you can copy it manually.
+### AI defaults
 
-To keep a completed answer in a writable brain, choose **Save as private draft**, review the destination, and select **Save private draft**. Open it from **Open saved draft** or **Inbox**. The Markdown note under `db_only/answers/` contains the question and answer, records the provider and model that generated it, and lists verified citations as sources. Saving updates local search using the completed answer. The approval is valid for 30 minutes in the same running okbrain server. Retrying the save opens the same draft and preserves any edits to it.
+Use **AI providers** to set chat and embedding providers, models and
+endpoints independently. A local model needs no API key. Save remote keys
+under **Provider API keys** or supply environment variables. Saved keys
+stay in per-user app data. Environment keys take precedence. Use the
+**Restore default** option for either endpoint, then save to remove a
+custom URL.
 
-In **Settings → Advanced operations → Enrichment**, enter comma-separated **Allowed hosts**, **Allowed path prefixes**, and **Denied path prefixes** to set the crawler’s scope. The crawler checks these settings before each request, including redirects. Denied path prefixes take precedence.
+Named folders can override provider, model and retrieval profile in
+**Brain folders**. Choose **Use app default** to inherit settings.
+A blank model inherits the configured model for that provider or its
+default. A custom endpoint follows its provider. Explicit command options
+and provider environment settings take priority over folder defaults.
 
-Clip, RSS, and enrichment connect to a checked address at each redirect. HTTPS still verifies the original hostname. If you configure an environment proxy with `HTTP_PROXY`, `HTTPS_PROXY`, or `ALL_PROXY`, use HTTPS source URLs for hostname-based sites routed through it. The app matches `NO_PROXY` against the original source address.
+| Profile | Use |
+| --- | --- |
+| `lean` | Small context, no graph expansion, reranking or optional AI extras |
+| `balanced` | Default with graph expansion and explicitly configured reranking |
+| `max` | More candidates and up to two extra query variations via chat for Ask |
 
-In **Settings → Maintenance → OKF v0.2 migration**, enter **Actor to credit** to attribute legacy timestamps and reviews during migration. Preview the changes before choosing **Upgrade bundle**.
+Once a vector cache exists, saving changed public notes can send their text
+to the matching embedding provider. Semantic search and ordinary CLI search
+can send the query for embedding. An explicitly configured reranker receives
+the query and current public titles with matching snippets or descriptions.
+Even `lean` can use vectors. Use `--keyword-only` to skip provider calls
+during search.
 
-## Import conversations
+### Choose a search cache
 
-Request a data export from ChatGPT or Claude and extract the archive locally. Find the conversations JSON file inside it. If the export splits conversations across JSON files, run the importer once for each file. [Export ChatGPT data](https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data), [Export Claude data](https://support.claude.com/en/articles/9450526-export-your-claude-data)
+SQLite works out of the box. For edits in another app, use **Search and
+cache → Watch brain folder → Start watching** or `okb watch`. Watching
+refreshes keyword search and graph links until stopped, the app closes or
+the watched mount changes path or write permission.
 
-In the web app, open **Sources → Conversation exports**, choose the provider, pick the JSON file, and select **Preview import**. Review the draft titles, message counts, and skipped rows, then select **Import drafts**. Use **Next draft rows** and **Next skipped rows** to review every row in reports with more than 50 entries. The local okbrain server reads the selected file and writes private notes into the active brain. **Browse conversation drafts** opens the imported notes.
+For PostgreSQL, install pgvector and allow schema creation. In **Change cache
+backend**, enter a URL with a user, database and `127.0.0.1` or `[::1]`.
+Each brain gets a schema. The database can contain private note text,
+graph data and embeddings. The URL stays in per-user data. To use the CLI,
+set `OKB_CACHE_URL` locally and run `okb cache-settings postgres
+--connection-env OKB_CACHE_URL`.
 
-The CLI also supports reviewing and importing an export.
+After switching, run **Maintenance → Re-index**. Search order may differ
+between backends. **Use SQLite** (`okb cache-settings sqlite`) removes the
+saved URL and leaves old PostgreSQL tables intact. `okb cache-settings`
+shows the active backend.
 
-```bash
-okb import-conversations ~/Downloads/chatgpt/conversations.json --provider chatgpt --dry-run
-okb import-conversations ~/Downloads/chatgpt/conversations.json --provider chatgpt
-okb import-conversations ~/Downloads/claude/conversations.json --provider claude --dry-run
-okb import-conversations ~/Downloads/claude/conversations.json --provider claude
-okb index
-okb list --type conversation --status draft --detail
-okb search 'spaced repetition'
-```
+**Search and cache → Embeddings** refreshes vectors separately. Limit
+the number of notes per run with **Max notes this run** or `okb embed
+--limit 100`. Provider and model overrides apply to one run. Changing the
+pair rebuilds the vector cache.
 
-Both import flows accept one JSON file up to 128 MiB and write text transcripts as `conversation` drafts under `db_only/conversations/<provider>/`. The import includes user and assistant text from the selected ChatGPT branch or the Claude message list, plus source provenance. Attachments and hidden messages stay in the original export. Existing notes keep their contents when you import the same provider conversation again, including when a newer archive contains additional turns.
+### Schedule maintenance
 
-## Import files and Notion pages
+Under **Maintenance**, inspect the selected jobs before choosing **Run
+jobs**. To repeat jobs every six hours, daily or weekly, open **Schedule
+maintenance**. The schedule and latest results stay local to each brain.
+The app or server runs at most one missed pass when it reopens. Pausing or
+removing a schedule lets work already running finish.
 
-In **Sources → Import files**, choose the format, name the source, and select the files. Use a browser's bookmarks HTML export for bookmarks. For Notion, extract the **Markdown & CSV** ZIP first, then pick the Markdown files or an extracted folder. Selecting a folder preserves relative paths. Choose up to 500 files and 24 MiB total, or up to 2,000 items in one bookmarks export. [Export Firefox bookmarks](https://support.mozilla.org/en-US/kb/export-firefox-bookmarks-to-backup-or-transfer) · [Export content from Notion](https://www.notion.com/help/export-your-content)
+Re-index, Review and Doctor work offline. Scheduled RSS needs approval of
+the saved feeds. Embedding backfill needs an existing store and approval
+of the provider, model and endpoint. It processes up to 100 public notes
+per pass and preserves private vectors. If these settings change, review
+and save the schedule again.
 
-Select **Preview files** to see new, changed, saved, and skipped items. Markdown imports carry text and source paths. Links between selected Markdown notes point to their drafts. Bookmark import keeps folder names and web addresses. CSV tables and attachments appear as skipped items. Review the checkboxes and select **Import selected drafts**.
+For old bundles, **OKF v0.2 migration → Preview upgrade** shows how legacy
+timestamps, reviews and citations will change. Set **Actor to credit** as
+needed before choosing **Upgrade bundle**. Use **Doctor** to check the result.
 
-Use the same source name and relative paths for a later import. A Notion page ID in the exported filename also identifies renamed pages. A changed source is an optional new draft. Earlier drafts retain any local edits, and files absent from the new selection leave the existing notes intact. Save location and source history stay within the selected brain.
+### Use advanced operations
 
-Expand a source in **Import history** to review recent imports and open drafts. **Import from this source again** reuses the format and source name. The history is derived from saved draft provenance and follows the drafts if you move the bundle. Editing a draft keeps its source identifiers and import history unless you remove the source. Deleting a draft removes it from the history. Earlier ChatGPT and Claude drafts may lack the date of import.
+In **Advanced operations**, choose an operation by CLI name, enter options,
+then select **Run operation**. Try `list` with `--type note` and `--limit 10`.
+Use **Send an empty value** when a blank clears an option. Inspect or save
+the JSON. Read-only brains offer read operations only. Use dedicated controls
+for account consent and file picking. See `okb help` for terminal commands.
 
-### Import email and calendar files
-
-In **Sources → Import files**, choose **Email (.eml)** or **Calendar (.ics)**. Select the files, choose **Preview files**, and select the items you want to save as private drafts. These imports work offline. The app accepts up to 2 MiB per file, 24 MiB per selection, 2,000 preview items, and 128 KiB of readable text per draft.
-
-Email drafts keep the subject, sender, date, and readable message text. The importer converts HTML-only messages to inert text and skips attachments, including forwarded messages attached as files. Calendar drafts keep the event time and any supplied time zone, summary, location, and description. A recurring series is one draft with its rule. Explicit exceptions appear as their own drafts. The importer skips attachments and alarms and never schedules or expands an event.
-
-Use the same source name to preview later exports. Email Message-IDs and calendar UIDs identify the same items when filenames change. An email without a Message-ID uses its file path. Existing drafts retain edits when you save a changed source as a separate draft.
-
-The terminal uses the same two steps. First run `okb source import ~/Downloads/schedule.ics --kind calendar --name "Calendar export"`. To save selected rows, repeat the command with `--preview <receipt> --selected 1,3`. For email use `--kind email` and an `.eml` file. A directory imports matching files from its top level.
-
-### Connect selected Notion pages
-
-Open **Sources → Live Notion pages**. A Notion workspace owner can create an internal connection with **Read content** access and share the desired page using **Add connections** in Notion. In okbrain, enter the internal connection token, acknowledge access to the selected pages, and connect. okbrain stores the token in per-user application data. [Set up an internal Notion connection](https://developers.notion.com/docs/authorization#internal-connection-auth-flow-set-up)
-
-Enter a shared Notion page URL or ID and select **Preview page**. This reads the page text using Notion's Markdown API. The preview indicates when the response omits or truncates blocks. Imported drafts include the source page link. Embedded media and meeting transcripts are excluded. **Save private draft** saves the reviewed snapshot locally, and a later import of changed text creates a separate draft. Select **Disconnect Notion** to remove the local token, and remove the page's shared connection in Notion to revoke its access. [Notion's page Markdown API](https://developers.notion.com/reference/retrieve-page-markdown)
-
-**Settings → Maintenance → Re-index** builds or repairs the local keyword and graph index. Import refreshes an existing index. Use **Settings → Search and cache → Embeddings** to refresh that cache separately. Set **Max notes this run** to cap how many notes are sent for embedding. The provider and model override fields apply to that run. Changing the provider or model rebuilds the vector cache. If you choose a remote embedding provider, the run can send note text to it. The regular `okb search` command can also use configured remote embedding and reranking providers when those retrieval arms are available.
-
-### Preview an item from Drive, Slack, or Linear
-
-Open **Sources → Connections** and choose the service. Authorize reading a
-selected item and save its credential. Saving stores the credential on this
-device. The app checks access when you choose **Preview item**.
-
-| Source | Credential | Item to preview |
-| --- | --- | --- |
-| Google Drive | Short-lived OAuth access token with `https://www.googleapis.com/auth/drive.readonly` | A Google Doc, Markdown file, or UTF-8 text file by link or ID |
-| Slack | Bot or user token with `channels:history` or `groups:history` and access to the channel | One message from its copied Slack link |
-| Linear | Personal API key with read permission | An issue title and description by link, key, or UUID |
-
-Inspect the returned text before choosing **Save private draft**. If the
-item changed, choose **Save as a new private draft** to preserve prior edits.
-The saved note uses the approved snapshot and includes its source provenance.
-Use **Disconnect** to remove the saved credential while keeping the notes
-you imported. Manage remote grants in the provider’s account settings.
-[Google OAuth Playground](https://developers.google.com/oauthplayground/) ·
-[Slack token scopes](https://docs.slack.dev/reference/methods/conversations.history/) ·
-[Linear API keys](https://linear.app/docs/api-and-webhooks)
-
-## Clip web pages and manage the reading inbox
-
-Use the **Clip** form in **Add** to save an article. Enter a quote or a note to record why you saved it. The **Bookmarklet** in **Add** or **Settings → Connections** can be saved to the bookmarks bar and used on a page you want to clip. It sends the page URL and selected text to the running loopback server. Its token permits clipping only and is separate from the app access token. Replace an old bookmarklet when its result window prompts you to update it. A trusted MCP client can also clip.
-
-```sh
-okb clip 'https://example.com/article' --tags research --note 'Read the section on retrieval.'
-okb index
-okb inbox
-okb inbox read references/article
-```
-
-Replace `references/article` with the ID that `okb clip` prints. Use `--quote` to save a passage or `--read` to omit the inbox tag. Marking an item read removes its `inbox` tag and preserves its content timestamp. The inbox lists tagged notes newest first. Unread items also receive a boost in the [review queue](#revisit-notes-with-the-review-queue).
-
-A clip saves a Markdown reference with the normalized URL and any title, byline, and publication date the page supplies. Re-clipping a known URL reuses its note and appends any quote or comment under **Highlights**. URL comparison ignores fragments and configured tracking parameters. Clip follows checked HTTP or HTTPS redirects within response-size and time limits. A clip updates an existing search index.
-
-**Suggest tags with AI using public tags** shares the article title, description, and a short excerpt with your configured chat model. Vocabulary comes from public notes. In the terminal, opt in with `--auto-tag`. The lean retrieval profile disables suggestions. In `config.json`, `clip.maxBodyBytes` controls the extracted text cap, `clip.defaultTags` supplies default tags, and `clip.stripParams` adds query parameters to remove. Set **Local server port** before choosing **Update bookmarklet** if your server uses a custom port. Run `okb bookmarklet` to print the bookmarklet from the terminal.
-
-## Revisit notes with the review queue
-
-The local queue shows notes worth another look and explains each recommendation. Open **Review** or preview the queue on the Knowledge home. Build the brain’s search index first.
-
-```sh
-okb review
-okb review done notes/spaced-repetition
-okb review snooze notes/evergreen-notes --days 7
-```
-
-`done` and `snooze` accept a concept ID or a one-based position in the current queue. Use IDs when working from a saved queue so later ranking changes do not change your target.
-
-The queue is computed on demand from the index and graph. It works offline. The default queue shows up to five concepts and skips deprecated notes, active snoozes, and notes reviewed within the past 30 days. Ties go to the older content timestamp and then to concept ID.
-
-| Signal | When it is added | Default weight |
-| --- | --- | --- |
-| Content age | Days since the last content change, scaled up to a year | 1.0 |
-| Orphan | No resolved links or backlinks | 2.0 |
-| Stale hub | At least three backlinks and more than 90 days since the last change | 1.5 |
-| Recent neighbor | A linked neighbor changed within seven days and the note is over 30 days old | 1.0 |
-| Inbox | The note carries the `inbox` tag | 1.5 |
-| Anniversary | Within one day of a 365-day multiple since the last content change | 0.5 |
-| Expired | `stale_after` has passed | 2.0 |
-| Draft | `status` is `draft` | 1.0 |
-
-Change queue size, cooldown, or signal weights under `review` in `config.json`. `okb review --limit 10` changes the size for one call. `okb review --garnish` optionally asks the configured model to connect items to recently changed notes. The `lean` profile disables that extra. Use `okb jobs --only review` to include the queue in a maintenance report, or the [daily-note skill](../skills/daily-note/SKILL.md) to include it in a journal note.
-
-### What survives a rebuild
-
-Marking a concept reviewed adds a `verified` event with the current actor and time to its frontmatter. The note body and content change timestamp stay as they were. The cooldown uses the latest human verification, with a fallback to the legacy `last_reviewed` key. Verification stays with the Markdown. Snoozes are local index state and `okb rebuild` clears them.
+**Enrichment** allows model-driven reads and writes. Limit web access with
+comma-separated hosts and allowed or denied path prefixes. Denials win,
+including on redirects. `okb enrich --no-web` disables web fetching while
+still using the configured chat provider.
 
 ## Open and share a brain
 
-```bash
-okb serve --open
-okb export-viz
-okb export-graph --json > graph.json
-```
+Use **Settings → Exports** to create a snapshot. Each export omits private
+notes unless you explicitly include them. Review retained links, copied
+excerpts and source metadata before sharing.
 
-The local app can browse, search, and edit conversation drafts in its selected bundle. **Settings → Exports → Export viz.html** omits private drafts by default. To embed them in the HTML, explicitly select **Include private drafts in graph export** and confirm. The CLI equivalent is `okb export-viz --include-private`. Select **Embed app fonts in graph export** or pass `--fonts` to include the static viewer’s typefaces for offline viewing.
+| Output | CLI | Contents |
+| --- | --- | --- |
+| Offline graph viewer | `okb export-viz` | `viz.html` in the brain. Add `--fonts` to embed the app typefaces. |
+| Graph JSON | `okb export-graph --json > ../graph.json` | Nodes and edges, including body text, tags, status, trust and sources. A read-only brain can export its shared graph. |
+| [Markdown](#export-notes-to-markdown-or-obsidian) | `okb export-markdown /absolute/path/to/new-vault` | Note folders, YAML and relative links between exported notes |
 
-To use the graph in another tool, open **Settings → Exports → Graph JSON export** in the Mac or web app and choose **Export graph JSON**. The file holds the same `nodes` and `edges` as `okb graph-data --json`, including each note's Markdown body, tags, status, trust, and sources. The Mac app opens a save panel for `okbrain-graph.json`, and a browser saves it with its other downloads. Private drafts are left out by default. To include them, select **Include private drafts in graph JSON** and confirm that export. The complete file is named `okbrain-graph-private.json`. A read-only brain can export its shared notes. The CLI equivalent is `okb export-graph --json`, with `--include-private` for the complete graph.
-
-### Set up Git sync
-
-In the Mac or web app, open **Settings → Git sync** for a writable brain. Set the name and email Git should record on commits for this brain. Saving identity creates a local repository if needed. Choose **Sync now** to make a local commit. Enter a commit message or leave it blank to use the timestamped default.
-
-For remote sync, create an empty repository with your Git host. Add its HTTPS URL as the brain’s `origin` and review the displayed fetch and push destinations. Saving changes the local repository configuration. Choose **Sync now** to contact the host. Git can use the credential helper configured on your computer. Keep credentials out of the remote URL. If Git cannot publish to the remote, the local commit remains available for retry. [Git credentials](https://git-scm.com/docs/gitcredentials) · [Git remotes](https://git-scm.com/docs/git-remote)
-
-To switch repositories or return to local-only sync, open **Manage origin**. Enter a new HTTPS URL and choose **Preview origin change**, or choose **Preview disconnection**. Review the current fetch and push destinations and any proposed destinations, then choose **Replace origin** or **Disconnect origin**. Both actions clear the local branches’ tracking and push settings for the old origin while keeping local files, commits, and refs. The app contacts the new remote only when you choose **Sync now**. Complete or abort any active sync rebase before managing the origin. Inherited origin settings and URL rewriting rules can require changes in your Git configuration before the app can safely update the origin. [Git repository configuration](https://git-scm.com/docs/git-config)
-
-For an origin connected through Settings on GitHub.com, open **GitHub credentials**. Enter your GitHub username and a fine-grained token limited to this repository with **Contents** read and write access. okbrain saves it in your local application data and uses it for fetch and push when you choose **Sync now** or run `okb sync` directly. Saving the token makes no network request. Use **Remove GitHub credential** to clear the app’s copy. Revoke it from your GitHub account if you want to end its access on GitHub. [GitHub personal access tokens](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
-
-A saved token for the old GitHub origin becomes inactive after you switch to another repository or disconnect the origin. You can remove it separately under **GitHub credentials**.
-
-Sync keeps untracked `db_only/` files out of Git and omits private note metadata from the shared root index and log. Remote sync stops when Git history still contains a `db_only/` directory, even after its files have been deleted.
-
-If Git pauses a rebase, open the conflict in **Git sync**. For regular UTF-8 files up to 256 KiB, compare the saved local commit with the upstream version, then choose a version or edit merged text. After resolving each conflict, continue the rebase. You may also abort the rebase to restore the original branch, which discards conflict-resolution edits from that rebase. Review the result before using **Sync now** to publish it. The app refreshes the existing keyword and graph index after the rebase finishes. [Git rebase](https://git-scm.com/docs/git-rebase)
-
-### Restore a brain from GitHub
-
-On the second device, open **Settings → Brain folders → Restore from GitHub** from a writable brain. Enter a mount name, the path to an existing parent folder on this device, the GitHub repository’s HTTPS URL, and the branch. okbrain creates a new checkout inside that parent and checks it as an Open Knowledge Format bundle before adding it to your brain list.
-
-For a private repository, enter a GitHub login and a fine-grained token with **Contents** read access for that repository. To keep the token on this device, select **Save credential for future sync**. Future pushes need **Contents** write access. The checkout tracks the selected branch so you can continue in **Git sync**. [GitHub personal access tokens](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
-
-Select **Open restored brain** when the checkout is ready. The app rebuilds local keyword search and the graph from the checkout. Restore brings over the notes shared on GitHub. Keep a separate local backup of private drafts and other data that lives only on the first device.
+Use `--include-private` for a complete export. The separate `graph-data`
+operation returns **all** nodes, including private drafts.
 
 ### Export notes to Markdown or Obsidian
 
-From a writable brain, open **Settings → Exports → Markdown and Obsidian export**. Enter the absolute path to a new folder outside the brain. The new folder's parent must already exist. Choose **Export Markdown**, then use Obsidian's **Open folder as vault** or open the files in any Markdown editor.
+In a writable brain choose **Markdown and Obsidian export**. Enter an
+absolute path to a new folder outside the brain with an existing parent.
+Choose **Export Markdown** and open the folder in your editor or as an
+Obsidian vault. The export retains custom fields and omits generated
+indexes, logs, attachments and caches. Limits are 10,000 notes, 16 MiB per
+source note and 256 MiB total.
 
-The export copies the note folders and YAML frontmatter, including custom fields. Markdown body links between exported notes use relative paths. Generated indexes, logs, attachments, app caches, and private notes are omitted by default. Text and metadata already present in exported notes remain visible, including references to notes or attachments outside the export. Review the folder before sharing it.
+### Set up Git sync
 
-Select **Include private drafts in Markdown export** and confirm to include those notes. The CLI equivalent is `okb export-markdown /absolute/path/to/new-vault` with the optional `--include-private` flag. An export supports up to 10,000 notes, 16 MiB per source note, and 256 MiB total.
+1. In **Settings → Git sync**, set your commit name and email. This creates
+   a repository if necessary. **Sync now** commits locally with your message
+   or a timestamp. Inspect state with `okb sync --status`.
+2. For remote sync, add an empty repository's HTTPS URL as `origin`. Keep
+   credentials out of the URL. Review fetch and push destinations. Saving
+   configures the local repository. **Sync now** contacts the remote to
+   fetch, rebase and push. A failed push leaves the local commit for retry.
+3. Use a [Git credential helper](https://git-scm.com/docs/gitcredentials)
+   or, for a GitHub.com origin connected through Settings, **GitHub
+   credentials**. Enter a login and a [fine-grained token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
+   scoped to this repository with **Contents** read and write access.
+   Saving stores the token locally for **Sync now** and `okb sync`.
+   **Remove GitHub credential** clears the local copy. Revoke access
+   separately in GitHub.
 
-### Keep a note private
+**Private history.** Sync stops if Git tracks a private path. Remote sync
+also refuses a `db_only/` directory in Git history, even after deletion.
+Keep an independent backup of private notes.
 
-Set an explicit concept ID and select **Keep this note private** when creating a note. For an existing unpublished note, open **Edit → Note privacy → Keep note private**. The equivalents are `okb write <id> --type note --title "Title" --description "Summary" --private` and `okb keep-private <id>`. Both save `db_only: true` in the note's YAML. Notes under a `db_only/` directory remain private.
+**Conflicts.** For a paused rebase, preview each conflict in **Git sync**.
+Compare local and upstream versions. Choose a version or merge regular UTF-8
+files up to 256 KiB. Continue when all conflicts are resolved. Aborting
+restores the original branch and discards resolution edits. Check the result
+before publishing with **Sync now**.
 
-Private notes remain in local search. Git sync keeps them out of staging and records their paths only in the repository's local `info/exclude`. Generated public indexes and logs omit them. okbrain refuses to change the privacy of a note already tracked or recorded by Git, and sync stops if Git currently tracks a private path. Earlier Git history and previously shared copies remain visible to their existing recipients.
+**Change destination.** Finish or abort any rebase first. Use **Manage
+origin** to preview replacement or disconnection. Confirm the destinations.
+Both choices clear tracking and push bindings for the old origin and retain
+local files, commits and refs. A saved credential for another repository
+becomes inactive. You can remove it separately. Inherited settings or URL
+rewrites may need changes to your [Git configuration](https://git-scm.com/docs/git-config).
 
-Ask, ChatGPT previews, focused maps, embeddings, and both export workflows have an explicit private-note option. Ask and embeddings send private text only when enabled for that request. Web enrichment excludes private notes. Authorized MCP clients can still read local notes within their connected brain.
+### Restore a brain from GitHub
 
-## Run a usability session
+On another device, open **Settings → Brain folders → Restore from GitHub**
+from a writable brain. Supply a mount name, existing parent directory,
+repository HTTPS URL and branch. A private repository needs a login and
+token with **Contents** read access. If you save it for future pushes, it
+also needs write access.
 
-A usability session measures how long a first saved note takes and how often notes are found again. It is for facilitated studies, and it stays off until you start it. The [facilitator protocol](USABILITY.md) has the consent wording, the tasks, an observation sheet, and the export format.
-
-In the Mac or web app, open **Settings → Privacy and usage → Usability session** in a writable brain and choose **Start session**. The footer shows **Recording usability session** on every view while it runs, and selecting it returns to the controls. To mark a task, enter a short label such as `T3`, choose **Start task**, and end it with **End as found**, **End as not found**, or **End as abandoned**. Choose **Stop session**, then **Export JSON** to save `okbrain-usability.json`. **Clear sessions** deletes this brain's stored sessions at once.
-
-The session keeps the kind of each action, its timing, result counts, the position of an opened result, and your task labels. It never keeps note text, titles, IDs, paths, tags, search or question text, answers, or error messages. The record lives in per-user application data on this device, covers the current brain only, and is deleted 30 days after the session starts, the next time you use okbrain. Activity from MCP clients is left out, and a read-only brain cannot record.
-
-The terminal equivalents are `okb usability start`, `okb usability task start T3`, `okb usability task end T3 --outcome found`, `okb usability stop`, `okb usability export`, and `okb usability clear`. Run `okb usability` to see whether the brain is recording.
+okbrain checks the new checkout for an OKF bundle and rebuilds local
+search and graph data. Select **Open restored brain**. The checkout tracks
+the selected branch. Restore only brings back material shared on GitHub.
 
 ## Verify a local CSV computation
 
-Add an **Attested Computation** concept and place the source CSV inside the writable brain's folder. On the concept screen, open **Configure CSV computation** and save the contract. This example counts rows where the integer `year` column equals the supplied `year` parameter.
+Create an **Attested Computation** concept in a writable brain and put a
+CSV in that brain. Open **Configure CSV computation** on the note. This
+contract counts rows whose integer `year` matches a parameter.
 
 ```json
 {
@@ -346,30 +533,46 @@ Add an **Attested Computation** concept and place the source CSV inside the writ
 }
 ```
 
-Use `operation: "sum"` with a `column` for integer sums. Use whole units such as cents when decimals need exact results. The runtime accepts a UTF-8 CSV with a header, up to 256 KiB, 10,000 data rows, 32 columns, and four equality filters. Filter values can be strings, integers, or booleans. Declare a private concept for data under `db_only/`.
+Use `"operation": "sum"` and a `column` for integer sums. Use whole units
+such as cents. The local runtime accepts UTF-8 CSV with a header, up to
+256 KiB, 10,000 data rows, 32 columns and four equality filters. Parameters
+may be strings, integers or booleans. Data under `db_only/` requires a
+private computation concept.
 
-Enter the parameter values and choose **Preview computation** to review the exact contract and source text. Approve the selection, then choose **Run approved computation**. The receipt includes the result, parameter values, and hashes of the plan and source. You can copy the receipt for another review.
+1. Choose **Save CSV contract**, enter `2025` in **year (integer)** and
+   select **Preview computation**. Review the contract and exact source
+   text. Approve and select **Run approved computation**.
+2. Keep the receipt with its result, parameters and hashes. **Verify
+   receipt** recomputes from the current source and contract. Changes to
+   either or to the claimed result require a matching receipt.
+3. Separately approve **Record process verification** to save a
+   `process:okbrain-csv-aggregate-v1` event and hashes for this result.
 
-Choose **Verify receipt** to recompute against the original contract and current CSV. A change to the contract, source bytes, or claimed result requires a new matching receipt. To record a passing verification on the concept, separately approve and choose **Record process verification**. okbrain saves a `process:okbrain-csv-aggregate-v1` event and scoped receipt hashes. The event applies to the hashed inputs and result. **Settings → Maintenance → Doctor** reports syntax and conformance.
-
-The CLI equivalents are `okb computation configure`, `okb computation preview`, `okb computation run`, `okb computation verify`, and `okb computation attest`. Run requires the preview's `--approval` digest. Attest requires the verification digest and `--confirm`. The built-in CSV runtime runs locally from the Mac app, local web app, and CLI. External contracts, including the Acme examples, remain available for reference.
+Use `okb computation` with `configure`, `preview`, `run`, `verify` or `attest`.
+Run needs the preview's `--approval` digest. Attest needs the verification
+digest and `--confirm`. External contracts such as the Acme examples remain
+available for reading.
 
 ## Connect an MCP client
 
-Select the brain you want to share and open **Settings → Connections → MCP agent access**. Choose **Start MCP HTTP**, open **Connection details**, and copy the loopback URL and Authorization header into a client that supports Streamable HTTP with custom headers. The default is read-only. Enable **Allow trusted clients to write to this brain** before starting if the client should edit a writable brain.
+**Read-only access includes private notes.** A client may pass tool output
+to its model. Use a separate brain if you want to share a subset. Enable
+trusted writes only for a client that should edit a writable brain.
 
-The listener is bound to the selected brain and issues a fresh token each time it starts. Keep the token private. Choose **Stop MCP HTTP** to disconnect it. If you change the bound brain's path or remove its write permission while trusted access is active, stop and start the listener with the updated mount.
+### Streamable HTTP
+
+In **Settings → Connections → MCP agent access**, select any write access
+before choosing **Start MCP HTTP**. Copy the loopback URL and Authorization
+header from **Connection details** into your client. Keep the token private.
+The listener stays bound to the selected brain. Stop it and restart after
+changing the mount's path or write access. Each start issues a new token.
 
 ### Claude Desktop and stdio clients
 
-In okbrain, open **Settings → Connections → MCP stdio client configuration** and choose
-**Copy stdio configuration**. For a writable brain, enable **Allow this
-trusted client to write to the selected brain** before copying if the client
-needs write access. In Claude Desktop, open **Settings → Developer → Edit
-Config**, merge the server entry into the current configuration, and restart
-Claude Desktop. Use an absolute path to the installed `okb` executable when
-the client does not inherit your shell’s `PATH`. An explicit bundle path also
-works: [MCP setup guide for Claude Desktop](https://modelcontextprotocol.io/docs/develop/connect-local-servers)
+Open **Settings → Connections → MCP stdio client configuration**. Select
+write access if needed, then choose **Copy stdio configuration**. Merge
+the server entry into your [local client's configuration](https://modelcontextprotocol.io/docs/develop/connect-local-servers)
+and restart it. For a client without your shell path, use absolute paths.
 
 ```json
 {
@@ -382,4 +585,13 @@ works: [MCP setup guide for Claude Desktop](https://modelcontextprotocol.io/docs
 }
 ```
 
-Claude Desktop launches `okb mcp` locally over stdio and uses your native Claude account for the conversation. This setup uses an executable and arguments in the client configuration. The default tool access is read-only and includes private drafts in the configured bundle. Tool outputs can be shared with Claude when the connector is used. Choose a separate bundle if you only want to share a subset of notes. Direct Claude inference from `okb ask` uses `ANTHROPIC_API_KEY` and Anthropic API billing. [Claude’s local MCP guide](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop), [Anthropic’s authentication guidance](https://code.claude.com/docs/en/legal-and-compliance)
+[Claude Desktop](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop)
+launches this command as a tool server. Direct Anthropic requests from
+`okb ask` use the API route and an Anthropic key separately.
+
+## Run a usability session
+
+For facilitated studies, **Settings → Privacy and usage → Usability session**
+records local action timings, counts and task codes for one writable brain.
+See the [facilitator protocol](USABILITY.md) for consent, tasks, retention,
+export and analysis.

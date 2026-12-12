@@ -1,57 +1,94 @@
-# Packaging & release
+# Packaging and releases
 
-The compiled runtime loads `vec0.{so,dylib,dll}` from its executable directory,
-the development dependency, or the path set in `OKB_SQLITE_VEC`. The
-macOS app bundles extension-capable SQLite. If you run the standalone CLI
-with vector search on macOS, install Homebrew SQLite with `brew install sqlite`
-or set `OKB_SQLITE_LIB` to an extension-capable `libsqlite3.dylib`.
+## Build or download
 
-## macOS and editor builds
+From the repository root, run `bun install --frozen-lockfile` with Bun 1.4.3
+(the CI version) or newer.
 
-On a macOS CI job for your architecture, download the corresponding `okbrain-macos-15` or `okbrain-macos-15-intel` artifact. Unzip the app archive, move **okbrain.app** to Applications, and open it. The app includes okbrain, the Knowledge and Work workspaces, and the SQLite libraries it needs. **File → Open in Browser** uses the same running server. Download `okbrain-editor-extension` from CI and install the `.vsix` in VS Code or Cursor. [Editor setup](../integrations/vscode/README.md)
+| Target | Local command | Result |
+| --- | --- | --- |
+| CLI | `bun run build` | `bin/okb` (`okb.exe` on Windows) and the matching `vec0` library |
+| Host archive | `bun run package` | Archive and `SHA256SUMS.txt` in `dist/` using the installed sqlite-vec |
+| macOS app | `bun run package:mac --smoke` | ZIP in `dist/` for this Mac’s architecture. Requires Xcode command-line tools and a SQLite download |
+| VS Code or Cursor | `bun run package:ide` | `dist/okbrain-coding.vsix`. Use Node.js 22 and Bun |
 
-Run `bun run package:mac --smoke` on macOS with Xcode command-line tools to build and launch the app. The packager checks the upstream SQLite amalgamation hash before building the embedded library. Run `bun run package:ide` with Node.js 22 and Bun to build the VSIX.
+**Save any existing artifacts before running `bun run package`.** The
+unsigned CLI packager clears `dist/`. Its archive includes the local server,
+GUI, MCP, Pi runtime, guides, license and [import notices](OFFLINE-IMPORT-NOTICES.md).
+Keep `vec0.so`, `vec0.dylib` or `vec0.dll` beside the executable, or set
+`OKB_SQLITE_VEC` to its path. For vector search with the standalone macOS CLI,
+run `brew install sqlite` or set `OKB_SQLITE_LIB` to an extension-capable
+`libsqlite3.dylib`. The app bundles its own SQLite.
 
-The Linux browser smoke test uses the bundled app assets with outbound requests blocked and includes a 375 px keyboard workflow. After `bunx --bun playwright install --only-shell chromium`, run `bun run smoke:browser` to repeat the keyboard flow.
+The [CI workflow](../.github/workflows/ci.yml) also provides two downloads.
 
-## Release flow
+- For Apple silicon, choose `okbrain-macos-15`. For Intel, choose
+  `okbrain-macos-15-intel`. Extract the archive and move **okbrain.app** to
+  Applications. The ad hoc signature may prompt for first-launch approval
+  in **System Settings → Privacy & Security**.
+- For the [editor extension](../integrations/vscode/README.md), download
+  `okbrain-editor-extension` and install the extracted VSIX.
 
-The **Verify complete release candidate** CI job assembles and checksums the eight release assets using the same checks as the tag workflow. Mac app and editor downloads remain available from their CI packaging jobs.
+## Check a build
 
-1. Set `version` in `package.json`, commit, and check that CI passes. Tag the reviewed commit `vX.Y.Z` with the exact package version and push the tag.
-2. `.github/workflows/release.yml` cross-compiles all five targets
-   (linux-x64/arm64, darwin-x64/arm64, windows-x64) via
-   `scripts/package-release.ts`, pairs each with its platform's vec0 (pulled
-   from the npm registry at the repo's pinned sqlite-vec version), and uploads
-   `okb-<ver>-<os>-<arch>.tar.gz` / `.zip` + `SHA256SUMS.txt` to a GitHub
-   release. It also builds the macOS app on both architectures and includes the VSIX. A separate publishing job verifies the assembled checksums before creating the release.
-3. Update the manifests here from `SHA256SUMS.txt`:
-   - `homebrew/okb.rb` → copy into a tap repo (`<owner>/homebrew-okb`).
-   - `scoop/okb.json` → copy into a Scoop bucket.
+CI assembles five CLI archives (Linux and macOS on x64 and arm64, Windows
+on x64), two Mac app ZIPs and the VSIX. To reproduce the check on Linux
+with `tar`, `zip` and network access, run these commands in order.
 
-Local single-platform build: `bun run build` → `bin/okb` + `bin/vec0.*`.
+```sh
+bun run scripts/package-release.ts
+# Copy both Mac app ZIPs from the same commit into dist/ now.
+bun run package:ide
+bun run scripts/release-assets.ts assemble
+bun run scripts/release-assets.ts verify
+```
 
-Offline local package: `bun run package` (= `scripts/package-release.ts
---local`) builds this machine's archive into `dist/` using the vec0 already
-in `node_modules`. The archive includes the CLI, local API, embedded GUI,
-MCP server, SQLite extension, README, license, and the personal and coding
-guides. The Pi runtime is bundled. ChatGPT plan usage and hosted coding
-providers require network access when invoked.
+The [asset checker](../scripts/release-assets.ts) requires exactly those
+eight files and the checksum manifest. For an individual download, compare
+the matching line in `SHA256SUMS.txt` with `sha256sum FILE` on Linux,
+`shasum -a 256 FILE` on macOS or `Get-FileHash FILE -Algorithm SHA256` in
+PowerShell. The current [tag workflow](../.github/workflows/release.yml)
+checks hashes and publishes directly when a pushed tag matches the version
+in `package.json` with a leading `v`. The manifest is unsigned.
 
-Run local packaging commands with Bun 1.4.3 or newer. CI, release, and the
-coding worker build pin Bun 1.4.3. A floating `latest` previously broke Windows CI (B6).
+## Before tagging v0.1.0
 
-## Signing and notarization
+The [release plan](../ROADMAP.md#v010-release) calls for GitHub Releases
+only. The following work is pending.
 
-The macOS CI artifacts use ad hoc signatures and may require approval under **System Settings → Privacy & Security** when opened after download.
+1. The maintainer creates a dedicated Ed25519 key with a certification-only
+   primary key and a signing subkey. Commit the armored public key as
+   `packaging/okbrain-release-key.asc` and pin its primary fingerprint.
+2. Protect the `release` environment with maintainer review and allow
+   `main` and `v*` tags. Put only the armored **signing subkey** export
+   and passphrase in `OKB_RELEASE_GPG_PRIVATE_KEY` and
+   `OKB_RELEASE_GPG_PASSPHRASE`. Keep secret material out of logs and Git.
+3. Add detached signing of `SHA256SUMS.txt` as `SHA256SUMS.txt.asc`, verify
+   it against the pinned primary fingerprint before publishing, and add
+   GitHub build attestations for each asset. Test tampering, wrong keys and
+   expired or revoked signatures.
+4. Add a signed dry run from `main` that publishes nothing. Verify the
+   downloaded signature and checksums before the maintainer tags the
+   reviewed commit. Document how to verify each published asset.
 
-For a distribution build, install the organization's **Developer ID Application** certificate and its private key in the macOS build user's Keychain. Create a notarytool profile using Apple's credential setup. Set `OKB_MAC_SIGN_IDENTITY` to the full certificate name or fingerprint and `OKB_MAC_NOTARY_PROFILE` to the existing profile name. Both values select credentials already in Keychain. [Developer ID signing](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac) · [Notarytool setup](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+## Optional native signing
 
-Run `bun run package:mac --sign --smoke` on each supported Mac architecture. The command signs the bundled libraries and runtime before signing the app. The smoke test opens the app, indexes a temporary brain, loads sqlite-vec, and opens the Work workspace locally. It then saves the graph JSON export through the app's own save handling and reads the files back: the default export must leave a private draft out, and the complete export must follow the in-app approval. The packager submits a temporary ZIP to Apple, waits for acceptance, and validates the stapled ticket before writing `dist/okbrain-<version>-macos-<arch>-notarized.zip`. Check the extracted app on a Mac outside the signing environment before publishing it. [Stapling and distribution](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow#Staple-the-ticket-to-your-distribution)
+Native publisher signing requires separate credentials. These local builds
+are outside the current tag workflow.
 
-To build a signed Windows archive, install the Windows SDK and open a shell with `signtool.exe` on `PATH`. The signing certificate and its accessible private key must be in the build user's **Personal** certificate store. Set `OKB_WINDOWS_SIGN_THUMBPRINT` to the certificate's 40-digit hexadecimal thumbprint and `OKB_WINDOWS_TIMESTAMP_URL` to your publisher's HTTPS RFC 3161 timestamp endpoint. Run `bun run package --sign` on Windows x64. SignTool signs and timestamp-verifies both `okb.exe` and `vec0.dll` before the packager writes `dist/okb-<version>-windows-x64-signed.zip` and `dist/SHA256SUMS-windows-signed.txt`. [Microsoft SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)
+**macOS.** Install the Developer ID Application identity in the build
+user’s Keychain and configure a notarytool profile. Set `OKB_MAC_SIGN_IDENTITY`
+and `OKB_MAC_NOTARY_PROFILE`, then run `bun run package:mac --sign --smoke`
+on each architecture. The packager signs the libraries, executable and app,
+runs the smoke test, submits the app to Apple, and checks the stapled ticket.
+Test the `-notarized.zip` on another Mac.
+[Apple signing](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac)
+and [notarization](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
 
-The tag workflow produces ad hoc macOS app bundles and unsigned standalone CLI archives. Publishing signed and notarized artifacts requires authorized native signing hosts and publisher credentials.
-
-- **Linux**: convention is checksums + (optionally) a detached GPG signature
-  of `SHA256SUMS.txt`.
+**Windows x64.** Install the Windows SDK with `signtool.exe` on `PATH`.
+The build user needs the certificate in the Personal store and access to
+its private key. Set `OKB_WINDOWS_SIGN_THUMBPRINT` to its 40 hexadecimal
+digits and `OKB_WINDOWS_TIMESTAMP_URL` to the publisher’s HTTPS RFC 3161
+endpoint. Run `bun run package --sign` to sign and verify `okb.exe` and
+`vec0.dll`, then create the `-signed.zip` and `SHA256SUMS-windows-signed.txt`.
+[Microsoft SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)

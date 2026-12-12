@@ -1,4 +1,4 @@
-/* On-demand asset loader for okbrain route groups (docs/plans/2026-12-04-interface.md §9).
+/* On-demand asset loader for okbrain route groups.
    Injects each group's scripts and stylesheets once, preserving order and letting
    failed loads retry cleanly. Classic script, zero dependencies. */
 ((()=>{

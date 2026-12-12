@@ -1,4 +1,4 @@
-/* Lazy-loaded Work "More" right-pane views (docs/plans/2026-12-04-interface.md §4.5, §6.2). */
+/* Lazy-loaded Work "More" right-pane views. */
 ((()=>{
 'use strict';
 function _el(t,o){var n=document.createElement(t);if(o)for(var k in o){if(k==='_a')o[k].forEach(p=>n.setAttribute(p[0],p[1]));else n[k]=o[k];}return n;}
