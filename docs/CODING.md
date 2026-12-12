@@ -85,6 +85,18 @@ okb code agent approve --workspace ./my-project --session fix-the-flaky-date-tes
   --approval 9c1e0b7a2d4f6e81 --decision allow-once
 ```
 
+After `map_search` identifies locations, the agent can use `read_ranges` to
+read up to 16 ranges in one call from the isolated copy. Lines start at 1 and
+include both ends. Overlaps merge. Each call rechecks the files and skips
+unchanged ranges still visible in the conversation. The response is limited
+to 512 lines and 12 KiB. Use `read` for a fresh copy or files over 2 MiB.
+
+Checks return output at completion. Above 4 KiB the agent receives failure
+excerpts when available, the output tail and a path to the full local log.
+The agent can reopen that log with `read`. Logs may contain sensitive test
+data. They live in the session's private temporary folder and are removed
+when you delete the session.
+
 File tools resolve paths inside permitted folders and reject escapes,
 Git metadata, credentials, dependencies and other excluded paths. Commands
 run with a private home and temporary directory, limited environment and no
@@ -346,7 +358,24 @@ Review the scope, links between packages, excerpts, map, facts, model,
 reasoning, fallbacks and provider preferences for each work order.
 `--workers auto` uses one worker unless substantial evidence spans at least
 two areas and a single selection runs out of space. Request 2–4 workers
-when the evidence supports them. `--context-tokens` applies to each worker.
+when the evidence supports them. The planner reduces the count if the
+budget cannot fit source for each order.
+
+**One input budget covers the task.** In an orchestrated request,
+`--context-tokens` sets a shared limit of 1–16,384 estimated input tokens.
+The default is 4,096. Use the same value for preview and send. A change to
+the split or the model settings invalidates the approval.
+
+- Multiple workers reserve a quarter for possible synthesis. With fallback
+  models configured for workers, one equal share of the remainder goes to
+  retries. Otherwise the planner leaves 10% of the remainder for recovery.
+- The workers split the rest. For example, two workers at the default limit
+  with no fallback get 1,383 and 1,382 tokens, with 307 for retries and
+  1,024 for synthesis. Unused allowances become available after each first
+  call. One worker cannot use another's pending reservation.
+- Pi estimates each outbound message, including instructions, tool definitions
+  and follow-up results. The provider can count tokens differently. Output
+  and actual charges appear separately in [usage](#inspect-context-and-usage).
 
 ```sh
 okb code run --workspace ./my-monorepo --session invoices --request-id inv-1 \
@@ -355,13 +384,20 @@ okb code run --workspace ./my-monorepo --session invoices --request-id inv-1 \
 ```
 
 Approval covers all planned calls. Each worker gets a private conversation
-with its own approved source and no parent history. One call combines multiple
-reports. If it fails, inspect the original reports. Check overlapping or
-out-of-scope changes before applying anything.
+with its own approved source and no parent history. Independent reports are
+joined locally. A cross-package import, a dependency reported under **Needed
+from other scopes**, overlapping patches or an out-of-scope change can
+trigger the approved synthesis model. It receives up to 6,000 characters
+per report to summarize dependencies and flag conflicts. Review the original
+reports and reconcile any conflicts yourself.
 
-Work orders and synthesis use IDs derived from the request ID. Recovery
-reuses the saved plan and completed orders. Cancelling stops outstanding
-orders. Follow-ups omit these separate conversations.
+Each dispatch, including a fallback or a replay after interruption, draws
+from the saved balance. If a call would exceed the available amount, it
+stops before sending. The receipt shows spent estimates and blocked calls.
+Keep the completed reports. To continue with more budget, preview and
+approve a new request with a new ID. Retrying the original ID reuses its
+saved plan, balance and results. Cancelling stops outstanding orders.
+Follow-ups omit the workers' conversations.
 
 ### Choose models by role
 
@@ -401,123 +437,146 @@ See [OpenRouter provider selection](https://openrouter.ai/docs/guides/routing/pr
 
 ### Measure the repository map
 
-`bun run scripts/benchmark-coding-atlas.ts` generates TypeScript monorepos of increasing size and reports import time, the time and size of one request's selection, and whether the selection holds each task's evidence. `--scales 400,4000,20000` sets the background file counts, `--budget` the token budget, and `--json` prints the full result. It is local and deterministic and calls no model.
+From the okbrain checkout, run the generated TypeScript monorepo benchmark.
+It calls no model by default. The six tasks cover identifiers, cross-package
+contracts, ambiguous names, natural language, tests and a paraphrase.
+The numbers below use Linux x64, Bun 1.4.3, seven timed Atlas selections
+per task and a 2,000-token excerpt budget. Timings depend on system load.
 
-The fixture has eleven packages and six tasks with known evidence. It
-covers an exact declaration, a cross-package contract, a function shared by
-two apps, a natural-language search, a function and its tests, and a request
-whose wording shares no terms with the relevant code. The following local
-run used macOS arm64 and Bun 1.4.3 with
-`--scales 400,4000,20000,100000`. Other verification jobs were active, so
-these timings describe this run and are sensitive to system load.
+```sh
+bun run scripts/benchmark-coding-atlas.ts --scales 400,4000,20000,100000 --budget 2000 --json
+```
 
-| Files | Units | Full import | Import with nothing changed | Import after 10 edits | On disk |
+| Files | Units | Full import | Unchanged | Ten edits | Disk |
 |---:|---:|---:|---:|---:|---:|
-| 435 | 1,239 | 0.33 s | 74.3 ms | 120.1 ms | 2.2 MB |
-| 4,035 | 12,039 | 3.54 s | 239.5 ms | 263.8 ms | 18.2 MB |
-| 20,035 | 60,039 | 7.97 s | 993.6 ms | 668.3 ms | 89.9 MB |
-| 100,035 | 300,039 | 129.17 s | 5.73 s | 7.19 s | 452 MB |
+| 435 | 1,239 | 0.69 s | 117 ms | 141 ms | 2.3 MB |
+| 4,035 | 12,039 | 3.57 s | 608 ms | 748 ms | 18.8 MB |
+| 20,035 | 60,039 | 27.72 s | 2.07 s | 2.03 s | 93.2 MB |
+| 100,035 | 300,039 | 75.20 s | 4.43 s | 5.52 s | 470.9 MB |
 
-The map stays within the 2,000-token budget at every size. The lexical
-preview uses the entire workspace as its scope and scans up to 256 files.
-
-| Files | Map p50 / p95 | Map tokens, mean / max | Map evidence recall | Lexical preview p50 | Lexical evidence recall |
+| Files | Atlas p50 / p95 | Mean / max tokens | Evidence recall | Lexical p50 | Lexical recall |
 |---:|---:|---:|---:|---:|---:|
-| 435 | 35.3 / 46.8 ms | 791 / 1,712 | 83% | 63.4 ms | 100% |
-| 4,035 | 36.3 / 47.8 ms | 785 / 1,712 | 83% | 64.5 ms | 42% |
-| 20,035 | 43.4 / 52.6 ms | 829 / 1,712 | 83% | 84.4 ms | 42% |
-| 100,035 | 178.8 / 297.6 ms | 918 / 1,712 | 83% | 191.1 ms | 17% |
+| 435 | 14.6 / 29.7 ms | 791 / 1,712 | 83% | 59.4 ms | 100% |
+| 4,035 | 34.1 / 76.5 ms | 785 / 1,712 | 83% | 91.8 ms | 42% |
+| 20,035 | 69.8 / 181.6 ms | 829 / 1,712 | 83% | 229.9 ms | 42% |
+| 100,035 | 136.9 / 209.4 ms | 918 / 1,712 | 83% | 168.8 ms | 17% |
 
-The map finds all the evidence for five of six tasks at every size. The share
-of selected files containing task evidence goes from 54.2% at 435 files to
-41.4% at 100,035 files. The lexical preview goes from 37.6% to 2.4%. This
-measure counts linked files without labeled evidence as other context.
+Atlas found all evidence for five tasks at every size. The lexical preview
+scanned up to 256 files. Atlas initially missed the connection between
+“refund” and `reverseSettledCharge`. After two accepted reviews it found the
+function for a reworded query and retained the other five matches.
 
-The map initially misses the task whose wording shares no terms with the
-answer. After two accepted reviews using the relevant file, a differently
-worded third request finds it at every size. The other five tasks retain full
-recall. Recording a review takes 14.6 to 125.5 ms in this run.
+#### Try local embeddings on weak matches
 
-These measurements cover source selection on a generated fixture. Use
-[independent evaluation](#evaluate-provider-runs-with-independent-review)
-with **Repository map** as the source to measure reviewed outcomes on your
-repository.
+To run the experiment, start a local OpenAI-compatible embeddings server
+at `http://127.0.0.1:11434/v1/embeddings`. Supply the model ID it serves.
+The script sends generated declaration names, parameters, comment text
+and weak queries to that local service. Ordinary app imports and searches
+use no embedding service.
+
+```sh
+bun run scripts/benchmark-coding-atlas.ts --scales 400,4000 --budget 2000 \
+  --semantic-model all-MiniLM-L6-v2 --semantic-port 11434 --json
+```
+
+Atlas caches vectors by model ID and content hash. Change the ID when you
+change the encoder. If the best ordinary evidence score is below 0.4,
+up to four hits with cosine similarity of at least 0.25 compete for the
+same excerpt budget. Scope, exclusions and Git tracking still apply.
+
+In a separate paired run, local `all-MiniLM-L6-v2` (quantized AVX2 ONNX,
+mean pooling) recovered the sixth task before any reviews. Only the refund
+query used the fallback. Both variants peaked at 1,712 tokens.
+
+| Files | Initial vectors | Import with model | Mean tokens, default → local | p95, default → local |
+|---:|---:|---:|---:|---:|
+| 435 | 1,212 | 8.61 s | 791 → 931 | 27.5 → 44.8 ms |
+| 4,035 | 12,012 | 88.23 s | 785 → 927 | 45.9 → 281.8 ms |
+
+Unchanged imports embedded zero units. Ten new declarations required ten
+embeddings. The increase in mean tokens and latency keeps this experimental.
 
 ### Measure repository previews on Vite
 
 Use **More → Evaluation → Source retrieval benchmark** on a registered clean
 checkout of [Vite v7.0.0](https://github.com/vitejs/vite/tree/b85f32275b443bf6b647572a9209f1e078b5b4dd).
-To download the pinned revision, choose **Prepare pinned Vite benchmark
-checkout** and register the resulting directory with access to
-`packages,docs,playground`. The benchmark verifies the commit and evidence,
-creates no coding requests and executes no project scripts.
+Choose **Prepare Vite benchmark checkout** to download it. Register the
+directory with access to `packages,docs,playground`. The benchmark checks
+the commit and evidence, runs no project scripts and makes no model calls.
 
-From this repository, run the default package study or narrow the scope.
-Add `--workspace /path/to/vite` to reuse a clean checkout.
+From the okbrain checkout, the following commands download the pinned
+revision unless you add `--workspace /path/to/vite`. Use `--token-budget`
+to override a study's default.
 
 ```sh
 bun run scripts/benchmark-coding-vite.ts
-bun run scripts/benchmark-coding-vite.ts --narrow --token-budget 12288
+bun run scripts/benchmark-coding-vite.ts --narrow
 ```
 
-Six cases cover dynamic imports, scaffolding, legacy builds, HMR, split CSS
-and dependency scans. File recall counts expected paths. Evidence recall
-requires the labeled text. Explicit files are a reference with advance
-knowledge. Indexed profiles can miss documentation and tests in shared
-folders without a direct import.
+The six tasks cover dynamic imports, scaffolding, legacy builds, HMR, split
+CSS and dependency scans. Eight repetitions per case give 48 previews and
+120 evidence targets per row. File recall requires the right path. Evidence
+recall requires the labeled text. Explicit files use known evidence paths.
+Indexed uses project profiles. Atlas builds a fresh temporary map with no
+Git history or project learning. Its size includes map lines and facts.
 
-The first baseline run used Linux x64, Bun 1.3.14, an Intel i7-1260P, and eight repetitions per task. Each row summarizes 48 previews with 120 expected evidence targets.
-
-| Settings | Strategy | File recall | Evidence recall | p50 / p95 preview | Mean context |
+| Scope and limit | Strategy | File recall | Evidence recall | p50 / p95 | Mean context |
 |---|---|---:|---:|---:|---:|
-| Package, 4,096 tokens | Explicit known files | 100% | 100% | 0.65 / 1.58 ms | 31.1 KB |
-| Package, 4,096 tokens | Lexical | 66.7% | 33.3% | 242.02 / 277.02 ms | 8.2 KB |
-| Package, 4,096 tokens | Indexed | 66.7% | 20.0% | 295.97 / 336.82 ms | 7.8 KB |
-| Subsystem, 12,288 tokens | Explicit known files | 100% | 100% | 0.56 / 1.54 ms | 31.1 KB |
-| Subsystem, 12,288 tokens | Lexical | 100% | 60.0% | 60.01 / 108.13 ms | 11.5 KB |
-| Subsystem, 12,288 tokens | Indexed | 66.7% | 20.0% | 30.43 / 87.92 ms | 8.0 KB |
+| Package, 4,096 | Known files | 100% | 100% | 0.92 / 7.89 ms | 31.1 kB |
+| Package, 4,096 | Lexical | 66.7% | 33.3% | 169.29 / 379.49 ms | 8.2 kB |
+| Package, 4,096 | Indexed | 66.7% | 53.3% | 213.95 / 340.12 ms | 8.1 kB |
+| Package, 4,096 | Atlas | 73.3% | 60.0% | 60.62 / 164.76 ms | 6.3 kB |
+| Subsystem, 12,288 | Known files | 100% | 100% | 0.94 / 4.10 ms | 31.1 kB |
+| Subsystem, 12,288 | Lexical | 100% | 60.0% | 48.11 / 85.61 ms | 11.5 kB |
+| Subsystem, 12,288 | Indexed | 66.7% | 53.3% | 35.85 / 110.55 ms | 8.0 kB |
+| Subsystem, 12,288 | Atlas | 86.7% | 80.0% | 30.14 / 63.42 ms | 12.5 kB |
 
-After a ranking update, indexed evidence recall rose from 24 to 64 of 120
-targets in both studies with unchanged file recall.
-
-| Settings | Strategy | Evidence recall | p50 / p95 preview | Mean context |
-|---|---|---:|---:|---:|
-| Package, 4,096 tokens | Lexical | 33.3% | 249.14 / 300.95 ms | 8.2 KB |
-| Package, 4,096 tokens | Updated indexed | 53.3% | 312.92 / 387.94 ms | 8.1 KB |
-| Subsystem, 12,288 tokens | Lexical | 60.0% | 55.35 / 109.85 ms | 11.5 KB |
-| Subsystem, 12,288 tokens | Updated indexed | 53.3% | 34.18 / 86.69 ms | 8.0 KB |
-
-For a local comparison on a generated 1,024-file repository, run
-`bun run scripts/benchmark-coding-context.ts`. Its citation acceptance and
-Pi usage are simulated. Copy benchmark JSON to preserve per-case results.
+This run used Linux x64, Bun 1.4.3 and an Intel i7-1260P. Separate Atlas
+imports took 2.38 s for 618 files and 1.14 s for 252 files. Both scope and
+budget change between studies. Compare strategies within a study. These
+figures measure retrieval only.
 
 ### Evaluate provider runs with independent review
 
-1. Fix the revision, task, provider, model and expected citations, such as
-   `src/client.ts:12-18`. Use a fresh session per trial and record cache reuse.
-2. In the team request form, enable **Independent evaluation** before
-   previewing. Enter the series, task ID and expected citations, then choose
-   the source strategy. The provider sees the ordinary approved input.
-3. Preview and approve. A different authenticated project member opens
-   **Evaluation results → Ready to review**, compares the saved answer to
-   the admitted source and verifies each citation. Acceptance requires all
-   expected citations. This decision does not authorize a patch.
-4. Export the aggregate JSON. Compare preview p50/p95, verified citations,
-   approved bytes and provider input, output and cache counters. Tokens per
-   acceptance include reviewed rejections and require complete recorded usage
-   for the reviewed group. Check failures and unrecorded attempts separately.
-   Fixture providers are reported separately. Session deletion removes its
-   evaluation records.
+1. Pick real cross-package fixes. Freeze the revision, task, evidence,
+   tests, provider, model and reasoning level. Disable routing changes.
+   Compare a baseline with one change at a time. Use a fresh session and
+   request ID per attempt. Repeat under cold and warm cache conditions and
+   alternate the order to reduce timing bias.
+2. In the team request form, enable **Independent evaluation**. Enter a
+   series, task ID and expected citations such as `src/client.ts:12-18`.
+   Choose a source strategy and approve the preview. Use distinct series
+   for different settings. The provider sees the ordinary approved input.
+3. [Record checks](#record-checks-on-a-completed-request). A different
+   authenticated member opens **Evaluation results → Ready to review**,
+   compares the answer to the saved source and verifies each citation.
+   Acceptance requires all expected citations. Applying a patch needs
+   separate approval.
+4. Choose **Copy metrics as JSON**. Compare observed cache reads under
+   `byCache.noReads` and `byCache.reused`. A fresh session alone cannot
+   guarantee a cache miss. `unknown` keeps unmeasured attempts visible.
+   Input, output, cache reads and cache writes have separate token and
+   dollar totals. Pi estimates prices from model data. Check invoices
+   before drawing conclusions about billed savings.
+5. Tokens and dollars per accepted result divide totals across all settled
+   attempts, including failures and rejections, by independent acceptances.
+   Missing usage or prices make the corresponding totals and ratios
+   unavailable. Acceptance rate uses reviewed attempts. Check pass rate
+   excludes skipped checks. Reports separate injected providers and cover
+   the latest 200 attempts. Export before deletion or truncation.
+
+Adopt a change for cost savings only when both ratios fall without reducing
+evidence recall, check pass rate or independent acceptance. Live paired
+trials still need an approved provider and an independent reviewer.
 
 ### Load a pinned Vite benchmark case
 
 In **Independent evaluation → Pinned Vite benchmark**, select a study, case
-and strategy. **Use pinned case** fills a fresh session with the published
-task, target citations and recipe. Preview and approve as usual. The server
-checks the pinned commit and clean tracked files at preview and send.
-**Use evaluation case** on a finished attempt repeats the same rubric with a
-fresh session and request ID. Live trials require provider credentials and
-an independent reviewer.
+and strategy. Choose explicit files, lexical, indexed or Atlas. Import the
+project map first for Atlas. **Use pinned case** loads the published task,
+citations and settings. The server checks the clean revision at preview
+and send. **Use evaluation case** repeats a rubric with a fresh session and
+request ID. Use a separate series for custom orchestrated fixes.
 
 ## Resume or follow up
 
@@ -534,8 +593,9 @@ For a follow-up or an unanswered result, supply a fresh ID and prompt. Change
 sessions to change workspace, provider or model.
 
 With `--json`, `done` includes `text`, `stopReason` and `usage`. An
-`unanswered` result includes `reason` and exits with code 1. A saved
-`repositoryContext` identifies the selection. Errors go to stderr.
+`unanswered` result includes `reason`, carries `usage` when recorded and
+exits with code 1. A saved `repositoryContext` identifies the selection.
+Errors go to stderr.
 
 ### Start fresh context
 
@@ -559,16 +619,17 @@ okb code status --workspace ./my-project --session auth-review --request-id auth
 ```
 
 This reads the transcript locally. Estimated context describes capacity.
-Manual requests allow up to 32,768 estimated input tokens and 8,192 output
-tokens, reduced for smaller model windows. Provider usage counts input,
+Each manual call allows up to 32,768 estimated input tokens and 8,192 output
+tokens, reduced for smaller model windows. An orchestrated task also has a
+[shared input limit](#split-a-task-across-packages). Provider usage counts input,
 output (including reasoning) and cache tokens. Session totals include main
 and child conversations and failed attempts when Pi recorded usage. An
 interruption may leave charges unrecorded.
 
 **Copy run report** in the editor or team inspector copies IDs, model,
-status, review, context estimates, usage and source references. Task text,
-answers and source contents remain in the inspector. Review paths and IDs
-before sharing a report.
+status, review, context estimates, orchestration budget, usage and source
+references. Task text, answers and source contents remain in the inspector.
+Review paths and IDs before sharing a report.
 
 ## Give a team member access
 

@@ -31,12 +31,19 @@ Open VSX are candidates for 1.0.
 
 ## Coding evaluation and deployment
 
-- [ ] Compare Atlas with lexical and indexed previews on pinned Vite cases.
-      Measure recall and latency across languages on representative
+The [pinned Vite comparison](docs/CODING.md#measure-repository-previews-on-vite)
+now covers Atlas. The [embedding experiment](docs/CODING.md#try-local-embeddings-on-weak-matches)
+improved synthetic recall at a cost in tokens and latency.
+
+- [ ] Run paired cross-package fixes with the same model under cold and warm
+      cache conditions. Compare the shared budget, batched reads and local
+      embeddings separately. Require lower tokens and dollars per accepted
+      fix without a drop in evidence recall, check pass rate or independent
+      acceptance before claiming savings.
+- [ ] Measure recall and latency across languages on representative
       monorepos before choosing additional parsers.
-- [ ] Evaluate repository maps, orchestration and model routing on live
-      projects, including OpenRouter. Track tokens per accepted result and
-      how often a routed choice beats its fixed baseline.
+- [ ] Compare each routed choice against its fixed baseline on live
+      projects, including OpenRouter.
 - [ ] Verify failure recovery, access, egress, worker isolation, retention
       and backups on the intended deployment host.
 - [ ] Add map and plan submission to the editor extension. The app and CLI

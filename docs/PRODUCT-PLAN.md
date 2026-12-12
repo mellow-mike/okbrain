@@ -28,7 +28,8 @@ See the [personal guide](PERSONAL.md) for capture, import, review and sharing.
   recover a session without repeating side effects.
 - **Keep context reviewable.** Bound repository selection, read current
   source in the permitted copy, and retain explicit source previews for
-  team, editor and MCP users. Keep the map rebuildable. Measure the effects of
+  team, editor and MCP users. Keep the map rebuildable. Give orchestrated
+  work a single input budget and reserve enough for recovery. Measure
   learned facts and routing against a fixed baseline.
 - **Make review decisive.** Show the actual diff and checks, preserve
   disagreements between workers, and require separate decisions for applying

@@ -37,6 +37,8 @@ static viewer and R30 the live app.
 | R28 | Coding repository map | [Memorilla: Latent Semantic Memory for LLMs](https://arxiv.org/html/2610.21375v3) |
 | R29 | Coding model routing | [OpenRouter provider selection](https://openrouter.ai/docs/guides/routing/provider-selection.md), [current API key](https://openrouter.ai/docs/api/api-reference/api-keys/get-current-api-key.md), and Pi AI 1.0.0's bundled OpenRouter provider and model catalog (`@earendil-works/pi-ai/providers/openrouter`) |
 | R30 | Live Knowledge and Work workspaces | Maintainer’s Enterprise Coding Agent Figma export |
+| R31 | Task budgets and batched reads | [Indent spending limits](https://indent.com/changelog/2026-11-17), [Code Mode](https://indent.com/blog/code-mode), [tool ranking](https://indent.com/blog/how-we-built-code-mode) and [Augment’s Pi harness](https://www.augmentcode.com/blog/auggie-cli-harness-rebuild-53-percent-cheaper) |
+| R32 | Local indexing and context costs | [Cursor indexing](https://cursor.com/blog/secure-codebase-indexing), [stable prompt prefixes](https://developers.openai.com/api/docs/guides/keep-prefix-unchanged) and [retrieval cost study](https://arxiv.org/abs/2611.22238) |
 
 ## Research references
 

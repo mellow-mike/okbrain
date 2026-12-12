@@ -111,6 +111,9 @@ from a commit in a separate [worktree](src/core/coding/agent/worktree.ts)
 under application data. [File tools](src/core/coding/agent/tools.ts) use a
 [confined environment](src/core/coding/agent/confined-env.ts) to canonicalize
 paths and exclude sensitive files. Scope every tool to the calling worker.
+[Range reads](src/core/coding/agent/read-ranges.ts) merge overlapping lines
+and compare current bytes to results in active context. [Check output](src/core/coding/agent/check-output.ts)
+keeps short failure excerpts in the transcript and full logs in session storage.
 
 [Command policy](src/core/coding/agent/policy.ts) checks each command before
 execution. A saved answer for that call takes precedence over later project
@@ -133,12 +136,19 @@ restart. Interrupted commands and edits must surface without rerunning.
 3. The [planner](src/core/coding/orchestrator.ts) selects work orders locally.
    [Routing](src/core/coding/router.ts) keeps a fixed baseline beside each
    choice. Bind excerpts, facts, map lines, deferred ranges, scopes, model
-   order, reasoning and provider preferences to approval. Recovery uses saved
-   source and the approved plan. A deferred lookup can read only saved ranges.
+   order, reasoning, provider preferences and the [shared input budget](src/core/coding/task-budget.ts)
+   to approval. Reserve each dispatch in Pi Durable before calling a provider.
+   Join independent reports locally and preserve originals when summarizing
+   dependencies. Recovery uses saved source, plan and balance. A deferred
+   lookup can read only saved ranges.
 4. The [project controller](src/core/coding/project-control.ts) scopes
    credentials, worker jobs, review decisions and retention. Inspect recorded
    usage separately from estimates. [Run reports](src/core/coding/run-report.ts)
-   deliberately omit prompts, answers and source bodies.
+   deliberately omit prompts, answers and source bodies. [Evaluation](src/core/coding/evaluation.ts)
+   includes failed attempts in usage per accepted result and separates cache
+   reads, cache writes and independent decisions. The [Vite benchmark](src/core/coding/retrieval-benchmark.ts)
+   builds its own temporary Atlas map. The [local embedding experiment](src/core/coding/atlas/semantic.ts)
+   requires an explicitly supplied encoder.
 5. Review changes against the actual checkout. [Patch checks](src/core/coding/approved-patch.ts)
    and GitHub publication require separate owner approvals. Keep publishing
    credentials out of agent commands. A model response grants no permission
