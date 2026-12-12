@@ -3,7 +3,7 @@
 Use the [architecture guide](../../CONTEXT.md) for implemented behavior.
 These links identify upstream formats, platform interfaces and design inputs.
 R3 is the interchange baseline. R4 is kept read-only. R5 describes the
-static viewer and R30 the live app.
+static viewer. R30 and R33 cover the live app.
 
 | ID | Area | Source |
 | --- | --- | --- |
@@ -39,6 +39,7 @@ static viewer and R30 the live app.
 | R30 | Live Knowledge and Work workspaces | Maintainer’s Enterprise Coding Agent Figma export |
 | R31 | Task budgets and batched reads | [Indent spending limits](https://indent.com/changelog/2026-11-17), [Code Mode](https://indent.com/blog/code-mode), [tool ranking](https://indent.com/blog/how-we-built-code-mode) and [Augment’s Pi harness](https://www.augmentcode.com/blog/auggie-cli-harness-rebuild-53-percent-cheaper) |
 | R32 | Local indexing and context costs | [Cursor indexing](https://cursor.com/blog/secure-codebase-indexing), [stable prompt prefixes](https://developers.openai.com/api/docs/guides/keep-prefix-unchanged) and [retrieval cost study](https://arxiv.org/abs/2611.22238) |
+| R33 | [Interface review](../interface/README.md) | [Bear search](https://bear.app/faq/how-to-search-notes-in-bear/), [Linear search](https://linear.app/docs/search), [Obsidian graph](https://obsidian.md/help/plugins/graph), [GitHub file review](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/reviewing-proposed-changes-in-a-pull-request) and [W3C modal dialogs](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/) |
 
 ## Research references
 

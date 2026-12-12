@@ -6,11 +6,12 @@ milestones, bug reports and measurements.
 
 ## Current focus
 
-The app has a shared shell and setup flow, portable Knowledge bundles,
-and a local Work agent with isolated edits and human review. The
-[usability protocol](docs/USABILITY.md) and opt-in recording are available.
-Use the [personal](docs/PERSONAL.md) and [coding](docs/CODING.md) guides to
-exercise those workflows.
+The [interface review](docs/interface/README.md) covers local setup, capture,
+finding a note again and reviewing an isolated coding session. Use the
+[usability protocol](docs/USABILITY.md) and opt-in recording to check first
+save, return to a filtered list and understanding of each approval. The
+[personal](docs/PERSONAL.md) and [coding](docs/CODING.md) guides describe
+each workflow.
 
 ## v0.1.0 release
 
