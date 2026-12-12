@@ -1239,6 +1239,11 @@ export async function runScheduledMaintenance(ctx: OpContext, options: Scheduled
   }
 }
 
+const noteProvenance: ParamSpec[] = [
+  { name: "stale-after", type: "string", description: "ISO instant after which the content is stale, e.g. 2026-12-31T00:00:00Z (empty clears)" },
+  { name: "sources", type: "string", description: "provenance: comma-separated URLs/paths, or a JSON array of {resource,id,title,…} (empty clears)" },
+];
+
 export const operations: readonly Operation[] = [
   {
     name: "search",
@@ -2218,8 +2223,7 @@ export const operations: readonly Operation[] = [
       { name: "tags", type: "string", description: "comma-separated tags (empty string clears)" },
       { name: "resource", type: "string", description: "canonical URI for reference concepts" },
       { name: "status", type: "string", description: "lifecycle: draft|stable|deprecated (empty string clears)" },
-      { name: "stale-after", type: "string", description: "ISO instant after which the content is stale, e.g. 2026-12-31T00:00:00Z (empty clears)" },
-      { name: "sources", type: "string", description: "provenance: comma-separated URLs/paths, or a JSON array of {resource,id,title,…} (empty clears)" },
+      ...noteProvenance,
       { name: "private", type: "boolean", description: "create a local-only note using this explicit ID" },
     ],
     handler: async (ctx, p) => {
@@ -2285,6 +2289,7 @@ export const operations: readonly Operation[] = [
       { name: "tags", type: "string", description: "comma-separated tags" },
       { name: "resource", type: "string", description: "canonical URI for reference concepts" },
       { name: "status", type: "string", description: "lifecycle: draft|stable|deprecated (default stable)" },
+      ...noteProvenance,
       { name: "id", type: "string", description: "override the derived id (default <type>s/<title-slug>)" },
     ],
     handler: async (ctx, p) => {
@@ -2300,6 +2305,8 @@ export const operations: readonly Operation[] = [
           resource: p.resource as string | undefined,
           tags: parseTags(p.tags),
           status: p.status as string | undefined,
+          staleAfter: p["stale-after"] as string | undefined,
+          sources: parseSources(p.sources),
           actor: ctx.actor(),
         }, { createOnly: true });
         if (!note.created) throw new OpError(`concept exists: ${id} (update it with \`okb write\`)`, "refused");

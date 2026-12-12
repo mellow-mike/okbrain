@@ -457,6 +457,21 @@ describe("op routes", () => {
     expect(result.raw).toContain("title: Via API");
   });
 
+  test("new_concept saves provenance on creation and refuses to replace a note", async () => {
+    const id = "notes/field-study";
+    const source = { id: "trip", resource: "https://example.org/observations", title: "Field trip" };
+    const params = {
+      id, type: "note", title: "Field study", description: "Observations",
+      sources: JSON.stringify([source]), "stale-after": "2027-01-15T00:00:00Z",
+    };
+    expect((await post("new_concept", params)).status).toBe(200);
+    const note = () => readFileSync(join(bundle, id + ".md"), "utf8");
+    const first = note();
+    expect(parse(first).frontmatter).toMatchObject({ sources: [source], stale_after: params["stale-after"] });
+    expect((await post("new_concept", { ...params, title: "Another note" })).ok).toBe(false);
+    expect(note()).toBe(first);
+  });
+
   test("graph_data returns the live graph for the GUI", async () => {
     const r = await post("graph_data", {});
     expect(r.status).toBe(200);
