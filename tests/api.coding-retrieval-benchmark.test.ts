@@ -72,7 +72,7 @@ test("a source retrieval benchmark is scoped to the writable local operator and 
       }
     };
     const started = await result<State>(await call(path, start));
-    expect(started).toMatchObject({ status: "running", completed: 0, total: 36, revision: pinnedViteRevision, study: "subsystem" });
+    expect(started).toMatchObject({ status: "running", completed: 0, total: 48, revision: pinnedViteRevision, study: "subsystem" });
     const failed = await awaitFailure();
     expect(failed).toMatchObject({ id: started.id, status: "failed" });
     expect(failed.error).toContain(pinnedViteRevision);

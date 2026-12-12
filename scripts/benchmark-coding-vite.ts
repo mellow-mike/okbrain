@@ -17,13 +17,14 @@ function git(cwd: string, ...args: string[]): string {
 const { values: args } = parseArgs({ options: {
   workspace: { type: "string" },
   repetitions: { type: "string", default: "8" },
-  "token-budget": { type: "string", default: "4096" },
+  "token-budget": { type: "string" },
   narrow: { type: "boolean", default: false },
 } });
 const repetitions = Number(args.repetitions);
 if (!Number.isSafeInteger(repetitions) || repetitions < 1 || repetitions > 50)
   throw new Error("Use --repetitions with an integer from 1 to 50.");
-const tokenBudget = Number(args["token-budget"]);
+const study = pinnedEvaluationRubric.studies.find(({ id }) => id === (args.narrow ? "subsystem" : "package"))!;
+const tokenBudget = Number(args["token-budget"] ?? study.tokenBudget);
 if (!Number.isSafeInteger(tokenBudget) || tokenBudget < 1 || tokenBudget > maxProfileTokens)
   throw new Error(`Use --token-budget with an integer from 1 to ${maxProfileTokens}.`);
 const root = await mkdtemp(join(tmpdir(), "okb-vite-benchmark-"));
@@ -42,7 +43,7 @@ try {
     git(root, "-c", `core.hooksPath=${hooks}`, "clone", "--quiet", "--depth=1", "--single-branch", "--branch", tag, repository, workspace);
   }
   const { repository, tag, revision, evaluationSeries, ...measured } = await measurePinnedViteRetrieval({
-    workspace, repetitions, tokenBudget, study: args.narrow ? "subsystem" : "package",
+    workspace, repetitions, tokenBudget, study: study.id,
   });
   console.log(JSON.stringify({
     repository, tag, revision, evaluationSeries,

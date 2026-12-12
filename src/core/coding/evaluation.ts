@@ -6,8 +6,10 @@ import { profilePath } from "./project-profile.ts";
 import { excludedPath, type RepositoryContextOptions } from "./repository-context.ts";
 
 const tokenFields = ["input", "output", "cacheRead", "cacheWrite", "totalTokens"] as const;
+const costFields = ["input", "output", "cacheRead", "cacheWrite", "total"] as const;
 type Tokens = Pick<Usage, typeof tokenFields[number]>;
-export type EvaluationStrategy = "files" | "lexical" | "indexed" | "packages" | "atlas";
+type RecordedUsage = Tokens & { cost?: Usage["cost"] };
+export type EvaluationStrategy = "files" | "lexical" | "indexed" | "packages" | "atlas" | "orchestrated";
 type Origin = "provider" | "injected";
 type Decision = "accepted" | "changes_requested";
 export interface EvidenceTarget {
@@ -71,7 +73,11 @@ function samePaths(actual: readonly string[] | undefined, expected: readonly str
 
 /** Reserve the published series for the exact task, evidence, and retrieval recipe. */
 export function pinnedEvaluationBinding(evaluation: EvaluationCase | undefined, prompt: string | undefined,
-  selection: { files?: string[]; repository?: Omit<RepositoryContextOptions, "workspace"> }, approvedSourceLookup: boolean): string | undefined {
+  selection: {
+    files?: string[];
+    repository?: Omit<RepositoryContextOptions, "workspace">;
+    atlas?: { query?: string; projects: string[]; tokenBudget?: number; exclude?: string[]; deferred?: boolean };
+  }, approvedSourceLookup: boolean): string | undefined {
   if (!evaluation?.series.startsWith("pinned-vite-")) return;
   const pin = pinnedEvaluationTask(evaluation.series, evaluation.task);
   if (!pin) throw new CodingEvaluationError("Load a published case from Pinned Vite benchmark, or choose another series ID.", 409);
@@ -81,13 +87,17 @@ export function pinnedEvaluationBinding(evaluation: EvaluationCase | undefined, 
     throw new CodingEvaluationError("Reload the pinned case to restore its exact task and citations, or choose another series ID.", 409);
   }
   const repository = selection.repository;
+  const projects = [...new Set([...task.projects, ...task.sharedProjects])];
+  const atlas = selection.atlas;
   const profile = repository?.profile;
   const canonicalSource = selection.files
     ? JSON.stringify(selection.files) === JSON.stringify(task.files)
+    : atlas ? atlas.query === task.query && samePaths(atlas.projects, projects) && atlas.tokenBudget === study.tokenBudget &&
+      !atlas.exclude?.length && !atlas.deferred
     : repository?.query === task.query && (profile
       ? samePaths(profile.projects, task.projects) && samePaths(profile.sharedProjects, task.sharedProjects) &&
         profile.tokenBudget === study.tokenBudget && !profile.guidance && !profile.exclude?.length
-      : samePaths(repository.projects, [...new Set([...task.projects, ...task.sharedProjects])]) && repository.tokenBudget === study.tokenBudget);
+      : samePaths(repository.projects, projects) && repository.tokenBudget === study.tokenBudget);
   if (!canonicalSource || approvedSourceLookup) {
     throw new CodingEvaluationError("Use a published source strategy for this pinned case, or choose another series ID.", 409);
   }
@@ -130,7 +140,7 @@ function view(row: Stored, actor: string) {
     previewMs: row.preview_ms, previewId: row.preview_id, submitter: row.actor, status: row.status,
     canReview: canReview(row, actor), reviewer: row.reviewer, decision: row.decision,
     verified: row.verified ? JSON.parse(row.verified) as number[] : [],
-    reviewedAt: row.reviewed, usage: row.usage ? JSON.parse(row.usage) as Tokens : null, sourceBytes: row.source_bytes,
+    reviewedAt: row.reviewed, usage: row.usage ? usageTokens(JSON.parse(row.usage)) : null, sourceBytes: row.source_bytes,
   };
 }
 
@@ -139,10 +149,13 @@ export function presentEvidence(evidence: EvidenceTarget[], sources: EvaluationS
     path === source.path && startLine >= source.startLine && endLine <= source.endLine) ? [index] : []);
 }
 
-function usageTokens(usage: Usage | undefined): Tokens | null {
-  if (!usage || tokenFields.some((key) => !Number.isFinite(usage[key]) || usage[key] < 0)) return null;
-  const { input, output, cacheRead, cacheWrite, totalTokens } = usage;
-  return { input, output, cacheRead, cacheWrite, totalTokens };
+function usageTokens(usage: RecordedUsage | undefined): RecordedUsage | null {
+  // Pi uses zero-filled placeholders when provider usage or model prices are unavailable.
+  if (!usage || usage.totalTokens === 0 || tokenFields.some((key) => !Number.isFinite(usage[key]) || usage[key] < 0)) return null;
+  const { input, output, cacheRead, cacheWrite, totalTokens, cost } = usage;
+  const tokens = { input, output, cacheRead, cacheWrite, totalTokens };
+  if (!cost || cost.total === 0 || costFields.some((key) => !Number.isFinite(cost[key]) || cost[key] < 0)) return tokens;
+  return { ...tokens, cost: { input: cost.input, output: cost.output, cacheRead: cost.cacheRead, cacheWrite: cost.cacheWrite, total: cost.total } };
 }
 
 function percentile(values: number[], fraction: number): number | null {
@@ -150,8 +163,10 @@ function percentile(values: number[], fraction: number): number | null {
   return [...values].sort((a, b) => a - b)[Math.ceil(fraction * values.length) - 1]!;
 }
 
-function summarize(attempts: ReturnType<typeof view>[]) {
-  const groups = new Map<string, ReturnType<typeof view>[]>();
+type ReportAttempt = ReturnType<typeof view> & { checks: { passed: number; failed: number; skipped: number } };
+
+function summarize(attempts: ReportAttempt[]) {
+  const groups = new Map<string, ReportAttempt[]>();
   for (const attempt of attempts) {
     const key = JSON.stringify([attempt.series, attempt.strategy, attempt.origin]);
     const group = groups.get(key);
@@ -160,24 +175,55 @@ function summarize(attempts: ReturnType<typeof view>[]) {
   }
   return Array.from(groups.values(), (group) => {
     const { series, strategy, origin } = group[0]!;
-    const reviewed = group.filter(({ decision }) => decision !== null);
-    const accepted = reviewed.filter(({ decision }) => decision === "accepted").length;
-    const measured = reviewed.flatMap(({ usage }) => usage ? [usage] : []);
-    const tokens: Tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
-    for (const usage of measured) for (const key of tokenFields) tokens[key] += usage[key];
-    const previewTimes = group.flatMap(({ previewMs }) => previewMs === null ? [] : [previewMs]);
-    const knownSource = reviewed.flatMap(({ sourceBytes }) => sourceBytes === null ? [] : [sourceBytes]);
+    // A fresh session may still hit a provider cache. Group by observed reads
+    // and keep unmeasured attempts visible instead of inferring cache state.
     return {
-      series, strategy, origin, attempts: group.length, cases: new Set(group.map((attempt) => attempt.task)).size,
-      reviewed: reviewed.length, accepted,
-      usageRecorded: measured.length, tokens, previewCount: previewTimes.length,
-      previewP50: percentile(previewTimes, 0.5), previewP95: percentile(previewTimes, 0.95),
-      meanSourceBytes: knownSource.length ? Math.round(knownSource.reduce((sum, bytes) => sum + bytes, 0) / knownSource.length) : null,
-      evidenceVerified: reviewed.reduce((count, attempt) => count + attempt.verified.length, 0),
-      evidenceExpected: reviewed.reduce((count, attempt) => count + attempt.evidence.length, 0),
-      tokensPerAccepted: accepted && measured.length === reviewed.length ? Math.round(tokens.totalTokens / accepted) : null,
+      series, strategy, origin, ...metrics(group),
+      byCache: {
+        noReads: metrics(group.filter(({ usage }) => usage?.cacheRead === 0)),
+        reused: metrics(group.filter(({ usage }) => usage && usage.cacheRead > 0)),
+        unknown: metrics(group.filter(({ usage }) => !usage)),
+      },
     };
   });
+}
+
+function metrics(group: ReportAttempt[]) {
+  const reviewed = group.filter(({ decision }) => decision !== null);
+  const accepted = reviewed.filter(({ decision }) => decision === "accepted").length;
+  // A failed or unreviewed attempt still incurred the cost of its model calls.
+  const settled = group.filter(({ status }) => status !== "running" && status !== "interrupted");
+  const measured = settled.flatMap(({ usage }) => usage ? [usage] : []);
+  const priced = measured.flatMap(({ cost }) => cost ? [cost] : []);
+  const completeUsage = settled.length > 0 && measured.length === settled.length;
+  const completeCost = completeUsage && priced.length === settled.length;
+  const cost: Usage["cost"] = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+  for (const price of priced) for (const key of costFields) cost[key] += price[key];
+  const tokens: Tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
+  for (const usage of measured) for (const key of tokenFields) tokens[key] += usage[key];
+  const checks = { passed: 0, failed: 0, skipped: 0 };
+  for (const attempt of settled) {
+    checks.passed += attempt.checks.passed;
+    checks.failed += attempt.checks.failed;
+    checks.skipped += attempt.checks.skipped;
+  }
+  const executed = checks.passed + checks.failed;
+  const previewTimes = group.flatMap(({ previewMs }) => previewMs === null ? [] : [previewMs]);
+  const knownSource = reviewed.flatMap(({ sourceBytes }) => sourceBytes === null ? [] : [sourceBytes]);
+  return {
+    attempts: group.length, cases: new Set(group.map((attempt) => attempt.task)).size,
+    reviewed: reviewed.length, accepted, acceptanceRate: reviewed.length ? accepted / reviewed.length : null,
+    checks, checkPassRate: executed ? checks.passed / executed : null,
+    settled: settled.length, failed: settled.filter(({ status }) => status !== "done").length,
+    usageRecorded: measured.length, costRecorded: priced.length, tokens: completeUsage ? tokens : null,
+    cost: completeCost ? cost : null, previewCount: previewTimes.length,
+    previewP50: percentile(previewTimes, 0.5), previewP95: percentile(previewTimes, 0.95),
+    meanSourceBytes: knownSource.length ? Math.round(knownSource.reduce((sum, bytes) => sum + bytes, 0) / knownSource.length) : null,
+    evidenceVerified: reviewed.reduce((count, attempt) => count + attempt.verified.length, 0),
+    evidenceExpected: reviewed.reduce((count, attempt) => count + attempt.evidence.length, 0),
+    tokensPerAccepted: accepted && completeUsage ? Math.round(tokens.totalTokens / accepted) : null,
+    dollarsPerAccepted: accepted && completeCost ? cost.total / accepted : null,
+  };
 }
 
 /** Lives in the coding catalog and follows the lifetime of each transcript. */
@@ -245,14 +291,27 @@ export class CodingEvaluations {
     return row && view(row, actor);
   }
 
+  recordUsage({ project, session, requestId }: Attempt, usage: Usage | undefined) {
+    const recorded = usageTokens(usage);
+    if (!recorded) return;
+    using update = this.db.prepare("UPDATE coding_evaluations SET usage = ? WHERE project = ? AND session = ? AND request_id = ?");
+    update.run(JSON.stringify(recorded), project, session, requestId);
+  }
+
   report(project: string, actor: string) {
-    using statement = this.db.prepare<Stored, [string]>(`
-      SELECT e.*, r.actor, r.status FROM coding_evaluations e
+    using statement = this.db.prepare<Stored & ReportAttempt["checks"], [string]>(`
+      SELECT e.*, r.actor, r.status,
+        COUNT(*) FILTER (WHERE c.status = 'passed') AS passed, COUNT(*) FILTER (WHERE c.status = 'failed') AS failed,
+        COUNT(*) FILTER (WHERE c.status = 'skipped') AS skipped
+      FROM coding_evaluations e
       JOIN runs r ON r.project = e.project AND r.session = e.session AND r.id = e.request_id
-      WHERE e.project = ? ORDER BY r.updated DESC, r.id LIMIT 201
+      LEFT JOIN run_checks c ON c.project = e.project AND c.session = e.session AND c.request_id = e.request_id
+      WHERE e.project = ? GROUP BY e.project, e.session, e.request_id ORDER BY r.updated DESC, r.id LIMIT 201
     `);
     const rows = statement.all(project);
-    const attempts = rows.slice(0, 200).map((row) => view(row, actor));
+    const attempts = rows.slice(0, 200).map((row) => ({
+      ...view(row, actor), checks: { passed: row.passed, failed: row.failed, skipped: row.skipped },
+    }));
     return { attempts, groups: summarize(attempts), truncated: rows.length > attempts.length };
   }
 
@@ -276,7 +335,7 @@ export class CodingEvaluations {
     const { project, session, requestId } = attempt;
     const recorded = usageTokens(usage);
     using update = this.db.prepare(`
-      UPDATE coding_evaluations SET reviewer = ?, decision = ?, verified = ?, reviewed = ?, usage = ?, source_bytes = ?
+      UPDATE coding_evaluations SET reviewer = ?, decision = ?, verified = ?, reviewed = ?, usage = COALESCE(?, usage), source_bytes = ?
       WHERE project = ? AND session = ? AND request_id = ?
     `);
     update.run(actor, choice, verifiedJson, new Date().toISOString(), recorded ? JSON.stringify(recorded) : null,

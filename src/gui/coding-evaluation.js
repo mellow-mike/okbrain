@@ -2,10 +2,11 @@
 ((()=>{
 'use strict';
 const{openCodingSse,stopStreamHandle}=window.okbCodingPreview;
-const strategyLabels={files:'Explicit files',lexical:'Lexical',indexed:'Indexed profile',packages:'Package reviews'};
+const strategyLabels={files:'Explicit files',lexical:'Lexical',indexed:'Indexed profile',packages:'Package reviews',atlas:'Atlas',orchestrated:'Orchestrated'};
 const decisions={accepted:'Accepted',changes_requested:'Changes requested'};
 const queueLabels={ready:'Ready to review',awaiting:'Awaiting another member',reviewed:'Reviewed',all:'All attempts'};
 const origins={provider:'Configured provider',injected:'Injected provider'},number=(value)=>value===null?'—':value.toLocaleString();
+const dollars=(value)=>value==null?'—':value.toLocaleString('en-US',{style:'currency',currency:'USD',maximumFractionDigits:8});
 const reference=({path,startLine,endLine},dash='–')=>path+':'+startLine+(startLine===endLine?'':dash+endLine);
 const measurement=({strategy,origin})=>[strategyLabels[strategy],origins[origin]].filter(Boolean).join(' · ');
 function element(tag,text,className){const result=document.createElement(tag);if(text!==undefined)result.textContent=text;if(className)result.className=className;return result;}
@@ -56,7 +57,7 @@ function mountPinnedRubric(parent,{readonly,coding,prefix,detached,loadPinnedCas
  '<label class="field"><span id="benchmark-strategy-label">Benchmark strategy</span>'+
  '<select aria-labelledby="benchmark-strategy-label" data-strategy disabled>'+
  '<option value="files">Explicit files</option><option value="lexical">Lexical</option>'+
- '<option value="indexed">Indexed profile</option></select></label></div>'+
+ '<option value="indexed">Indexed profile</option><option value="atlas">Atlas (requires import)</option></select></label></div>'+
  '<p data-task-description hidden></p><div class="row"><button type="button" disabled>Use pinned case</button></div>'+
  '<p class="coding-feedback" role="status"></p></div>';
  parent.append(disclosure);
@@ -113,11 +114,19 @@ function summaryGroup(group){
  element('p',group.attempts+(group.attempts===1?' attempt · ':' attempts · ')+group.reviewed+' reviewed · '+group.accepted+' accepted'),
  element('p',group.cases+(group.cases===1?' distinct task':' distinct tasks'),'muted'),
  element('p',group.evidenceVerified+'/'+group.evidenceExpected+' expected citations verified'),
+ element('p',group.checks.passed+' checks passed · '+group.checks.failed+' failed · '+group.checks.skipped+' skipped','muted'),
  element('p','Preview p50 / p95 '+number(group.previewP50)+' / '+number(group.previewP95)+' ms · '+group.previewCount+' measured','muted'),
  element('p','Mean approved source '+number(group.meanSourceBytes)+' bytes from reviewed runs','muted'),
- element('p',[number(group.tokens.input)+' input',number(group.tokens.output)+' output',number(group.tokens.cacheRead)+' cache read',number(group.tokens.cacheWrite)+' cache write'].join(' · '),'muted'),
- element('p','Recorded tokens per accepted result '+number(group.tokensPerAccepted)+' · '+group.usageRecorded+'/'+group.reviewed+' reviewed runs with usage'),
+ element('p',group.settled+' finished attempts, including '+group.failed+' failed, unanswered or cancelled. '+group.usageRecorded+' have usage and '+group.costRecorded+' have prices.','muted'),
+ element('p',group.tokens?[number(group.tokens.input)+' input',number(group.tokens.output)+' output',number(group.tokens.cacheRead)+' cache read',number(group.tokens.cacheWrite)+' cache write'].join(' · '):'Token totals unavailable.','muted'),
+ element('p',group.cost?[dollars(group.cost.input)+' input',dollars(group.cost.output)+' output',dollars(group.cost.cacheRead)+' cache read',dollars(group.cost.cacheWrite)+' cache write'].join(' · '):'Cost totals unavailable.','muted'),
+ element('p',number(group.tokensPerAccepted)+' tokens · '+dollars(group.dollarsPerAccepted)+' per accepted result'),
  );
+ for(const [key,label] of [['noReads','No cache reads'],['reused','Cache reused'],['unknown','Usage unknown']]){
+ const sample=group.byCache[key];
+ if(sample.settled)panel.append(element('p',label+' · '+sample.settled+' finished · '+sample.accepted+' accepted · '+
+ number(sample.tokensPerAccepted)+' tokens · '+dollars(sample.dollarsPerAccepted)+' per accepted result','muted'));
+ }
  return panel;
 }
 function mount(parent,{prefix,coding,readonly,detached,canLoadCase,loadCase}){
@@ -305,7 +314,7 @@ const retrievalStatuses={
  cancelled:'Benchmark cancelled.',
  failed:'Benchmark failed.',
 };
-function retrievalStrategy(label,result){
+function retrievalStrategy(label,result,atlasImport){
  const card=element('article',undefined,'stack coding-panel'),percent=(value)=>value.toLocaleString(undefined,{style:'percent',maximumFractionDigits:1});
  card.append(element('h5',label),
  element('p','File recall '+percent(result.fileRecall)),
@@ -313,6 +322,8 @@ function retrievalStrategy(label,result){
  element('p','Preview p50 / p95 '+number(result.p50PreviewMs)+' / '+number(result.p95PreviewMs)+' ms'),
  element('p','Mean context '+number(result.meanContextBytes)+' bytes'),
  element('p',number(result.samples)+' previews · '+number(result.cappedPreviews)+' reached a limit','muted'));
+ if(result.meanEstimatedExcerptTokens!=null)card.append(element('p','Mean estimate '+number(result.meanEstimatedExcerptTokens)+' tokens'));
+ if(atlasImport)card.append(element('p','Separate map import '+number(atlasImport.durationMs)+' ms · '+number(atlasImport.files)+' files','muted'));
  return card;
 }
 function mountRetrievalBenchmark(parent,{prefix,coding,readonly,detached}){
@@ -325,7 +336,7 @@ function mountRetrievalBenchmark(parent,{prefix,coding,readonly,detached}){
  '<select name="study" aria-labelledby="retrieval-study-label"></select></label>'+
  '<div class="coding-grid"><label class="field"><span>Repetitions</span><input name="repetitions" type="number" value="5" min="1" max="50" required></label>'+
  '<label class="field"><span>Token budget</span><input name="budget" type="number" value="4096" min="1" max="16384" required></label></div>'+
- '<p class="muted">The token budget applies to lexical and indexed previews. Explicit files use the known evidence paths as a baseline.</p>'+
+ '<p class="muted">The token budget applies to lexical, indexed and Atlas previews. Atlas builds a temporary map without history or project learning. Explicit files use the known evidence paths as a baseline.</p>'+
  '<div class="row"><button type="submit">Run retrieval benchmark</button></div></fieldset></form>'+
  '<p data-job-status role="status">Loading benchmark status…</p><p data-job-settings class="muted" hidden></p>'+
  '<div class="stack" data-job-progress hidden><progress aria-label="Benchmark progress"></progress><p></p></div>'+
@@ -365,7 +376,7 @@ function mountRetrievalBenchmark(parent,{prefix,coding,readonly,detached}){
   copyFeedback.textContent='';
   const data=next?.status==='completed'?next.report?.strategies:null;
   report.hidden=!data;
-  strategies.replaceChildren(...(data?[retrievalStrategy('Explicit files',data.explicit),retrievalStrategy('Lexical',data.lexical),retrievalStrategy('Indexed profile',data.indexed)]:[]));
+  strategies.replaceChildren(...(data?[retrievalStrategy('Explicit files',data.explicit),retrievalStrategy('Lexical',data.lexical),retrievalStrategy('Indexed profile',data.indexed),retrievalStrategy('Atlas',data.atlas,next.report.atlasImport)]:[]));
  }
  controls();
  }

@@ -377,3 +377,37 @@ test("the repository map commands stay local and work from the command line", as
   expect((await okb(["code", "forget", "--workspace", workspace])).code).toBe(2);
   expect((await okb(["code", "forget", "--workspace", workspace, "--everything"])).stdout).toContain("Deleted all learned state");
 });
+
+test("an independent evaluation covers all approved work orders under one orchestrated attempt", async () => {
+  const { call, request } = client(api.url);
+  const project = await call<{ id: string }>("/projects", {
+    title: "Orchestrated evaluation", workspace: fixture.workspace, scopes: ["packages"], provider: "openai", model: "strong",
+  });
+  const path = "/projects/" + project.id;
+  const member = await call<{ token: string }>(path + "/members", { name: "independent-reviewer" });
+  await call(path + "/import", { historyCommits: 0 });
+  expect((await waitFor(() => call<MapState>(path + "/import"), ({ status }) => status !== "running")).imported).toBe(true);
+  const prompt = "Trace refreshSession, endSession and signToken, and computeTax with publishInvoice and InvoiceSchema.";
+  const selection = { source: "orchestrated", workers: 2, tokenBudget: 8192, prompt };
+  type Excerpt = { path: string; startLine: number; endLine: number; content: string };
+  const { plan, id } = await call<{ id: string; plan: { orders: { excerpts: Excerpt[] }[] } }>(
+    path + "/preview", { ...selection, measurePreview: true });
+  expect(plan.orders).toHaveLength(2);
+  const evidence = plan.orders.map(({ excerpts }) => `${excerpts[0]!.path}:${excerpts[0]!.startLine}`);
+  const identity = { session: "measurement", requestId: "orchestrated" };
+  const evaluation = { series: "cross-packages", task: "trace", evidence };
+  await call(path + "/run", { ...selection, ...identity, evaluation, previewId: id, approved: true });
+  const result = await waitFor(() => call<{ run: Run; pi?: { request?: { usage?: { totalTokens: number } } } }>(
+    path + "/inspect", identity), ({ run }) => run.status !== "running");
+  expect(result.run.status).toBe("done");
+  const tokens = result.pi?.request?.usage?.totalTokens;
+  expect(tokens).toBeGreaterThan(0);
+  const review = await call<{ task: string; evidencePresent: number[]; sources: Excerpt[] }>(path + "/evaluation-inspect", identity, member.token);
+  expect(review).toMatchObject({ task: prompt, evidencePresent: [0, 1], sources: plan.orders.flatMap(({ excerpts }) => excerpts) });
+  const decision = { ...identity, decision: "accepted", verified: [0, 1] };
+  expect((await request(path + "/evaluation-review", decision)).status).toBe(403);
+  await call(path + "/evaluation-review", decision, member.token);
+  expect(await call(path + "/evaluations")).toMatchObject({
+    groups: [{ strategy: "orchestrated", attempts: 1, accepted: 1, previewCount: 1, tokensPerAccepted: tokens }],
+  });
+});

@@ -266,7 +266,7 @@ function composer(parent,project,readonly,detached,selectRun){
  if(button&&!button.isConnected)prompt.focus();
  };
  function updateEvaluationAvailability(){
- const unavailable=onBranch()||source.value==='orchestrated';
+ const unavailable=onBranch();
  enrollment.disabled=readonly||unavailable;
  if(unavailable&&enrollment.checked){enrollment.checked=false;enrollment.dispatchEvent(new Event('change'));}
  }
@@ -372,10 +372,18 @@ function composer(parent,project,readonly,detached,selectRun){
   trackedFiles.clear();
   renderAttachments();
   const{study,task,strategy}=recipe;
-  source.value=strategy==='files'?'files':'repository';
+  source.value=strategy==='files'||strategy==='atlas'?strategy:'repository';
   files.value=strategy==='files'?task.files.join(', '):'';
   form.elements.query.value=strategy==='files'?'':task.query;
-  const roots=strategy==='lexical'?[...new Set([...task.projects,...task.sharedProjects])]:task.projects;
+  const roots=strategy==='lexical'||strategy==='atlas'?[...new Set([...task.projects,...task.sharedProjects])]:task.projects;
+  if(strategy==='atlas'){
+   const{mapQuery,mapProjects,mapBudget,mapDeferred,mapExclude}=form.elements;
+   mapQuery.value=task.query;
+   mapProjects.value=roots.join(', ');
+   mapBudget.value=study.tokenBudget;
+   mapDeferred.checked=false;
+   mapExclude.value='';
+  }
   projects.value=roots.join(', ');
   tokenBudget.value=study.tokenBudget;
   profile.value=strategy==='indexed'?JSON.stringify({version:1,name:'Vite benchmark',projects:task.projects,sharedProjects:task.sharedProjects,tokenBudget:study.tokenBudget,},null,2):'';

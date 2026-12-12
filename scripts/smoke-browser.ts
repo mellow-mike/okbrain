@@ -2473,6 +2473,7 @@ try {
       assert.equal(group.evidenceVerified, 1);
       assert.equal(group.previewCount, 1);
       assert.ok(group.tokensPerAccepted > 0);
+      assert.equal(group.byCache.noReads.accepted + group.byCache.reused.accepted, 1);
       await verifyClipboardFallback(reviewerPage, "Copy metrics as JSON", "Clipboard unavailable. Copy the selected evaluation metrics JSON.",
         "Evaluation metrics JSON", metricsJson);
 
