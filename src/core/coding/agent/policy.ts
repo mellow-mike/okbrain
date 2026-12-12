@@ -12,6 +12,7 @@ import { VERSION } from "../../version.ts";
 import type { DockerWorkerConfig } from "../docker-worker.ts";
 import { createHash } from "node:crypto";
 import { PathRefusedError, type Confinement, type PathAccess } from "./confined-env.ts";
+import { isCheckCommand } from "./check-output.ts";
 import type { ApprovalDecision, CommandPolicy } from "./state.ts";
 
 export type CommandApproval = {
@@ -133,8 +134,7 @@ export function policyExtension(options: PolicyOptions) {
         const command = typeof call.arguments.command === "string" ? call.arguments.command : "";
         const begin = startedAt.get(call.id);
         startedAt.delete(call.id);
-        const isCheck = /\b(test|typecheck|lint|check|build|tsc|pytest|vitest|jest)\b/u.test(command);
-        if (!isCheck) return undefined;
+        if (!isCheckCommand(command)) return undefined;
         const record: AgentCheckRecord = {
           id: `cmd:${call.id}`,
           callId: call.id,

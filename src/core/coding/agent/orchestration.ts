@@ -61,9 +61,9 @@ export interface PreparedAgentOrchestration {
 }
 
 const workOrderToolsByMode: Record<AgentMode, string[]> = {
-  agent: ["read", "write", "edit", "bash", "map_search", "map_facts", "map_checks", "last_commit"],
-  plan: ["read", "map_search", "map_facts", "map_checks", "last_commit"],
-  ask: ["read", "map_search", "map_facts", "map_checks", "last_commit"],
+  agent: ["read", "write", "edit", "bash", "map_search", "read_ranges", "map_facts", "map_checks", "last_commit"],
+  plan: ["read", "map_search", "read_ranges", "map_facts", "map_checks", "last_commit"],
+  ask: ["read", "map_search", "read_ranges", "map_facts", "map_checks", "last_commit"],
 };
 
 function inside(path: string, parent: string): boolean {
@@ -210,7 +210,9 @@ export async function runAgentOrchestration(options: {
     return cached;
   };
 
+  let harness!: Harness;
   const map = mapTools({
+    harness: () => harness,
     checkout: prepared.workspace,
     atlas: options.atlas ?? {},
     base: (root) => orderFor(root).agentScope.baseCommit,
@@ -219,7 +221,6 @@ export async function runAgentOrchestration(options: {
   });
 
   const registry = createRegistry();
-  let harness!: Harness;
   registry.install(orchestrationExtension);
   registry.install(defineExtension({
     name: "okbrain-agent-workorder-tools",

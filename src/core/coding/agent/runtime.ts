@@ -379,6 +379,7 @@ export class AgentRuntime {
       const approved = async (command: string) => project.store.isApproved(command)
         || (policy() === "approved" && (await approvedChecks(confinement.folders)).has(command));
       const map = mapTools({
+        harness: () => harness!,
         checkout: project.checkout, atlas: this.#options.atlas ?? {}, base: () => record.base, hooks: project.paths.hooks,
         runsWithoutAsking: approved,
       });

@@ -34,6 +34,7 @@ function toolLine(name: string, args: Record<string, unknown>): string {
   const text = (key: string) => typeof args[key] === "string" ? args[key] as string : "";
   if (name === "bash") return `Run ${oneLine(text("command"))}`;
   if (name === "read") return `Read ${oneLine(text("path"))}`;
+  if (name === "read_ranges" && Array.isArray(args.ranges)) return `Read ${args.ranges.length} source ranges`;
   if (name === "write") return `Write ${oneLine(text("path"))}`;
   if (name === "edit") return `Edit ${oneLine(text("path"))}`;
   if (name === "map_search") return `Search the map for ${oneLine(text("query"), 120)}`;

@@ -15,6 +15,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { excludedPath } from "../repository-context.ts";
 import type { DockerWorkerConfig } from "../docker-worker.ts";
 import { execInDockerWorker } from "./docker-command.ts";
+import { CheckOutput, isCheckCommand } from "./check-output.ts";
 import type { CommandPolicy } from "./state.ts";
 import type { LineEndings } from "./worktree.ts";
 
@@ -219,6 +220,7 @@ export class ConfinedEnv implements ExecutionEnv {
   cwd: string;
   readonly confinement: Confinement;
   readonly #inner: SessionNodeEnv;
+  readonly #scratch: string;
   readonly #shellEnv: Record<string, string>;
   readonly #policy: (() => CommandPolicy) | undefined;
   readonly #dockerWorker: DockerWorkerConfig | undefined;
@@ -227,6 +229,7 @@ export class ConfinedEnv implements ExecutionEnv {
     this.confinement = options.confinement;
     this.cwd = options.confinement.root;
     this.#inner = new SessionNodeEnv(this.cwd, options.scratch, options.shellPath);
+    this.#scratch = options.scratch;
     this.id = this.#inner.id;
     this.#shellEnv = { ...options.shellEnv };
     this.#policy = options.policy;
@@ -298,13 +301,23 @@ export class ConfinedEnv implements ExecutionEnv {
       if (!checked.ok) return err(new ExecutionError("spawn_error", checked.error.message));
       cwd = checked.value;
     }
-    if (this.#policy?.() === "automatic") {
-      if (!this.#dockerWorker) {
-        return err(new ExecutionError("spawn_error", "Automatic commands need the container worker, which is not set up."));
-      }
-      return execInDockerWorker(this.#dockerWorker, cwd, command, options, context);
+    const automatic = this.#policy?.() === "automatic";
+    if (automatic && !this.#dockerWorker)
+      return err(new ExecutionError("spawn_error", "Automatic commands need the container worker, which is not set up."));
+    const run = (opts: ShellExecOptions | undefined) => automatic
+      ? execInDockerWorker(this.#dockerWorker!, cwd, command, opts, context)
+      : this.#inner.exec(command, { ...opts, cwd, env: { ...this.#shellEnv }, inheritEnv: false }, context);
+    if (!options?.onOutput || !isCheckCommand(command)) return run(options);
+
+    const output = new CheckOutput(this.#scratch);
+    let failed = true;
+    try {
+      const result = await run({ ...options, spill: undefined, onOutput: (text) => output.push(text) });
+      failed = !result.ok || result.value.exitCode !== 0;
+      return result;
+    } finally {
+      options.onOutput(output.finish(failed), context);
     }
-    return this.#inner.exec(command, { ...options, cwd, env: { ...this.#shellEnv }, inheritEnv: false }, context);
   }
 
   cleanup(context: Context): Promise<void> { return this.#inner.cleanup(context); }

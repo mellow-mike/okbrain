@@ -443,7 +443,7 @@ function extractThreadItems(){
  return items;
 }
 function toolCategory(name){
- if(name==='read'||name==='map_search'||name==='map_checks'||name==='map_facts'||name==='last_commit')return'explore';
+ if(name==='read'||name==='read_ranges'||name==='map_search'||name==='map_checks'||name==='map_facts'||name==='last_commit')return'explore';
  if(name==='edit'||name==='write')return'edit';
  if(name==='bash')return'cmd';
  return'other';
@@ -462,6 +462,7 @@ function singleToolLabel(item){
  if(item.name==='bash')return'Refused '+(args.command||'command')+' · '+firstLine.replace(/^okbrain never lets the agent publish[^:]*:?\s*/i,'the agent never pushes');
  return'Refused to '+item.name+' '+(args.path||'')+' · '+firstLine.replace(/^okbrain refused[^:]*:\s*/i,'');
  }
+ if(item.name==='read_ranges')return'Read '+(args.ranges||[]).length+' source ranges';
  if(item.name==='read')return'Read '+(args.path||'file')+(args.offset?' L'+args.offset:'');
  if(item.name==='write')return'Created '+(args.path||'file');
  if(item.name==='edit')return'Edited '+(args.path||'file');
@@ -1606,6 +1607,9 @@ function renderCommandsPane(stack){
 function renderContextPane(stack){
  var proj=activeProject(),summary=activeSessionSummary(),items=extractThreadItems().filter((it=>{return it.kind==='tool';})),readPaths=[];
  items.filter((it=>{return it.name==='read'&&it.args&&it.args.path;})).forEach((it=>{var label=it.args.path+(it.args.offset?' L'+it.args.offset:'');if(readPaths.indexOf(label)===-1)readPaths.push(label);}));
+ items.filter((it=>it.name==='read_ranges'&&Array.isArray(it.args&&it.args.ranges))).forEach((it=>{
+  it.args.ranges.forEach((range=>{if(range&&range.path){var label=range.path+' L'+range.startLine+'–'+range.endLine;if(readPaths.indexOf(label)===-1)readPaths.push(label);}}));
+ }));
  var mapFacts=items.filter((it=>{return it.name==='map_search'||it.name==='map_checks'||it.name==='map_facts';}));
  var consentInfo=proj&&state.consentByWorkspace[proj.workspace];
  var folders=(consentInfo&&consentInfo.consent&&consentInfo.consent.folders)||(proj&&proj.scopes)||['.'],ctx=contextPercent();
