@@ -2114,9 +2114,20 @@ try {
   await page.getByRole("button", { name: "Record review for the repository map", exact: true }).click();
   await page.getByRole("status").getByText(/recorded · lane weights/u).waitFor();
 
-  await page.getByRole("button", { name: "Refresh sessions", exact: true }).click();
-  await page.getByRole("combobox", { name: "Saved session" }).selectOption("existing-cli");
-  await page.getByRole("combobox", { name: "Saved request" }).selectOption("cli-complete");
+  const savedRequestChoice = page.getByRole("combobox", { name: "Saved request" });
+  const refreshSessions = page.getByRole("button", { name: "Refresh sessions", exact: true });
+  const releaseHistoryRefresh = Promise.withResolvers<void>();
+  await page.route("**/api/coding/standalone", async (route) => {
+    await releaseHistoryRefresh.promise;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await refreshSessions.click();
+    assert.ok(await savedSessionChoice.isDisabled());
+    assert.ok(await savedRequestChoice.isDisabled());
+  } finally { releaseHistoryRefresh.resolve(); }
+  await savedSessionChoice.selectOption("existing-cli");
+  await savedRequestChoice.selectOption("cli-complete");
   await page.getByText("Saved CLI answer.", { exact: true }).waitFor();
   await page.getByText("Saved task and source", { exact: true }).click();
   await page.getByText("Saved CLI task.", { exact: true }).waitFor();

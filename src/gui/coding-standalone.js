@@ -409,7 +409,7 @@ async function mount(parent,opts){
  const deleteInput=deleteForm.elements.confirmation,deleteButton=deleteForm.querySelector('button');
  let catalog=[],sessions=[],sessionName='',requestId='',binding=null,busy=false,previewing=false,running=false,refreshing=false;
  let runActionPending=false,deleting=false,pendingWork=false,compactionPending=false,sessionState='',preview=null,revision=0,generation=0,timer;
- let inspected,refreshTree;
+ let inspected,refreshTree,inspecting=false;
  const repository=mountRepositoryMap(grid.querySelector('[data-standalone-map]'),{coding,readonly,detached,entries,field,workspace:()=>controls.workspace.value.trim(),changed(){if(['atlas','orchestrated'].includes(controls.source.value))invalidate();void refreshTree?.();},});
  const contextPanel=grid.querySelector('[data-context-controls]');
  const setContextSession=contextPanel?mountContextControls(contextPanel,{
@@ -449,6 +449,13 @@ async function mount(parent,opts){
  function workspaceUpdated(){repository.workspaceChanged();void refreshTree?.();}
  function selectedProvider(){return catalog.find((entry)=>entry.provider===controls.provider.value);}
  function providerName(id){return catalog.find((entry)=>entry.provider===id)?.label||id;}
+ function updateHistoryControls(){
+ // Listing and inspecting saved sessions both acquire the transcript lease.
+ const loading=refreshing||inspecting||deleting;
+ sessionsSelect.disabled=loading;
+ requestsSelect.disabled=loading||running||sessionState==='deleting';
+ refreshButton.disabled=loading;
+ }
  function updateControls(){
  const waiting=!!sessionName&&!binding,key=selectedProvider()?.credential;
  previewButton.disabled=busy||running||waiting||previewing||deleting||sessionState==='deleting';
@@ -458,9 +465,7 @@ async function mount(parent,opts){
  controls.workspace.readOnly=!!binding;
  controls.session.readOnly=!!sessionName;
  for(const control of[controls.provider,controls.model,controls.thinkingLevel])control.disabled=!!binding;
- sessionsSelect.disabled=deleting;
- requestsSelect.disabled=running||deleting||sessionState==='deleting';
- refreshButton.disabled=refreshing||deleting;
+ updateHistoryControls();
  deletePanel.hidden=readonly||!sessionName;
  deleteName.textContent=sessionName;
  deleteNotice.textContent=deleting?'Deleting the transcript…':running||busy||runActionPending
@@ -666,6 +671,8 @@ async function mount(parent,opts){
  async function inspect(){
  stopStreamHandle(timer);
  const current=++generation;
+ inspecting=!!sessionName&&!deleting;
+ updateHistoryControls();
  if(detached()||(deleting&&sessionName))return;
  if(!sessionName){showRequests([]);showInspection({},false);return;}
  try{
@@ -694,7 +701,7 @@ async function mount(parent,opts){
   if(sessions.some((entry)=>entry.session===sessionName&&entry.state==='unavailable'))sessionState='unavailable';
   updateControls();
   report(historyFeedback,error);
- }
+ }finally{if(current===generation){inspecting=false;updateHistoryControls();}}
  }
  async function selectSession(value){
  sessionName=value;
