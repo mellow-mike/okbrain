@@ -2,7 +2,9 @@
 //
 //   bun run scripts/benchmark-coding-atlas.ts [--scales 400,4000,20000] [--budget 2000] [--json]
 //
-// Everything here is local and deterministic: no model is called. The script
+// Add --semantic-model <id> [--semantic-port 11434] to compare a local
+// OpenAI-compatible embedding service on this generated fixture only.
+// The default run calls no model. The script
 // reports how long an import takes, how much one request's selection costs as
 // the repository grows, whether the selection holds each task's evidence, and
 // what two accepted reviews change. It does not measure answer quality.
@@ -12,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { recordAtlasOutcome, selectAtlasContext } from "../src/core/coding/atlas/context.ts";
 import { importRepository } from "../src/core/coding/atlas/import.ts";
+import type { SemanticEncoder } from "../src/core/coding/atlas/semantic.ts";
 import { atlasDirectory } from "../src/core/coding/atlas/store.ts";
 import { selectRepositoryContext } from "../src/core/coding/repository-context.ts";
 import { buildMonorepo, evidenceRecall, type FixtureTask } from "../tests/fixtures/monorepo.ts";
@@ -22,6 +25,26 @@ const scales = (flag("scales") ?? "400,4000,20000").split(",").map(Number).filte
 const budget = Number(flag("budget") ?? 2000);
 const asJson = args.includes("--json");
 const repeats = 7;
+const model = flag("semantic-model");
+const port = Number(flag("semantic-port") ?? 11434);
+if (args.includes("--semantic-model") && (!model?.trim() || !Number.isInteger(port) || port < 1 || port > 65535))
+  throw new Error("Specify --semantic-model <local model ID> with an optional loopback port.");
+const semantic: SemanticEncoder | undefined = model ? {
+  model,
+  async embed(input, signal) {
+    const timeout = AbortSignal.timeout(60_000);
+    const response = await fetch(`http://127.0.0.1:${port}/v1/embeddings`, {
+      method: "POST", proxy: false, redirect: "error", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ input, model }), signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    if (!response.ok) throw new Error(`Local encoder returned HTTP ${response.status}.`);
+    const { data } = await response.json() as { data: { index: number; embedding: number[] }[] };
+    return data.sort((a, b) => a.index - b.index).map(({ index, embedding }, i) => {
+      if (index !== i) throw new Error("Missing or duplicate local embedding.");
+      return embedding;
+    });
+  },
+} : undefined;
 if (!scales.length || !Number.isInteger(budget) || budget < 256) {
   console.error("Use --scales with positive file counts and --budget with a token budget of at least 256.");
   process.exit(2);
@@ -49,6 +72,7 @@ interface TaskResult {
   task: string; kind: FixtureTask["kind"];
   map: number; mapTokens: number; mapFiles: number; mapPrecision: number;
   lexical: number; lexicalTokens: number; lexicalFiles: number; lexicalPrecision: number;
+  semantic?: { recall: number; tokens: number; precision: number; p50Ms: number; matches: number };
 }
 
 /** Share of the selected files that hold the task's evidence. Linked context a task did not name counts against it. */
@@ -65,8 +89,8 @@ async function measure(backgroundFiles: number) {
     const location = { stateDir: join(root, "atlas") };
     const { workspace } = fixture;
 
-    const full = await timed(() => importRepository({ workspace }, location));
-    const unchanged = await timed(() => importRepository({ workspace }, location));
+    const full = await timed(() => importRepository({ workspace, semantic }, location));
+    const unchanged = await timed(() => importRepository({ workspace, semantic }, location));
     const source = join(workspace, "packages", "search", "src");
     const targets: string[] = [];
     for (const directory of (await readdir(source, { withFileTypes: true })).filter((entry) => entry.isDirectory()).map(({ name }) => name).sort()) {
@@ -75,10 +99,11 @@ async function measure(backgroundFiles: number) {
       if (targets.length === 10) break;
     }
     for (const [index, path] of targets.entries()) await appendFile(path, `\nexport const touched${index} = ${index};\n`);
-    const edited = await timed(() => importRepository({ workspace }, location));
+    const edited = await timed(() => importRepository({ workspace, semantic }, location));
 
     const tasks: TaskResult[] = [];
     const mapMs: number[] = [];
+    const semanticMs: number[] = [];
     const lexicalMs: number[] = [];
     for (const task of fixture.tasks) {
       let map = await selectAtlasContext({ workspace, query: task.query, tokenBudget: budget }, location);
@@ -95,11 +120,29 @@ async function measure(backgroundFiles: number) {
       }
       const mapPrecision = precision(task, map.excerpts);
       const lexicalPrecision = precision(task, lexical.excerpts);
+      let fallback: TaskResult["semantic"];
+      if (semantic) {
+        const select = () => selectAtlasContext({ workspace, query: task.query, tokenBudget: budget, semantic }, location);
+        let context = await select();
+        const samples: number[] = [];
+        for (let run = 0; run < repeats; run++) {
+          const result = await timed(select);
+          samples.push(result.ms);
+          context = result.value;
+        }
+        semanticMs.push(...samples);
+        fallback = {
+          recall: evidenceRecall(task, context.excerpts), tokens: context.manifest.estimatedTokens,
+          precision: round(precision(task, context.excerpts).precision, 3), p50Ms: round(percentile(samples, 0.5)),
+          matches: context.ranked.filter((unit) => unit.semantic !== undefined).length,
+        };
+      }
       tasks.push({
         task: task.id, kind: task.kind, map: evidenceRecall(task, map.excerpts), mapTokens: map.manifest.estimatedTokens,
         mapFiles: mapPrecision.files, mapPrecision: round(mapPrecision.precision, 3),
         lexical: evidenceRecall(task, lexical.excerpts), lexicalTokens: lexical.manifest.estimatedTokens,
         lexicalFiles: lexicalPrecision.files, lexicalPrecision: round(lexicalPrecision.precision, 3),
+        ...(fallback ? { semantic: fallback } : {}),
       });
     }
 
@@ -120,6 +163,14 @@ async function measure(backgroundFiles: number) {
 
     return {
       backgroundFiles, trackedFiles: full.value.trackedPaths, files: full.value.files, units: full.value.units, packages: full.value.packages,
+      ...(semantic ? { semantic: {
+        model, full: full.value.semantic, unchanged: unchanged.value.semantic, edited: edited.value.semantic,
+        p50Ms: round(percentile(semanticMs, 0.5)), p95Ms: round(percentile(semanticMs, 0.95)),
+        recall: round(tasks.reduce((sum, entry) => sum + entry.semantic!.recall, 0) / tasks.length, 3),
+        precision: round(tasks.reduce((sum, entry) => sum + entry.semantic!.precision, 0) / tasks.length, 3),
+        meanTokens: Math.round(tasks.reduce((sum, entry) => sum + entry.semantic!.tokens, 0) / tasks.length),
+        maxTokens: Math.max(...tasks.map(({ semantic }) => semantic!.tokens)),
+      } } : {}),
       import: {
         fullMs: round(full.ms), filesPerSecond: Math.round(full.value.files / (full.ms / 1000)), unchangedMs: round(unchanged.ms),
         tenEditedMs: round(edited.ms), reread: edited.value.changedFiles, diskBytes: await directoryBytes(atlasDirectory(workspace, location)),
@@ -159,7 +210,11 @@ if (asJson) {
   console.log(JSON.stringify({ budget, repeats, platform: `${process.platform}-${process.arch}`, bun: Bun.version, results }, null, 2));
 } else {
   const megabytes = (bytes: number) => `${round(bytes / (1024 * 1024))} MB`;
-  console.log(`\nRepository map benchmark (${process.platform}-${process.arch}, Bun ${Bun.version}). Budget ${budget} tokens per request. No model calls.\n`);
+  console.log(`\nRepository map benchmark (${process.platform}-${process.arch}, Bun ${Bun.version}). Budget ${budget} tokens per request. ${semantic ? "Local model: " + semantic.model : "No model calls."}\n`);
+  if (semantic) for (const result of results) {
+    console.log("Semantic fallback before learning", result.files, result.semantic);
+    console.table(result.tasks.map(({ task, map, mapTokens, semantic }) => ({ task, map, mapTokens, ...semantic })));
+  }
   console.log("Import");
   console.log("| Files | Units | Full import | Files/s | Unchanged | Up to 10 files edited | On disk |");
   console.log("| ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
