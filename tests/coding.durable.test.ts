@@ -187,7 +187,7 @@ test("an unanswered request includes approved lookup rounds before the provider 
   const dependencies = { stateDir, models };
   const files = ["lookup.ts"];
   await writeFile(join(workspace, files[0]!), "export const marker = 1;\n");
-  const { id } = await previewCodingAttachments(workspace, files);
+  const { id } = await previewCodingAttachments(await realpath(workspace), files);
   faux.setResponses([
     fauxAssistantMessage(fauxToolCall(approvedSourceToolName, { path: files[0]!, startLine: 1, endLine: 1 }), { stopReason: "toolUse" }),
     fauxAssistantMessage("No final result", { stopReason: "error", errorMessage: "Invalid credentials" }),
