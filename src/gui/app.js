@@ -64,7 +64,13 @@ function typeChip(t,count){var slot=slotOf(t);return'<span class="chip">'+(slot?
 function working(id,verb){var el=_id(id);if(el)Okb.working(el,verb);}
 async function appWork(p){Okb.busy(true);try{return await p;}finally{Okb.busy(false);}}
 async function buildLocalIndex(brain){await appWork(api('index',{}));if(BRAIN===brain)await refreshStatus();}
-async function fileAway(card,kind,empty){var list=card.parentNode;await Okb.fileAway(card,kind);if(!list.querySelector('.card'))list.innerHTML='<div class="empty">'+empty+'</div>';}
+async function fileAway(card,kind,empty){
+ const list=card.parentNode,next=card.nextElementSibling||card.previousElementSibling;
+ await Okb.fileAway(card,kind);
+ if(!list.isConnected)return;
+ if(!list.querySelector('.card'))list.innerHTML='<div class="empty" tabindex="-1">'+empty+'</div>';
+ if(document.activeElement===document.body)(next?.querySelector('.title a')||list.querySelector('.empty'))?.focus();
+}
 function figures(el){var f={};el.querySelectorAll('.tile').forEach((t=>{f[t.querySelector('.lbl').textContent]=t.querySelector('.num').textContent;}));return f;}
 function flashChanged(el,before){el.querySelectorAll('.tile').forEach((t=>{var was=before[t.querySelector('.lbl').textContent];if(was!==undefined&&was!==t.querySelector('.num').textContent)Okb.flash(t);}));}
 window.renderBody=renderBody;
@@ -149,7 +155,7 @@ stats:renderStats,settings:lazyRoute('settings','Settings',((arg,seq)=>window.re
 setup:lazyRoute('setup','setup',((_arg,seq)=>window.okbSetup.mount(view,(()=>!stale(seq))))),
 };
 var VIEW_TITLES={
-home:'Home',browse:'Library',concept:'Note',edit:'Edit concept',editor:'New concept',graph:'Graph',search:'Search',
+home:'Home',browse:'Library',concept:'Note',edit:'Edit note',editor:'New note',graph:'Graph',search:'Search',
 ask:'Ask','ask-plan':'Ask with ChatGPT',accounts:'Accounts',map:'Focused map',add:'Add',sources:'Sources',
 review:'Review',inbox:'Inbox','inbox-file':'File inbox note',claims:'Claims',coding:'Work',stats:'Activity',settings:'Settings',setup:'Setup',
 };
@@ -184,11 +190,12 @@ if(arrival&&arrival.href!==location.hash)arrival=null;
 activeGraph?.destroy();
 activeGraph=null;
 if(name!=='coding'&&window.okbWork)window.okbWork.unmount();
-document.title=VIEW_TITLES[name]?VIEW_TITLES[name]+' · okbrain':'okbrain';
+const title=name==='edit'&&!arg?'New note':VIEW_TITLES[name]||'okbrain';
+document.title=title+' · okbrain';
 view.className=name==='graph'?'bare':name==='coding'?'workspace-view'
  :(name==='ask'||name==='ask-plan')?'k-ask-view':'';
 view.scrollTop=0;
-if(window.okbShell)window.okbShell.syncRoute(name,arg,VIEW_TITLES[name]||'okbrain');
+if(window.okbShell)window.okbShell.syncRoute(name,arg,title);
 if(window.okbKnowledge&&window.okbKnowledge.syncSidebar)window.okbKnowledge.syncSidebar(name,arg);
 return Promise.resolve(fn(arg,seq));
 }
@@ -214,13 +221,28 @@ btn.disabled=true;
 try{var r=await api('link_accept',{id:conceptId,target});btn.textContent=r.added?'linked ✓':'already linked';}catch(e){btn.textContent='failed';btn.title=e.message;}
 }
 function cardActions(id,extra){
-return'<div class="row">'+(extra||'')+
+return'<details class="queue-preview"><summary>Read Markdown</summary><pre></pre></details>'+
+ '<div class="row">'+(extra||'')+
  '<a href="'+conceptHref(id)+'" class="link-button small">Open</a>'+
- '<button class="small" data-act="suggest">Suggest links</button>'+
+ (STATUS?.readonly?'':'<button class="small" data-act="suggest">Suggest links</button>')+
  '<a href="'+graphHref(id)+'" class="link-button small">Graph</a></div>'+
  '<div class="suggest"></div>';
 }
 function wireCards(listEl,handle){
+ const brain=BRAIN;
+ listEl.addEventListener('toggle',async event=>{
+  const details=event.target;
+  if(!details.matches('details.queue-preview')||!details.open||brain!==BRAIN)return;
+  const excerpt=details.querySelector('pre');
+  if(excerpt.textContent)return;
+  const card=details.closest('[data-id]');
+  excerpt.textContent='Loading…';
+  try{
+   const note=await api('read_concept',{id:card.dataset.id,via:listEl.dataset.via,rank:Number(card.dataset.rank)});
+   if(!card.isConnected||brain!==BRAIN)return;
+   excerpt.textContent=note.body.trim()||note.frontmatter.description||'No body text.';
+  }catch(error){excerpt.textContent=error.message;}
+ },true);
 listEl.addEventListener('click',(async e=>{
  var btn=e.target.closest('button[data-act]');
  if(!btn)return;
@@ -289,33 +311,72 @@ var tags=Array.isArray(fm.tags)?fm.tags.join(', '):(fm.tags||'');
 var privateNote=c?.private;
 var sources=Array.isArray(fm.sources)?fm.sources:(fm.sources?[fm.sources]:[]);
 var statusOpts=['stable','draft','deprecated'].map((s=>{return'<option'+((fm.status||'stable')===s?' selected':'')+'>'+s+'</option>';})).join('');
+const brain=BRAIN,readonly=Boolean(STATUS?.readonly);
+if(readonly){
+ view.innerHTML='<div class="stack"><h2>Read-only brain</h2><p>Choose a writable folder to edit notes.</p><div><a class="link-button" href="#settings/brains">Brain folders</a></div></div>';
+ return;
+}
 view.innerHTML=
- '<div class="stack"><h2>'+(exists?'Edit concept':'New concept')+'</h2>'+
+ '<div class="stack note-editor"><h2>'+(exists?'Edit note':'New note')+'</h2>'+
  '<form id="edf" class="stack">'+
- field('id','Id'+(exists?'':' (optional — derived from type + title)'),id,'notes/my-note')+
- '<div class="grid">'+field('type','Type',fm.type,'note')+field('title','Title',fm.title,'')+'</div>'+
- field('description','Description',fm.description,'one sentence')+
- '<div class="grid">'+field('tags','Tags (comma-separated)',tags,'')+field('resource','Resource (URI)',fm.resource,'')+'</div>'+
+ '<div class="grid editor-title">'+field('title','Title',fm.title,'Note title')+field('type','Type',exists?fm.type:'note','note')+'</div>'+
+ field('description','Description',fm.description,'One sentence for the library')+
+ '<div class="editor-body"><div class="row">'+
+ '<label for="ed-body">Markdown</label>'+
+ '<select id="ed-linkpick" aria-label="Insert a link to a note"><option value="">Insert link…</option></select>'+
+ (exists?'<button type="button" id="ed-suggest">Suggest links</button>':'')+
+ '<button class="right" type="button" aria-pressed="false" aria-controls="ed-preview" id="ed-toggle">Preview</button></div>'+
+ '<textarea id="ed-body" aria-label="Body (markdown; links normalize on save)" rows="10" placeholder="Write your note…"></textarea>'+
+ '<div id="ed-preview" class="md" hidden></div></div>'+
+ '<div id="ed-sugg"></div>'+
+ '<div class="grid">'+field('tags','Tags (comma-separated)',tags,'')+field('id',exists?'ID':'ID (optional unless private)',id,'notes/my-note')+'</div>'+
+ (!exists?'<label class="row"><input id="ed-private" type="checkbox"> Keep this note private</label>':'')+
+ '<details class="editor-details"'+(exists?' open':'')+'><summary>Sources and properties</summary>'+
+ '<div class="stack">'+field('resource','Resource (URI)',fm.resource,'')+
+ '<div class="field"><span>Sources</span><div class="sources-editor" id="ed-sources"></div>'+
+ '<div class="row"><button type="button" class="small" id="ed-addsrc">Add source</button>'+
+ '<span class="muted">Cite a source in Markdown with <code>[^id]</code></span></div></div>'+
  '<div class="grid"><label class="field"><span>Status</span><select id="ed-status">'+statusOpts+'</select></label>'+
  field('stale-after','Stale after',isoToLocal(fm.stale_after),'','datetime-local')+'</div>'+
- '<div class="field"><span>Sources (provenance)</span><div class="sources-editor" id="ed-sources"></div>'+
- '<div class="row"><button type="button" class="small" id="ed-addsrc">Add source</button>'+
- '<span class="muted">attribute claims in the body with [^id]</span></div></div>'+
- '<label class="field"><span>Body (markdown; links normalize on save)</span>'+
- '<textarea id="ed-body" rows="18"></textarea></label>'+
- (!exists&&!STATUS?.readonly?'<label class="row"><input id="ed-private" type="checkbox"> Keep this note private</label>':'')+
- '<div class="row">'+
- '<button class="primary">Save</button>'+
- '<select id="ed-linkpick" aria-label="Insert a link to a note"><option value="">insert link to…</option></select>'+
- (exists?'<button type="button" id="ed-suggest">Suggest links</button>':'')+
- (exists?'<a href="'+conceptHref(id)+'" class="link-button">Cancel</a>':'')+
- '<span id="ed-msg" class="muted"></span></div>'+
- (exists?'<p class="muted">generated: '+R.actorLine(fm.generated)+' · verified: '+
- (Array.isArray(fm.verified)?fm.verified.length:fm.verified?1:0)+' event(s)</p>':'')+
- '</form>'+(exists&&!STATUS?.readonly?'<section class="card stack"><h3>Note privacy</h3>'+
+ (exists?'<p class="muted">Generated by '+R.actorLine(fm.generated)+' · Verified '+
+ (Array.isArray(fm.verified)?fm.verified.length:fm.verified?1:0)+' time(s)</p>':'')+
+ '</div></details>'+
+ '<div class="row editor-actions"><span id="ed-msg" role="status"></span>'+
+ '<a href="'+(exists?conceptHref(id):'#home')+'" class="link-button">Cancel</a>'+
+ '<button id="ed-save" class="primary" aria-label="Save">Save <kbd>'+(/Mac|iPhone|iPad/.test(navigator.platform)?'⌘':'Ctrl')+' ↵</kbd></button></div>'+
+ '</form>'+(exists?'<section class="card stack"><h3>Note privacy</h3>'+
  (privateNote?'<p>Private to this brain by default.</p>':'<p>Keep an unpublished note out of Git sync and shared exports.</p>'+
   '<div><button id="ed-keep-private" type="button">Keep note private</button></div><p id="ed-private-status" role="status"></p>')+
- '</section>':'')+'<div id="ed-sugg"></div></div>';
+ '</section>':'')+'</div>';
+const editor=_id('edf'),save=_id('ed-save'),preview=_id('ed-preview'),toggle=_id('ed-toggle'),pick=_id('ed-linkpick');
+if(!exists){
+ for(const key of ['title','type','description'])_id('ed-'+key).required=true;
+ _id('ed-private').onchange=event=>{_id('ed-id').required=event.target.checked;};
+}
+function showPreview(visible){
+ if(visible){
+  // Keep draft links inert and images offline, even for imported Markdown.
+  const template=document.createElement('template');
+  template.innerHTML=R.renderMarkdown(bodyEl.value);
+  for(const image of template.content.querySelectorAll('img'))image.replaceWith(image.alt||'[Image]');
+  for(const link of template.content.querySelectorAll('a'))link.removeAttribute('href');
+  preview.replaceChildren(template.content);
+  if(!preview.textContent.trim())preview.textContent='Write some Markdown to preview it here.';
+ }
+ toggle.textContent=visible?'Write':'Preview';
+ toggle.setAttribute('aria-pressed',String(visible));
+ pick.disabled=visible;
+ bodyEl.hidden=visible;
+ preview.hidden=!visible;
+ if(!visible)bodyEl.focus();
+}
+toggle.onclick=()=>showPreview(preview.hidden);
+editor.addEventListener('keydown',event=>{
+ if(!event.isComposing&&event.key==='Enter'&&(event.ctrlKey||event.metaKey)){
+  event.preventDefault();
+  editor.requestSubmit();
+ }
+});
 _id('ed-body').value=body;
 if(exists)_id('ed-id').readOnly=true;
 var protect=_id('ed-keep-private');
@@ -360,10 +421,9 @@ function collectSources(){
  if(changed||retained!==originalSources.size)return JSON.stringify(entries);
 }
 var bodyEl=_id('ed-body'),resourceEl=_id('ed-resource'),initialResource=resourceEl.value,msgEl=_id('ed-msg');
-function insertAtCursor(text){var st=bodyEl.selectionStart||0;bodyEl.value=bodyEl.value.slice(0,st)+text+bodyEl.value.slice(bodyEl.selectionEnd||st);bodyEl.focus();bodyEl.selectionStart=bodyEl.selectionEnd=st+text.length;}
+function insertAtCursor(text){if(!preview.hidden)showPreview(false);var st=bodyEl.selectionStart||0;bodyEl.value=bodyEl.value.slice(0,st)+text+bodyEl.value.slice(bodyEl.selectionEnd||st);bodyEl.focus();bodyEl.selectionStart=bodyEl.selectionEnd=st+text.length;}
 api('list_concepts',{}).then((ids=>{
- var pick=_id('ed-linkpick');
- if(!pick||stale(seq))return;
+ if(stale(seq))return;
  ids.forEach((cid=>{pick.appendChild(_el('option',{value:cid,textContent:cid}));}));
  pick.addEventListener('change',(()=>{if(!pick.value)return;insertAtCursor('['+pick.value.split('/').pop()+'](/'+pick.value+'.md)');pick.value='';}));
 })).catch((()=>{}));
@@ -378,43 +438,51 @@ if(exists){
  btn.textContent='inserted ✓';
  }));
 }
-_id('edf').addEventListener('submit',(async e=>{
+editor.addEventListener('submit',(async e=>{
  e.preventDefault();
+ if(stale(seq)||brain!==BRAIN||save.disabled)return;
+ save.disabled=true;
+ msgEl.className='';
+ const controls=Array.from(editor.querySelectorAll('input:enabled,textarea:enabled,select:enabled,button:enabled'));
+ controls.forEach(control=>{control.disabled=true;});
  var val=n=>_id('ed-'+n).value.trim(),params={body:bodyEl.value,tags:val('tags'),status:val('status')};
  ['type','title','description'].forEach((n=>{if(val(n))params[n]=val(n);}));
  if(resourceEl.value!==initialResource)params.resource=resourceEl.value.trim();
- var sa=localToIso(val('stale-after'));
- params['stale-after']=sa;
+ params['stale-after']=localToIso(val('stale-after'));
  var sourceUpdates=collectSources();
  if(sourceUpdates!==undefined)params.sources=sourceUpdates;
  Okb.working(msgEl,'saving');
  try{
  var r;
  if(_id('ed-private')?.checked){if(!val('id'))throw new Error('Enter a concept ID to create a private note.');params.private=true;}
- if(val('id')){params.id=val('id');r=await api('write_concept',params);}
+ if(exists||params.private){params.id=val('id');r=await api('write_concept',params);}
  else{
   if(!params.type||!params.title||!params.description)throw new Error('type, title and description are required');
-  delete params['stale-after'];
-  delete params.sources;
+  if(val('id'))params.id=val('id');
   r=await api('new_concept',params);
-  if(sa||sourceUpdates!==undefined)await api('write_concept',{id:r.id,'stale-after':sa,sources:sourceUpdates});
  }
  await refreshStatus(true);
+ if(stale(seq)||brain!==BRAIN)return;
  msgEl.textContent=(r.noop?'unchanged ':r.created?'created ':'updated ')+r.id;
  location.hash=conceptHref(r.id).slice(1);
- }catch(err){msgEl.textContent='';view.querySelector('.stack').insertAdjacentHTML('afterbegin',errorBox(err));}
+ }catch(err){
+  msgEl.className='error';
+  const duplicate=!exists&&err.message.startsWith('concept exists:');
+  msgEl.textContent=duplicate?'That ID is in use. Choose another ID or change the title.':err.message;
+  if(duplicate&&!stale(seq))requestAnimationFrame(()=>editor.querySelector('#ed-id')?.focus());
+ }finally{controls.forEach(control=>{control.disabled=false;});save.disabled=false;}
 }));
 }
 async function renderGraph(focusId,seq){
 var sw=window.okbKnowledge&&window.okbKnowledge.librarySwitchHtml?window.okbKnowledge.librarySwitchHtml('graph'):'';
 view.innerHTML=
  '<div class="k-graph-shell">'+sw+'<div id="gwrap"><div id="gmain">'+
- '<div id="gbar"><input id="gsearch" type="search" aria-label="Filter the graph by title, ID, or tags" placeholder="Filter title / id / tags…">'+
- '<select id="glayout" aria-label="Graph layout"><option value="cose">cose</option><option value="concentric">concentric</option>'+
- '<option value="breadthfirst">breadth-first</option><option value="circle">circle</option><option value="grid">grid</option></select>'+
+ '<div id="gbar"><input id="gsearch" type="search" aria-label="Filter the graph by title, ID, or tags" placeholder="Find by title, ID or tag…">'+
+ '<select id="glayout" aria-label="Graph layout"><option value="cose">Force-directed</option><option value="concentric">Concentric</option>'+
+ '<option value="breadthfirst">Hierarchy</option><option value="circle">Circle</option><option value="grid">Grid</option></select>'+
  '<button id="gfit">Fit</button><span id="gstats" class="muted"></span></div>'+
  '<div id="gcy"></div><div id="glegend"></div></div>'+
- '<div id="gdetail" data-via="map"><p class="empty">Select a node to see its details.</p></div></div></div>';
+ '<div id="gdetail" data-via="map"></div></div></div>';
 var g;
 try{g=(await Promise.all([api('graph_data',{}),document.fonts.load('9px Literata')]))[0];}
 catch(e){if(!stale(seq)){view.className='';view.innerHTML=errorBox(e);}return;}
@@ -424,8 +492,43 @@ _id('gstats').textContent=g.nodes.length+' concepts · '+g.edges.length+' links'
 activeGraph=window.okbGraphView.mount(g,{canvas:_id('gcy'),detail:_id('gdetail'),filters:_id('glegend'),search:_id('gsearch'),layout:_id('glayout'),fit:_id('gfit'),},{
  descriptionClass:'why',
  metadataClass:'kv',
- actions:note=>{return'<div class="row"><a href="'+conceptHref(note.id)+'" class="link-button small">Open</a>'+(STATUS?.readonly?'':'<a href="'+editHref(note.id)+'" class="link-button small">Edit</a>')+'</div>';},
+ actions:note=>{return'<div class="row"><button class="small" data-results>Results</button><a href="'+conceptHref(note.id)+'" class="link-button small">Open</a>'+(STATUS?.readonly?'':'<a href="'+editHref(note.id)+'" class="link-button small">Edit</a>')+'</div>';},
 });
+const search=_id('gsearch'),detail=_id('gdetail');
+function graphMatches(){
+ const term=search.value.trim().toLowerCase();
+ const excluded=new Set(Array.from(_id('glegend').querySelectorAll('input:not(:checked)'),box=>box.dataset.type));
+ const matches=g.nodes.filter(node=>!excluded.has(typeName(node.type))&&
+  (!term||[node.id,node.title,...node.tags].join(' ').toLowerCase().includes(term)));
+ detail.innerHTML='<h2>Notes on the graph</h2><p class="muted" role="status">'+
+  (matches.length?'Select a node to see its details.':g.nodes.length?'No notes match these filters.':'Save a note to start your graph.')+'</p>'+
+  '<div class="graph-results">'+matches.slice(0,40).map(node=>'<button data-node="'+esc(node.id)+'">'+
+  okbIcons.svg('note')+'<span>'+esc(node.title||node.id)+'</span></button>').join('')+'</div>'+
+  (matches.length>40?'<p class="muted">Showing 40 of '+matches.length+'. Narrow the search to find more.</p>':'');
+ detail.scrollTop=0;
+}
+function inspect(button){
+ if(!button)return;
+ activeGraph.focus(button.dataset.node);
+ detail.scrollTop=0;
+ detail.querySelector('a.link-button')?.focus();
+}
+detail.addEventListener('click',event=>{
+ if(event.target.closest('[data-results]')){graphMatches();search.focus();return;}
+ inspect(event.target.closest('[data-node]'));
+});
+search.addEventListener('input',graphMatches);
+search.addEventListener('keydown',event=>{
+ if(event.isComposing)return;
+ if(event.key==='Enter'||event.key==='ArrowDown'){
+  event.preventDefault();
+  if(!detail.querySelector('.graph-results'))graphMatches();
+  const first=detail.querySelector('[data-node]');
+  if(event.key==='Enter')inspect(first);else first?.focus();
+ }
+});
+_id('glegend').addEventListener('change',graphMatches);
+graphMatches();
 if(focusId)activeGraph.focus(focusId);
 }
 function renderSearch(initialQ,seq){
@@ -521,16 +624,33 @@ try{
 }
 function renderAsk(arg,seq){return window.okbKnowledge.renderAsk(arg,seq,answerViewCurrent);}
 function reviewClaimLink(item){return item.overdueClaim&&!STATUS?.readonly?'<a href="#claims/'+encodeURIComponent(item.id)+'" class="link-button small">Resolve claim</a>':'';}
-async function renderReview(){
+function needsQueueIndex(title,seq){
+ if(STATUS?.hasIndex!==false)return false;
+ const fallback=title==='Inbox'?'<a class="link-button" href="#browse?tag=inbox">Browse notes tagged inbox</a>':'<a class="link-button" href="#browse">Browse notes</a>';
+ view.innerHTML='<div class="stack"><h2>'+title+'</h2><p>'+(STATUS.readonly?
+  'This read-only brain has no local search index.':'Build a local index of your notes to use this queue.')+'</p>'+
+  '<div class="row">'+(STATUS.readonly?'':'<button class="primary">Build index</button>')+fallback+'</div><div role="status"></div></div>';
+ const build=view.querySelector('button'),status=view.querySelector('[role="status"]');
+ if(build)build.onclick=async()=>{
+  build.disabled=true;
+  Okb.working(status,'building the local index');
+  try{await buildLocalIndex(BRAIN);if(!stale(seq))route();}
+  catch(error){status.innerHTML=errorBox(error);build.disabled=false;}
+ };
+ return true;
+}
+async function renderReview(_,seq){
+if(needsQueueIndex('Review',seq))return;
 view.innerHTML='<div class="stack"><h2>Review</h2>'+
- '<p class="muted">A small daily queue with stated reasons. “Reviewed ✓” records a <code>verified</code> event by you (OKF trust tier: human-reviewed).</p>'+
+ '<p class="muted">Read each note here or open it in full. Marking it reviewed records your verification in the note.</p>'+
+ '<details class="queue-options"><summary>Queue settings</summary>'+
  '<form id="rform" class="stack"><div class="row">'+
  '<label class="field"><span>Queue size</span><input id="rlimit" type="number" min="1" step="1" placeholder="Default"></label>'+
  '<label class="field"><span>Retrieval profile</span><select id="rprofile"><option value="">Default</option>'+
  '<option value="lean">Lean</option><option value="balanced">Balanced</option><option value="max">Max</option></select></label></div>'+
  '<label class="row"><input type="checkbox" id="rgarnish"> Ask the configured model to relate public review items to recent public notes</label>'+
- '<div class="row"><button id="rload" type="submit">Update queue</button></div></form>'+
- (STATUS?.readonly?'':'<div class="row"><label class="field"><span>Snooze days</span><input id="rdays" type="number" min="1" step="1" value="7" required></label></div>')+
+ '<div class="row"><button id="rload" type="submit">Update queue</button></div></form></details>'+
+ (STATUS?.readonly?'':'<div class="row"><label class="row"><span>Snooze days</span><input id="rdays" type="number" min="1" step="1" value="7" required></label></div>')+
  '<div id="rlist" class="list" data-via="review"></div></div>';
 var listEl=_id('rlist'),limitEl=_id('rlimit'),profileEl=_id('rprofile'),garnishEl=_id('rgarnish'),snoozeEl=_id('rdays'),loadButton=_id('rload');
 async function load(){
@@ -603,7 +723,8 @@ apply.addEventListener('click',(async()=>{
  }catch(error){if(!stale(seq))result.innerHTML=errorBox(error);}finally{approved=null;busy=review.disabled=destination.disabled=false;}
 }));
 }
-async function renderInbox(){
+async function renderInbox(_,seq){
+if(needsQueueIndex('Inbox',seq))return;
 view.innerHTML='<div class="stack"><h2>Inbox</h2><div id="ilist" class="list" data-via="browse"></div></div>';
 var listEl=_id('ilist');
 async function load(){
@@ -616,7 +737,7 @@ async function load(){
  return'<div class="card" data-id="'+esc(r.id)+'" data-rank="'+(i+1)+'">'+
   '<div class="title">'+conceptLink(r.id,r.title)+'</div>'+
   '<div class="why"><code>'+esc(r.id)+'</code> · '+dateOf(r.timestamp)+'</div>'+
-  cardActions(r.id,'<button class="small" data-act="read">Mark read</button>'+inboxFileLink(r.id))+'</div>';
+  cardActions(r.id,STATUS?.readonly?'':'<button class="small" data-act="read">Mark read</button>'+inboxFileLink(r.id))+'</div>';
  })).join('');
  Okb.enter(listEl);
 }
