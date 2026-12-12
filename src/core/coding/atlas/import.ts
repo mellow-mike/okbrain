@@ -16,6 +16,7 @@ import { detectPackages, internalDependencies, packageOf, packageRootMarkers, ty
 import { AtlasScanError, listTrackedPaths, mineChangeCoupling, ownersOf, parseCodeOwners, trackedAmong } from "./scan.ts";
 import { Atlas, AtlasError, type AtlasLocation, type AtlasMeta } from "./store.ts";
 import { analyzeSource, languageOf, roles, type SourceFile } from "./structure.ts";
+import { refreshSemantic, type SemanticEncoder, type SemanticStats } from "./semantic.ts";
 import {
   addRow, addTerms, dfBucket, embedBag, embeddingDim, emptyFrequencies, inverseFrequency, normalize, quantize, type DocumentFrequencies,
 } from "./text.ts";
@@ -28,6 +29,8 @@ export interface ImportProgress {
 
 export interface ImportOptions {
   workspace: string;
+  /** Experimental local index of declaration signatures and comments. */
+  semantic?: SemanticEncoder;
   /** Workspace-relative directories to import. Defaults to the whole workspace. */
   scopes?: string[];
   /** Commits of history to mine for change coupling. Zero skips history. */
@@ -41,6 +44,7 @@ export interface ImportOptions {
 
 export interface ImportReport {
   workspace: string;
+  semantic?: SemanticStats;
   revision?: string;
   generation: number;
   scopes: string[];
@@ -491,6 +495,7 @@ export async function importRepository(options: ImportOptions, location: AtlasLo
       await embedUnits(atlas, steps, frequencies, options);
       // The new generation and what describes it become visible in one commit.
       steps.begin();
+      const semantic = await refreshSemantic(atlas, options.semantic, options.signal);
       const published = await publish(atlas, options);
       atlas.setMeta({
         revision: revision ?? "", importedAt: new Date().toISOString(), scopes, historyCommits: coupling.commits, historyLimit,
@@ -503,7 +508,7 @@ export async function importRepository(options: ImportOptions, location: AtlasLo
       const knowledge = await writeKnowledge(atlas, sha256);
       options.progress?.({ phase: "knowledge", done: 1, total: 1 });
       return {
-        knowledge,
+        knowledge, ...(semantic ? { semantic } : {}),
         workspace, ...(revision ? { revision } : {}), generation: published.generation, scopes, trackedPaths: listing.paths.length,
         files: published.files, units: published.units, packages: packageMap.packages.length, tools: packageMap.tools.length,
         changedFiles, unchangedFiles, removedFiles, skippedFiles, importEdges: linked.imports, testEdges: linked.tests,

@@ -96,6 +96,8 @@ test("opt-in Coding evaluations use saved evidence, separate actors, and durably
     };
     const firstTokens = await waitForDone(identity);
     expect(firstTokens).toBeGreaterThan(0);
+    const pending = await team.call<Report>(path + "/evaluations", undefined, reviewer);
+    expect(pending.groups[0]).toMatchObject({ settled: 1, reviewed: 0, usageRecorded: 1, tokens: { totalTokens: firstTokens } });
     expect(providerInputs[0]).toContain(prompt);
     expect(providerInputs[0]).toContain("private source marker");
     expect(providerInputs[0]).not.toContain("fixture-v1");
@@ -151,16 +153,20 @@ test("opt-in Coding evaluations use saved evidence, separate actors, and durably
         previewCount: 1, usageRecorded: 1, tokensPerAccepted: tokens, tokens: expect.objectContaining({ totalTokens: tokens }) }));
     }
 
+    for (const status of ["passed", "failed", "skipped"])
+      await owner.call(path + "/record-check", { ...identity, title: "Private check " + status, status, note: "Private check result" });
     const report = await team.call<Report>(path + "/evaluations", undefined, observer);
     expect(report.groups).toHaveLength(3);
     expect(report.groups).toEqual(expect.arrayContaining([expect.objectContaining({
       series: "fixture-v1", strategy: "files", origin: "injected", attempts: 2, reviewed: 2, accepted: 1,
-      cases: 1, evidenceExpected: 2, evidenceVerified: 1, previewCount: 2, usageRecorded: 2,
+      cases: 1, evidenceExpected: 2, evidenceVerified: 1, previewCount: 2, usageRecorded: 2, acceptanceRate: 0.5,
+      checks: { passed: 1, failed: 1, skipped: 1 }, checkPassRate: 0.5,
       meanSourceBytes: Math.round((Buffer.byteLength(JSON.stringify(inspect.sources)) + 2) / 2),
       tokensPerAccepted: firstTokens + secondTokens, tokens: expect.objectContaining({ totalTokens: firstTokens + secondTokens }),
     }), ...repositoryGroups]));
     expect(JSON.stringify(report)).not.toContain("private source marker");
     expect(JSON.stringify(report)).not.toContain(responseText);
+    expect(JSON.stringify(report)).not.toContain("Private check");
     expect(JSON.stringify(report)).not.toContain(prompt);
     expect(faux.state.callCount).toBe(4);
     expect(await team.call<Inspection>(path + "/inspect", identity, reviewer)).not.toHaveProperty("pi.request.evaluationInput");
@@ -306,5 +312,60 @@ test("package evaluations inspect the original Pi Durable package inputs", async
   } finally {
     await server.stop();
     await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test("settled failures count toward each accepted fix and unknown usage never becomes free", () => {
+  ensureExtensionCapableSqlite();
+  using db = new Database(":memory:");
+  db.exec("CREATE TABLE runs(project TEXT, session TEXT, id TEXT, actor TEXT, status TEXT, updated TEXT, PRIMARY KEY (project, session, id))");
+  db.exec("CREATE TABLE run_checks(project TEXT, session TEXT, request_id TEXT, status TEXT)");
+  const ledger = new CodingEvaluations(db);
+  const evaluation = parseEvaluation({ series: "cross-package-cold", task: "fix", evidence: ["src/test.ts:2"] }, ["."]);
+  const sources = [{ path: "src/test.ts", content: "test", startLine: 2, endLine: 2 }];
+  const add = (requestId: string, status: string) => {
+    const attempt = { project: "project", session: "trial", requestId };
+    db.run("INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?)", [attempt.project, attempt.session, requestId, "author", status, requestId]);
+    ledger.enroll(attempt, "author", evaluation, "Fix both packages.", "orchestrated", "provider", "preview");
+    return attempt;
+  };
+  const summary = () => ledger.report("project", "reviewer").groups[0]!;
+  const usage = { input: 100, output: 30, cacheRead: 50, cacheWrite: 20, totalTokens: 200,
+    cost: { input: 0.01, output: 0.02, cacheRead: 0.001, cacheWrite: 0.003, total: 0.034 } };
+  const accepted = add("a", "done");
+  ledger.recordUsage(accepted, usage);
+  expect(summary().tokensPerAccepted).toBeNull();
+  ledger.save(accepted, "reviewer", "accepted", [0], sources, undefined);
+  ledger.recordUsage(add("b", "unanswered"), usage);
+  add("c", "running");
+  expect(summary()).toMatchObject({
+    strategy: "orchestrated", attempts: 3, settled: 2, failed: 1, reviewed: 1, accepted: 1, usageRecorded: 2, costRecorded: 2,
+    tokens: { input: 200, output: 60, cacheRead: 100, cacheWrite: 40, totalTokens: 400 }, tokensPerAccepted: 400,
+    cost: { input: 0.02, output: 0.04, cacheRead: 0.002, cacheWrite: 0.006, total: 0.068 }, dollarsPerAccepted: 0.068,
+  });
+  ledger.recordUsage(add("d", "cancelled"), { ...usage, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
+  expect(summary()).toMatchObject({ failed: 2, usageRecorded: 3, costRecorded: 2, tokensPerAccepted: 600, cost: null, dollarsPerAccepted: null });
+  expect(summary().byCache.reused).toMatchObject({ settled: 3, accepted: 1, failed: 2, tokensPerAccepted: 600 });
+  const cold = add("cold", "done");
+  ledger.recordUsage(cold, { ...usage, cacheRead: 0, totalTokens: 150,
+    cost: { ...usage.cost, cacheRead: 0, total: 0.033 } });
+  ledger.save(cold, "reviewer", "accepted", [0], sources, undefined);
+  expect(summary().byCache.noReads).toMatchObject({ settled: 1, accepted: 1, failed: 0, tokensPerAccepted: 150, dollarsPerAccepted: 0.033 });
+  add("e", "failed");
+  expect(summary().byCache.unknown).toMatchObject({ settled: 1, failed: 1, tokens: null });
+  expect(summary()).toMatchObject({ failed: 3, usageRecorded: 4, tokens: null, tokensPerAccepted: null, dollarsPerAccepted: null });
+});
+
+test("the pinned Atlas recipe binds the query, budget and every scope without deferred evidence", () => {
+  for (const study of pinnedEvaluationRubric.studies) {
+    for (const task of study.tasks) {
+      const evaluation = parseEvaluation({ series: study.series, task: task.id, evidence: task.evidence }, ["."]);
+      const atlas = { projects: [...task.projects, ...task.sharedProjects], query: task.query, tokenBudget: study.tokenBudget };
+      const bind = (change: Partial<typeof atlas> & { deferred?: boolean; exclude?: string[] }) =>
+        pinnedEvaluationBinding(evaluation, task.prompt, { atlas: { ...atlas, ...change } }, false);
+      expect(bind({})).toBeDefined();
+      for (const change of [{ tokenBudget: study.tokenBudget + 1 }, { projects: ["."] }, { query: "other" }, { deferred: true }, { exclude: task.projects }])
+        expect(() => bind(change)).toThrow("published source strategy");
+    }
   }
 });

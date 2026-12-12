@@ -174,7 +174,7 @@ async function renderNote(id,seq,was,openParams){
  :(typeof fm.tags==='string'&&fm.tags.trim()?[fm.tags]:[]);
  var inInbox=tags.indexOf('inbox')>=0,verified=Array.isArray(fm.verified)?fm.verified:(fm.verified?[fm.verified]:[]);
  var sources=Array.isArray(fm.sources)?fm.sources:(fm.sources?[fm.sources]:[]);
- var isPrivate=Boolean(fm.db_only)||String(id).toLowerCase().startsWith('db_only/'),isComputation=String(fm.type||'').toLowerCase()==='attested computation';
+ var isPrivate=c.private,isComputation=String(fm.type||'').toLowerCase()==='attested computation';
  view.innerHTML=
  '<div class="k-page k-note">'+
   (readonly?readonlyNoticeHtml():'')+

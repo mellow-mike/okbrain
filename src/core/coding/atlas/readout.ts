@@ -20,6 +20,7 @@ import { defaultParams, type Lane, type LearningView, type ReadoutParams } from 
 import { AtlasScanError, trackedAmong } from "./scan.ts";
 import { Atlas, AtlasError, AtlasMissingError, type AtlasLocation, type AtlasVectors } from "./store.ts";
 import { analyzeSource, roles, type Role } from "./structure.ts";
+import { semanticHits, type SemanticEncoder } from "./semantic.ts";
 import {
   dequantize, embedBag, embeddingDim, estimateTokens, ftsQuery, inverseFrequency, queryFeatures, rowDot, sparseVector, stem,
 } from "./text.ts";
@@ -62,10 +63,12 @@ const linkStrength = { defines: 0.8, tests: 0.75, uses: 0.6, cochange: 0.4 } as 
 
 export interface ReadoutOptions {
   workspace: string;
+  /** Opt into local semantic fallback when ordinary evidence is weak. */
+  semantic?: SemanticEncoder;
   /** The task, or a narrower search text. */
   query: string;
   tokenBudget?: number;
-  /** Workspace-relative directories to read from. Defaults to everything imported. */
+  /** Workspace-relative paths to read from. Defaults to everything imported. */
   projects?: string[];
   exclude?: string[];
   slots?: number;
@@ -105,6 +108,7 @@ export interface RankedUnit {
   /** The package, or outside a declared package the leading directories, this unit belongs to. */
   region: string;
   evidence: number;
+  semantic?: number;
   lanes: Record<Lane, number>;
   slot: string;
   selected: boolean;
@@ -183,18 +187,18 @@ function underScope(path: string, directory: string): boolean {
 function searchScope(scopes: readonly string[], excluded: readonly string[]) {
   const params: string[] = [];
   const within = (directories: readonly string[]) => directories.includes(".") ? "1" : directories.map((directory) => {
-    params.push(`${directory}/`, `${directory}0`);
-    return "(f.path >= ? AND f.path < ?)";
+    params.push(directory, `${directory}/`, `${directory}0`);
+    return "(f.path = ? OR (f.path >= ? AND f.path < ?))";
   }).join(" OR ");
   const include = scopes.length && !scopes.includes(".") ? ` AND (${within(scopes)})` : "";
   const exclude = excluded.length ? ` AND NOT (${within(excluded)})` : "";
   return { sql: `${include}${exclude}`, params };
 }
 
-/** File ids under a directory, using the path index as a range scan. */
+/** Match the scope itself and its descendants, just like underScope and searchScope. */
 function filesUnder(atlas: Atlas, directory: string): number[] {
   if (directory === ".") return atlas.all<{ id: number }>("SELECT id FROM files").map(({ id }) => id);
-  return atlas.all<{ id: number }>("SELECT id FROM files WHERE path >= ? AND path < ?", `${directory}/`, `${directory}0`).map(({ id }) => id);
+  return atlas.all<{ id: number }>("SELECT id FROM files WHERE path = ? OR (path >= ? AND path < ?)", directory, `${directory}/`, `${directory}0`).map(({ id }) => id);
 }
 
 function chunked<T>(values: readonly T[], size: number): T[][] {
@@ -214,6 +218,7 @@ function unitDetails(atlas: Atlas, ids: readonly number[]): Map<number, UnitDeta
 }
 
 interface Scored {
+  semantic?: number;
   row: number;
   unit: UnitDetail;
   evidence: number;
@@ -538,6 +543,17 @@ export async function readAtlas(
     best = 0;
     for (let row = 0; row < rows; row++) if (evidence[row]! > best) best = evidence[row]!;
 
+    // An experimental fallback only for weak queries. Keep learned weights
+    // independent of the encoder and reuse the normal selection budget.
+    const semantic = options.semantic && best < 2 * absoluteFloor
+      ? await semanticHits(atlas, options.semantic, query, (id) => {
+        const row = rowOfUnit.get(id);
+        return row !== undefined && (!allowed || allowed[row]) ? row : undefined;
+      }) : undefined;
+    if (semantic) for (const [row, score] of semantic) {
+      evidence[row] = evidence[row]! + score;
+      best = Math.max(best, evidence[row]!);
+    }
     const candidateRows = best > 0 ? topRows(evidence, absoluteFloor * candidateFloor, maxCandidates) : [];
     const details = unitDetails(atlas, candidateRows.map((row) => vectors.index[row * 4]!));
     packages = new Map(atlas.all<PackageDetail>("SELECT id, root, name, manifest, description, files FROM packages").map((pkg) => [pkg.id, pkg]));
@@ -551,6 +567,7 @@ export async function readAtlas(
       const region = multiPackage && root !== "." ? root : unit.path.split("/").slice(0, -1).slice(0, 3).join("/") || "(root)";
       scored.push({
         row, unit, evidence: evidence[row]!, region,
+        ...(semantic?.has(row) ? { semantic: semantic.get(row) } : {}),
         lanes: { lexical: lexical.get(row) ?? 0, dense: denseScore(row), exact: exact.get(row) ?? 0, graph: graph.get(row) ?? 0, experience: experience.get(row) ?? 0 },
       });
     }
@@ -745,6 +762,7 @@ export async function readAtlas(
       ["Used in similar accepted requests", params.lanes.experience * lane.experience],
     ];
     const link = neighbours.get(unit.id);
+    if (candidate.semantic) weighted.push(["Similar signature or comment", candidate.semantic]);
     if (link) weighted.push([`${link.kind === "test" ? "Test link" : link.kind === "cochange" ? "Changes together" : "Import link"} with ${link.via}`, params.lanes.graph * lane.graph]);
     return weighted.sort((a, b) => b[1] - a[1])[0]![0];
   };
@@ -896,6 +914,7 @@ export async function readAtlas(
   const ranked: RankedUnit[] = scored.slice(0, 48).flatMap((candidate, index) => tracking.get(candidate.unit.path) === true ? [{
     path: candidate.unit.path, name: candidate.unit.name, startLine: candidate.unit.start_line, endLine: candidate.unit.end_line, role: candidate.unit.role,
     package: packages.get(candidate.unit.package)?.root ?? ".", region: candidate.region, evidence: Number(candidate.evidence.toFixed(4)),
+    ...(candidate.semantic ? { semantic: Number(candidate.semantic.toFixed(4)) } : {}),
     lanes: Object.fromEntries(Object.entries(candidate.lanes).map(([lane, value]) => [lane, Number(value.toFixed(4))])) as Record<Lane, number>,
     slot: slots.reduce<Slot | undefined>((top, slot) => !top || slot.attention[index]! > top.attention[index]! ? slot : top, undefined)?.name ?? "",
     selected: taken.has(index),

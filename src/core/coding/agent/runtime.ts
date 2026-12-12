@@ -379,7 +379,8 @@ export class AgentRuntime {
       const approved = async (command: string) => project.store.isApproved(command)
         || (policy() === "approved" && (await approvedChecks(confinement.folders)).has(command));
       const map = mapTools({
-        checkout: project.checkout, atlas: this.#options.atlas ?? {}, confinement, base: record.base, hooks: project.paths.hooks,
+        harness: () => harness!,
+        checkout: project.checkout, atlas: this.#options.atlas ?? {}, base: () => record.base, hooks: project.paths.hooks,
         runsWithoutAsking: approved,
       });
       const registry = createRegistry();
@@ -520,11 +521,10 @@ export class AgentRuntime {
       throw new AgentError("Keep the note under 2,000 characters.");
     return this.#use(input.workspace, input.session, async (open) => {
       this.#requireConsent(open);
-      const saved = (await open.harness.snapshot(ApprovalsDoc, open.conversation.id, context))?.approvals.find(({ id }) => id === input.approval);
+      const saved = await answerApproval(open.harness, open.conversation.id, input.approval, input.decision, input.note ?? null, context);
       if (!saved) throw new AgentError(`No approval ${input.approval} exists in this session.`);
-      if (saved.decision !== null && saved.decision !== input.decision) throw new AgentError("That approval was already answered.");
-      if (input.decision === "allow-always") open.project.store.approveCommands([saved.command]);
-      await answerApproval(open.harness, open.conversation.id, input.approval, input.decision, input.note ?? null, context);
+      if (saved.decision !== input.decision) throw new AgentError("That approval was already answered.");
+      if (saved.decision === "allow-always") open.project.store.approveCommands([saved.command]);
       return this.#drive(open, drive);
     });
   }

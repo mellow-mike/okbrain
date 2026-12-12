@@ -2,6 +2,8 @@
 // order runs in its own isolated copy and conversation environment, resolved
 // through `AgentWorkOrderEnvDoc` in `HarnessOptions.env`.
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { budgetedModels, codingBudget, type RequestRouting } from "../history.ts";
+import { taskBudgetExtension } from "../task-budget.ts";
 import type { Models } from "@earendil-works/pi-ai/models";
 import {
   createRegistry,
@@ -9,7 +11,7 @@ import {
   Harness,
   MemoryStorage,
 } from "@earendil-works/pi-durable";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { AtlasLocation } from "../atlas/store.ts";
 import type { DockerWorkerConfig } from "../docker-worker.ts";
 import {
@@ -61,10 +63,14 @@ export interface PreparedAgentOrchestration {
 }
 
 const workOrderToolsByMode: Record<AgentMode, string[]> = {
-  agent: ["read", "write", "edit", "bash", "map_search", "map_facts", "map_checks", "last_commit"],
-  plan: ["read", "map_search", "map_facts", "map_checks", "last_commit"],
-  ask: ["read", "map_search", "map_facts", "map_checks", "last_commit"],
+  agent: ["read", "write", "edit", "bash", "map_search", "read_ranges", "map_facts", "map_checks", "last_commit"],
+  plan: ["read", "map_search", "read_ranges", "map_facts", "map_checks", "last_commit"],
+  ask: ["read", "map_search", "read_ranges", "map_facts", "map_checks", "last_commit"],
 };
+
+function inside(path: string, parent: string): boolean {
+  return parent === "." || path === parent || path.startsWith(`${parent}/`);
+}
 
 /** Give each planned work order its own isolated Git worktree and confined tool set. */
 export async function prepareAgentOrchestration(options: {
@@ -77,6 +83,7 @@ export async function prepareAgentOrchestration(options: {
 }): Promise<PreparedAgentOrchestration> {
   const mode = options.mode ?? "agent";
   const tools = [...workOrderToolsByMode[mode]];
+  const permitted = normaliseFolders(options.permittedFolders ?? ["."]);
   const paths = projectPaths(localProjectId(options.workspace), options.stateDir);
   prepareProjectPaths(paths);
 
@@ -87,6 +94,16 @@ export async function prepareAgentOrchestration(options: {
   try {
     const orders = [];
     for (const order of options.input.orders) {
+      const scope = normaliseFolders([order.scope])[0]!;
+      const folders = order.manifest.projects.length
+        ? normaliseFolders(order.manifest.projects)
+        : scope === "." ? permitted : [scope];
+      // The order already contains its excerpts. Refuse it before dispatch if
+      // its scope exceeds consent, since narrowing only the tools would be too late.
+      if (folders.some((folder) => !inside(folder, scope) || !permitted.some((parent) => inside(folder, parent)))
+        || [...order.sources, ...order.manifest.files].some(({ path }) => !folders.some((folder) => inside(path, folder))))
+        throw new Error(`Work order ${order.id} exceeds its permitted folders. Plan it again with the selected folders.`);
+
       const slug = branchSlug(`${options.session}-${order.id}`);
       const copy = await createIsolatedCopy(
         options.workspace,
@@ -98,9 +115,7 @@ export async function prepareAgentOrchestration(options: {
       taken.add(copy.name);
       createdCopies.push({ path: copy.path, branch: copy.branch });
 
-      const folders = order.manifest.projects.length > 0
-        ? normaliseFolders(order.manifest.projects)
-        : normaliseFolders(order.scope === "." ? (options.permittedFolders ?? ["."]) : [order.scope]);
+      new Confinement(copy.path, folders).verifyFolders();
 
       const agentScope: WorkOrderAgentScope = {
         worktreePath: copy.path,
@@ -169,12 +184,16 @@ export async function runAgentOrchestration(options: {
 
   const orderByWorktree = new Map(prepared.workOrders.map((item) => [item.agentScope.worktreePath, item]));
   const envCache = new Map<string, ConfinedEnv>();
-  const getOrderEnv = (worktreePath: string, scopes: readonly string[]) => {
-    const key = `${worktreePath}\0${scopes.join(",")}`;
-    let cached = envCache.get(key);
+  const orderFor = (worktreePath: string) => {
+    const order = orderByWorktree.get(worktreePath);
+    if (!order) throw new Error("No work order owns this isolated copy.");
+    return order;
+  };
+  const getOrderEnv = (worktreePath: string) => {
+    let cached = envCache.get(worktreePath);
     if (!cached) {
-      const orderId = orderByWorktree.get(worktreePath)?.orderId ?? "order";
-      const scratch = privateDirectory(join(paths.tmp, `orch-${orderId}`));
+      const { scopes } = orderFor(worktreePath).agentScope;
+      const scratch = privateDirectory(join(paths.tmp, basename(worktreePath)));
       const shellEnv = scrubbedShellEnvironment(
         { home: paths.home, tmp: scratch, gitConfig: paths.gitConfig, lineEndings },
         options.sourceEnv,
@@ -188,39 +207,39 @@ export async function runAgentOrchestration(options: {
         ...(options.dockerWorker ? { dockerWorker: options.dockerWorker } : {}),
         ...(options.shellPath ? { shellPath: options.shellPath } : {}),
       });
-      envCache.set(key, cached);
+      envCache.set(worktreePath, cached);
     }
     return cached;
   };
 
-  const firstOrder = prepared.workOrders[0];
-  const rootConfinement = new Confinement(
-    firstOrder?.agentScope.worktreePath ?? prepared.workspace,
-    firstOrder?.agentScope.scopes ?? ["."],
-  );
+  let harness!: Harness;
   const map = mapTools({
+    harness: () => harness,
     checkout: prepared.workspace,
     atlas: options.atlas ?? {},
-    confinement: rootConfinement,
-    base: firstOrder?.agentScope.baseCommit ?? "HEAD",
+    base: (root) => orderFor(root).agentScope.baseCommit,
     hooks: paths.hooks,
     runsWithoutAsking: () => false,
   });
 
   const registry = createRegistry();
-  let harness!: Harness;
   registry.install(orchestrationExtension);
+  const routing: RequestRouting = { openRouter: prepared.input.openRouter };
+  if (prepared.input.budget) routing.taskRequestId = prepared.input.requestId;
+  const model = options.models.getModel(options.provider, options.model);
+  if (!model) throw new Error("The agent orchestration model is unavailable.");
+  const budget = codingBudget(model);
+  registry.install(taskBudgetExtension(() => harness, routing, options.models, budget));
   registry.install(defineExtension({
     name: "okbrain-agent-workorder-tools",
     tools: [readTool, writeTool, editTool, bashTool, ...map],
   }));
   registry.install(policyExtension({
     session: () => harness,
-    confinement: rootConfinement,
-    confinementFor: async (conversationId, ctx) => {
+    confinement: async (conversationId, ctx) => {
       const doc = await harness.snapshot(AgentWorkOrderEnvDoc, conversationId, ctx);
-      if (doc?.worktreePath) return getOrderEnv(doc.worktreePath, doc.scopes).confinement;
-      return rootConfinement;
+      if (!doc?.worktreePath) throw new Error("No isolated copy for this work order.");
+      return getOrderEnv(doc.worktreePath).confinement;
     },
     policy: () => policy,
     covered: () => true,
@@ -233,11 +252,12 @@ export async function runAgentOrchestration(options: {
   harness = await Harness.open(
     storage,
     {
-      models: options.models,
+      models: budgetedModels(options.models, budget, prepared.input.requestId, routing),
+      settings: routing.taskRequestId ? { retry: { enabled: false } } : undefined,
       registry,
       env: async (target, envContext) => {
         const doc = await target.read.snapshot(AgentWorkOrderEnvDoc, target.conversationId, envContext);
-        if (doc?.worktreePath) return getOrderEnv(doc.worktreePath, doc.scopes);
+        if (doc?.worktreePath) return getOrderEnv(doc.worktreePath);
         return undefined;
       },
     },

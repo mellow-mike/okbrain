@@ -30,6 +30,8 @@ import {
   budgetedModels, codingBudget, codingHistory, compactionPolicy, contextBudgetError, estimateCodingContext, newRequestFits,
   type CodingBudget, type RequestRouting,
 } from "./history.ts";
+import { addUsage, noUsage } from "./usage.ts";
+import { taskBudgetExtension } from "./task-budget.ts";
 import { evaluationInput, type EvaluationInput } from "./evaluation.ts";
 import {
   confirmedPackageReviewParts, createPackageReview, PackageReviewError, packageReviewExtension, packageReviewIds,
@@ -117,7 +119,7 @@ export type CodingSessionResult = {
   orchestration?: OrchestrationResult;
 } & (
   | { status: "done"; text: string; usage: Usage; stopReason: AssistantMessage["stopReason"] }
-  | { status: "unanswered"; reason: string }
+  | { status: "unanswered"; reason: string; usage?: Usage }
 );
 
 export type CodingSessionIdentity = Pick<CodingSessionOptions, "workspace" | "session" | "provider" | "model" | "thinkingLevel" | "branch">;
@@ -652,11 +654,16 @@ async function withCodingSession<T>(
       registry.install(history);
       registry.install(packageReviewExtension);
       registry.install(orchestrationExtension);
+      registry.install(taskBudgetExtension(() => harness!, routing, models, budget));
       registry.install(sourceTool.extension);
       harness = await Harness.open(storage, {
         models: budget ? budgetedModels(models, budget, affinity, routing) : models,
         registry,
-        settings: { compaction: budget ? compactionPolicy(budget) : { backgroundTokens: 0 } },
+        settings: {
+          compaction: budget ? compactionPolicy(budget) : { backgroundTokens: 0 },
+          // Resolve after admission or recovery. The approved route owns retries.
+          get retry() { return routing.taskRequestId ? { enabled: false } : undefined; },
+        },
       }, context);
       let root = await harness.conversation(ROOT_CONVERSATION_ID, context);
       let parent: CodingBranchSession | undefined;
@@ -1152,30 +1159,16 @@ function savedManifest(content: string | undefined): RepositoryContextManifest |
   }
 }
 
-function evaluatedPackages(input: unknown): EvaluationInput | undefined {
-  if (!input || typeof input !== "object" || !("parts" in input) || !Array.isArray(input.parts)) return;
-  const parts = input.parts.flatMap((part) => {
+function evaluatedOrders(input: unknown): EvaluationInput | undefined {
+  if (!input || typeof input !== "object") return;
+  const orders = "parts" in input ? input.parts : "orders" in input ? input.orders : undefined;
+  if (!Array.isArray(orders)) return;
+  const parts = orders.flatMap((part) => {
     const saved = typeof part?.content === "string" && evaluationInput(part.content);
     return saved ? [saved] : [];
   });
   const first = parts[0];
   if (first) return { task: first.task, sources: parts.flatMap(({ sources }) => sources) };
-}
-
-async function savedAnswer(storage: SqliteStorage, submission: SubmissionRecord): Promise<AssistantMessage | undefined> {
-  if (submission.answer === undefined) return undefined;
-  const entry = (await storage.entry(submission.conversationId, submission.answer, context))?.entry;
-  const answer = entry?.conversationId === submission.conversationId && AssistantEntry.is(entry) ? entry.model?.[0] : undefined;
-  if (answer?.role !== "assistant") throw new CodingError("The stored assistant message could not be loaded.");
-  return answer;
-}
-
-function addCodingUsage(total: Usage, usage: Usage) {
-  for (const key of ["input", "output", "cacheRead", "cacheWrite", "totalTokens"] as const) total[key] += usage[key];
-  for (const key of ["input", "output", "cacheRead", "cacheWrite", "total"] as const) total.cost[key] += usage.cost[key];
-  for (const key of ["reasoning", "cacheWrite1h"] as const) {
-    if (usage[key] !== undefined) total[key] = (total[key] ?? 0) + usage[key];
-  }
 }
 
 async function codingConversationUsage(harness: Harness, storage: SqliteStorage, root: Conversation, includeChildren: boolean) {
@@ -1189,7 +1182,7 @@ async function codingConversationUsage(harness: Harness, storage: SqliteStorage,
       const usage = await harness.snapshot(UsageDoc, child.id, context);
       if (!usage) continue;
       for (const bucket of ["models", "tools"] as const) for (const [key, value] of Object.entries(usage[bucket])) {
-        if (Object.hasOwn(combined[bucket], key)) addCodingUsage(combined[bucket][key]!, value);
+        if (Object.hasOwn(combined[bucket], key)) addUsage(combined[bucket][key]!, value);
         else combined[bucket][key] = structuredClone(value);
       }
     }
@@ -1198,22 +1191,37 @@ async function codingConversationUsage(harness: Harness, storage: SqliteStorage,
   return { own, combined };
 }
 
-async function requestUsage(storage: SqliteStorage, submission: SubmissionRecord, final: Usage, lookup: boolean): Promise<Usage> {
-  if (!lookup || submission.entry === undefined || submission.answer === undefined) return final;
-  const query = { conversationId: submission.conversationId, minEntryId: submission.entry, maxEntryId: submission.answer };
-  const totals = { ...final, cost: { ...final.cost } };
+/** Inputs in a coding conversation run serially. A failed request has no answer entry to bound its attempts. */
+async function requestEnd(storage: SqliteStorage, submission: SettledSubmissionRecord) {
+  if (submission.answer !== undefined || submission.entry === undefined) return submission.answer;
+  let cursor: Cursor | undefined;
+  do {
+    const page = await storage.scanSubmissions({ conversationId: submission.conversationId }, 64, cursor, context);
+    // Including the next user input or reset is safe because only assistant entries contribute usage.
+    for (const next of page.items) if (next.entry !== undefined && next.entry > submission.entry) return next.entry;
+    cursor = page.next;
+  } while (cursor);
+}
+
+/** Pi commits each attempt as an assistant entry, including retries and rounds before tool results. */
+async function requestUsage(storage: SqliteStorage, submission: SettledSubmissionRecord) {
+  if (submission.entry === undefined) return {};
+  const query = { conversationId: submission.conversationId, minEntryId: submission.entry, maxEntryId: await requestEnd(storage, submission) };
+  const usage = noUsage();
+  let answer: AssistantMessage | undefined;
   let cursor: Cursor | undefined;
   do {
     const page = await storage.scanEntries(query, 32, cursor, context);
     for (const entry of page.items) {
-      if (entry.id === submission.answer || !AssistantEntry.is(entry)) continue;
-      const answer = entry.model?.[0];
-      if (answer?.role !== "assistant") continue;
-      addCodingUsage(totals, answer.usage);
+      if (entry.conversationId !== submission.conversationId || !AssistantEntry.is(entry)) continue;
+      const message = entry.model?.[0];
+      if (message?.role !== "assistant") continue;
+      if (entry.id === submission.answer) answer = message;
+      addUsage(usage, message.usage);
     }
     cursor = page.next;
   } while (cursor);
-  return totals;
+  return { answer, usage };
 }
 
 function unansweredReason(submission: SubmissionRecord): string | undefined {
@@ -1224,20 +1232,18 @@ async function codingReceipt(
   storage: SqliteStorage,
   settled: SettledSubmissionRecord,
   identity: { session: string; requestId: string },
+  content?: string,
 ): Promise<CodingSessionResult> {
-  const content = await savedUserContent(storage, settled);
-  const repositoryContext = savedManifest(content);
+  const repositoryContext = savedManifest(content ?? await savedUserContent(storage, settled));
+  const { answer, usage } = await requestUsage(storage, settled);
   const receipt = { ...identity, ...(repositoryContext ? { repositoryContext } : {}) };
   if (settled.status === "unanswered") {
-    return { ...receipt, status: "unanswered", reason: unansweredReason(settled) ?? settled.reason };
+    return { ...receipt, status: "unanswered", reason: unansweredReason(settled) ?? settled.reason,
+      ...(usage?.totalTokens ? { usage } : {}) };
   }
-  const answer = await savedAnswer(storage, settled);
-  if (!answer) throw new CodingError("The stored request has no assistant answer.");
+  if (!answer || !usage) throw new CodingError("The stored request has no assistant answer.");
   const text = answer.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("");
-  return {
-    ...receipt, status: "done", text, stopReason: answer.stopReason,
-    usage: await requestUsage(storage, settled, answer.usage, approvedSourceLookupEnabled(content)),
-  };
+  return { ...receipt, status: "done", text, stopReason: answer.stopReason, usage };
 }
 
 /** A request that runs as a durable task of its own: an independent package review or an orchestrated request. */
@@ -1250,8 +1256,25 @@ async function findRequestTask(harness: Harness, requestId: string): Promise<Req
   if (orchestration !== undefined) return { id: orchestration, orchestrated: true };
 }
 
-function requestTaskReceipt(task: RequestTask, outcome: TaskOutcome<unknown>) {
-  return task.orchestrated ? orchestrationReceipt(outcome as TaskOutcome<OrchestrationResult>) : packageReviewReceipt(outcome as TaskOutcome<ChildReview[]>);
+async function requestTaskReceipt(harness: Harness, storage: SqliteStorage, task: RequestTask, outcome: TaskOutcome<unknown>) {
+  const receipt = task.orchestrated
+    ? orchestrationReceipt(outcome as TaskOutcome<OrchestrationResult>)
+    : packageReviewReceipt(outcome as TaskOutcome<ChildReview[]>);
+  if (outcome.status === "completed") return receipt;
+  // Cancellation can discard the collected results after workers have spent tokens.
+  // Only conversations owned by this request's child tasks belong to its bill.
+  const usage = noUsage();
+  let cursor: Cursor | undefined;
+  do {
+    const page = await storage.scanConversations({ ownerConversationId: ROOT_CONVERSATION_ID }, 64, cursor, context);
+    for (const child of page.items) {
+      if (!child.owner || (await storage.task(child.owner.taskId, context))?.owner !== task.id) continue;
+      const saved = await harness.snapshot(UsageDoc, child.id, context);
+      for (const amounts of Object.values(saved?.models ?? {})) addUsage(usage, amounts);
+    }
+    cursor = page.next;
+  } while (cursor);
+  return usage.totalTokens ? { ...receipt, usage } : receipt;
 }
 
 const requestTaskIds = (inspection: HarnessInspection): string[] => [...packageReviewIds(inspection), ...orchestrationIds(inspection)];
@@ -1289,9 +1312,11 @@ export async function runCodingSession(
     }
     if (packageTask) {
       const task = await harness.getTask(packageTask.id, context);
-      if (task?.state.status === "terminal") return { ...identity, ...requestTaskReceipt(packageTask, task.state.outcome) };
+      if (task?.state.status === "terminal") return { ...identity, ...await requestTaskReceipt(harness, storage, packageTask, task.state.outcome) };
       // A resumed orchestrated request sends under the preferences it was admitted with.
       routing.openRouter = savedOpenRouter(task?.input);
+      if (packageTask.orchestrated && task?.input && typeof task.input === "object" && "budget" in task.input)
+        routing.taskRequestId = options.requestId;
     }
     if (!existing && !packageTask && !hasNewInput) {
       throw new CodingError(`No saved request ${options.requestId} exists in coding session ${options.session}.`);
@@ -1339,6 +1364,7 @@ export async function runCodingSession(
           }
         }
         routing.openRouter = orchestration.openRouter;
+        if (orchestration.budget) routing.taskRequestId = options.requestId;
       }
       else content = input.content;
       if ([...(content === undefined ? [] : [content]), ...(packageParts?.map((part) => part.content) ?? [])]
@@ -1388,7 +1414,7 @@ export async function runCodingSession(
         }
         if (cancellation) await cancellation;
         const settled = await harness.waitForTask(task, context);
-        return { ...identity, ...requestTaskReceipt(started, settled.state.outcome) };
+        return { ...identity, ...await requestTaskReceipt(harness, storage, started, settled.state.outcome) };
       } finally {
         signal?.removeEventListener("abort", cancel);
         await stopProgress?.();
@@ -1448,11 +1474,11 @@ export async function cancelCodingRequest(
     const packageTask = options.branch ? undefined : await findRequestTask(harness, options.requestId);
     if (packageTask) {
       const task = await harness.getTask(packageTask.id, context);
-      if (task?.state.status === "terminal") return { ...identity, ...requestTaskReceipt(packageTask, task.state.outcome) };
+      if (task?.state.status === "terminal") return { ...identity, ...await requestTaskReceipt(harness, storage, packageTask, task.state.outcome) };
       requireNoPendingCompaction(await harness.inspect(context));
       await harness.abortTask(packageTask.id, context);
       const settled = await harness.waitForTask(packageTask.id, context);
-      return { ...identity, ...requestTaskReceipt(packageTask, settled.state.outcome) };
+      return { ...identity, ...await requestTaskReceipt(harness, storage, packageTask, settled.state.outcome) };
     }
     const saved = root && await storage.submissionByRequest(root.id, options.requestId, context);
     if (!root || !saved) throw new CodingError(`No saved request ${options.requestId} exists in coding session ${options.session}.`);
@@ -1531,8 +1557,9 @@ async function readCodingSessionStatus(
       if (comparison) throw new CodingError("Compare completed ordinary coding requests.");
       const task = await harness.getTask(taskId, context);
       const identity = { session: options.session, requestId: options.requestId };
-      const receipt = task?.state.status === "terminal" ? { ...identity, ...requestTaskReceipt(requestTask, task.state.outcome) } : undefined;
-      const saved = options.includeEvaluationInput && !requestTask.orchestrated ? evaluatedPackages(task?.input) : undefined;
+      const receipt: CodingSessionResult | undefined = task?.state.status === "terminal"
+        ? { ...identity, ...await requestTaskReceipt(harness, storage, requestTask, task.state.outcome) } : undefined;
+      const saved = options.includeEvaluationInput ? evaluatedOrders(task?.input) : undefined;
       const savedInput = options.includeSavedSource || options.includeSavedPrompt
         ? (requestTask.orchestrated ? savedOrchestrationSource(task?.input, options.requestId) : savedPackageSource(task?.input, options.requestId))
         : undefined;
@@ -1541,7 +1568,8 @@ async function readCodingSessionStatus(
         : undefined;
       result.request = {
         requestId: options.requestId, status: receipt?.status ?? "placed",
-        ...(receipt?.status === "done" ? { usage: receipt.usage, stopReason: receipt.stopReason } : {}),
+        ...(receipt?.usage ? { usage: receipt.usage } : {}),
+        ...(receipt?.status === "done" ? { stopReason: receipt.stopReason } : {}),
         ...(receipt?.status === "unanswered" ? { reason: receipt.reason } : {}),
         ...(receipt && options.includeReceipt ? { receipt } : {}),
         ...(saved ? { evaluationInput: saved } : {}),
@@ -1566,13 +1594,8 @@ async function readCodingSessionStatus(
       ? await readApprovedSourceLookupReceipt(harness, storage, submission, content, context) : undefined;
     const repositoryContext = savedManifest(content);
     const saved = !options.includeEvaluationInput || content === undefined ? undefined : evaluationInput(content);
-    const receipt = options.includeReceipt && (submission.status === "done" || submission.status === "unanswered")
-      ? await codingReceipt(storage, submission, { session: options.session, requestId: options.requestId }) : undefined;
-    const answer = receipt ? undefined : await savedAnswer(storage, submission);
-    const accounting = receipt?.status === "done" ? { usage: receipt.usage, stopReason: receipt.stopReason } : answer ? {
-      usage: await requestUsage(storage, submission, answer.usage, lookup),
-      stopReason: answer.stopReason,
-    } : {};
+    const receipt = submission.type === "input" && (submission.status === "done" || submission.status === "unanswered")
+      ? await codingReceipt(storage, submission, { session: options.session, requestId: options.requestId }, content) : undefined;
     const input = comparison || options.includeSavedSource || options.includeSavedPrompt || (options.includeSourcePaths && !repositoryContext)
       ? savedSource(content) : undefined;
     if (comparison && (receipt?.status !== "done" || input?.savedPrompt === undefined || input.savedSource === undefined))
@@ -1584,10 +1607,11 @@ async function readCodingSessionStatus(
       ...(lookup ? { approvedSourceLookup: true } : {}),
       ...(sourceLookup ? { sourceLookup } : {}),
       ...(repositoryContext ? { repositoryContext } : {}),
-      ...accounting,
+      ...(receipt?.usage ? { usage: receipt.usage } : {}),
+      ...(receipt?.status === "done" ? { stopReason: receipt.stopReason } : {}),
       ...(reason ? { reason } : {}),
       ...(saved ? { evaluationInput: saved } : {}),
-      ...(receipt ? { receipt } : {}),
+      ...(receipt && options.includeReceipt ? { receipt } : {}),
       ...(options.includeSavedSource ? input : {}),
       ...(comparison || options.includeSavedPrompt ? { savedPrompt: input?.savedPrompt } : {}),
       ...(options.includeSourcePaths && files ? { sourcePaths: files.map(({ path }) => path) } : {}),

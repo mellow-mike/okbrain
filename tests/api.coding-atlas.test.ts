@@ -120,6 +120,12 @@ test("a project imports its map, previews a selection, runs it, and learns from 
   expect(preview.sourceManifest).toMatchObject({ source: "atlas", id: preview.manifest.id });
   expect(JSON.stringify(preview.sourceManifest)).not.toContain("AUTH_REFRESH");
   expect(JSON.stringify(preview.sourceManifest)).not.toContain(prompt);
+  // An exact file exclusion applies to every retrieval lane, including lookup candidates.
+  const excluded = await call<Preview>(path + "/preview", { ...selection, prompt, exclude: ["packages/auth/src/session.ts"], deferred: true }, member.token);
+  expect(JSON.stringify(excluded)).not.toContain("packages/auth/src/session.ts");
+  expect(excluded.excerpts.some(({ path }) => path === "packages/auth/tests/session.test.ts")).toBe(true);
+  const exact = await call<Preview>(path + "/preview", { ...selection, prompt, projects: ["packages/auth/src/session.ts"] }, member.token);
+  expect(exact.excerpts.map(({ path }) => path)).toEqual(["packages/auth/src/session.ts"]);
   // The map never reads outside the project's permitted directories.
   expect((await request(path + "/preview", { ...selection, prompt, projects: ["."] })).status).toBe(403);
   expect((await request(path + "/preview", { ...selection, prompt, projects: ["../elsewhere"] })).status).toBe(400);
@@ -177,7 +183,7 @@ test("local standalone browser sessions preview, admit, and review repository-ma
   expect(mapPreview.ranked.length).toBeGreaterThan(0);
   expect(mapPreview.excerpts.some(({ path }) => path === "packages/auth/src/session.ts")).toBe(true);
   const selection = { workspace, source: "orchestrated", session: "standalone-atlas", requestId: "orchestrated-1", provider: "openai", model: "strong",
-    prompt: "Trace refreshSession, endSession and signToken, and computeTax with publishInvoice and InvoiceSchema.", workers: 2, contextTokens: 900,
+    prompt: "Trace refreshSession, endSession and signToken, and computeTax with publishInvoice and InvoiceSchema.", workers: 2, contextTokens: 4096,
     routing: { version: 1, learn: false, roles: { worker: [{ provider: "openai", model: "cheap" }] } } };
   const before = seen.length;
   const preview = await call<Plan>("/standalone/preview", selection);
@@ -229,12 +235,14 @@ test("an orchestrated request uses the project's routing policy and one approved
   expect(await call(path + "/routing")).toEqual({ policy });
 
   const prompt = "Trace refreshSession, endSession and signToken, and computeTax with publishInvoice and InvoiceSchema.";
-  const selection = { source: "orchestrated", workers: 2, tokenBudget: 900 };
+  const selection = { source: "orchestrated", workers: 2, tokenBudget: 4096 };
   const preview = await call<Plan>(path + "/preview", { ...selection, prompt }, member.token);
   expect(preview.plan.mode).toBe("fan-out");
   expect(preview.plan.orders.map(({ scope }) => scope).sort()).toEqual(["packages/auth", "packages/billing"]);
   expect(preview.plan.orders.every(({ route }) => route.choice.model === "cheap" && route.fallbacks[0]?.model === "strong")).toBe(true);
-  expect(preview.sourceManifest).toMatchObject({ source: "orchestrated", id: preview.id, orders: expect.arrayContaining([
+  expect(preview.sourceManifest).toMatchObject({ source: "orchestrated", id: preview.id,
+    budget: { limitTokens: 4096, workerTokens: [1024, 1024], retryTokens: 1024, synthesisTokens: 1024 },
+    orders: expect.arrayContaining([
     expect.objectContaining({ scope: "packages/auth", models: [{ provider: "openai", model: "cheap" }, { provider: "openai", model: "strong" }] }),
   ]) });
   expect(JSON.stringify(preview.sourceManifest)).not.toContain("AUTH_REFRESH");
@@ -251,9 +259,12 @@ test("an orchestrated request uses the project's routing policy and one approved
   expect(finished.run.status).toBe("done");
   const calls = seen.slice(before);
   expect(calls.filter(({ request: sent }) => sent.workOrder).map(({ model }) => model)).toEqual(["cheap", "cheap"]);
-  expect(calls.find(({ request: sent }) => sent.reports)?.model).toBe("strong");
-  expect(finished.pi?.request?.receipt?.text).toBe("Combined result.");
+  expect(calls.some(({ request: sent }) => sent.reports)).toBe(false);
+  expect(finished.pi?.request?.receipt?.text).toContain("## packages/auth");
   expect(finished.pi?.request?.receipt?.orchestration?.orders.map(({ model }) => model)).toEqual(["openai/cheap", "openai/cheap"]);
+  expect(finished.report?.receipt?.orchestration).toMatchObject({
+    budget: { limitTokens: 4096, workerTokens: [1024, 1024], blocked: 0, spentTokens: expect.any(Number) },
+  });
   expect(finished.report?.receipt?.orchestration?.orders.map(({ model }) => model)).toEqual(["openai/cheap", "openai/cheap"]);
 
   // A policy change cannot rebind an approved plan. An identical retry reads its settled run.
@@ -306,7 +317,7 @@ test("the repository map commands stay local and work from the command line", as
   expect((await okb(["code", "plan", "--workspace", workspace, "--provider", "openai", "--model", "gpt-5-mini", "--prompt", "x", "--routing-json", "{"])).code).toBe(2);
 
   // A plan lists everything each worker is sent, and prints all of it on request: excerpts, map lines, and facts.
-  const planned = ["code", "plan", "--workspace", workspace, "--provider", "openai", "--model", "gpt-5-mini", "--workers", "2", "--context-tokens", "900",
+  const planned = ["code", "plan", "--workspace", workspace, "--provider", "openai", "--model", "gpt-5-mini", "--workers", "2", "--context-tokens", "4096",
     "--prompt", "Trace refreshSession, endSession and signToken, and computeTax with publishInvoice and InvoiceSchema.",
     "--routing-json", JSON.stringify({ version: 1, roles: { worker: [{ provider: "openai", model: "gpt-5-mini", thinkingLevel: "low" }] }, openRouter: { dataCollection: "deny" } })];
   const brief = await okb(planned);
@@ -365,4 +376,38 @@ test("the repository map commands stay local and work from the command line", as
   expect((await okb([...run, "--atlas", "--context-id", "0".repeat(64)])).stderr).toContain("Set OPENAI_API_KEY");
   expect((await okb(["code", "forget", "--workspace", workspace])).code).toBe(2);
   expect((await okb(["code", "forget", "--workspace", workspace, "--everything"])).stdout).toContain("Deleted all learned state");
+});
+
+test("an independent evaluation covers all approved work orders under one orchestrated attempt", async () => {
+  const { call, request } = client(api.url);
+  const project = await call<{ id: string }>("/projects", {
+    title: "Orchestrated evaluation", workspace: fixture.workspace, scopes: ["packages"], provider: "openai", model: "strong",
+  });
+  const path = "/projects/" + project.id;
+  const member = await call<{ token: string }>(path + "/members", { name: "independent-reviewer" });
+  await call(path + "/import", { historyCommits: 0 });
+  expect((await waitFor(() => call<MapState>(path + "/import"), ({ status }) => status !== "running")).imported).toBe(true);
+  const prompt = "Trace refreshSession, endSession and signToken, and computeTax with publishInvoice and InvoiceSchema.";
+  const selection = { source: "orchestrated", workers: 2, tokenBudget: 8192, prompt };
+  type Excerpt = { path: string; startLine: number; endLine: number; content: string };
+  const { plan, id } = await call<{ id: string; plan: { orders: { excerpts: Excerpt[] }[] } }>(
+    path + "/preview", { ...selection, measurePreview: true });
+  expect(plan.orders).toHaveLength(2);
+  const evidence = plan.orders.map(({ excerpts }) => `${excerpts[0]!.path}:${excerpts[0]!.startLine}`);
+  const identity = { session: "measurement", requestId: "orchestrated" };
+  const evaluation = { series: "cross-packages", task: "trace", evidence };
+  await call(path + "/run", { ...selection, ...identity, evaluation, previewId: id, approved: true });
+  const result = await waitFor(() => call<{ run: Run; pi?: { request?: { usage?: { totalTokens: number } } } }>(
+    path + "/inspect", identity), ({ run }) => run.status !== "running");
+  expect(result.run.status).toBe("done");
+  const tokens = result.pi?.request?.usage?.totalTokens;
+  expect(tokens).toBeGreaterThan(0);
+  const review = await call<{ task: string; evidencePresent: number[]; sources: Excerpt[] }>(path + "/evaluation-inspect", identity, member.token);
+  expect(review).toMatchObject({ task: prompt, evidencePresent: [0, 1], sources: plan.orders.flatMap(({ excerpts }) => excerpts) });
+  const decision = { ...identity, decision: "accepted", verified: [0, 1] };
+  expect((await request(path + "/evaluation-review", decision)).status).toBe(403);
+  await call(path + "/evaluation-review", decision, member.token);
+  expect(await call(path + "/evaluations")).toMatchObject({
+    groups: [{ strategy: "orchestrated", attempts: 1, accepted: 1, previewCount: 1, tokensPerAccepted: tokens }],
+  });
 });

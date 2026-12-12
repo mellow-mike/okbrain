@@ -270,9 +270,21 @@ function routeLabel(route){
  return chosen+(chosen===name(route.baseline)?'':' (baseline '+name(route.baseline)+')')+
  (route.fallbacks.length?', then '+route.fallbacks.map(name).join(', ')+' if its provider fails':'');
 }
+function taskBudgetUsage(budget){
+ return _el('p',{className:budget.blocked?'notice':'muted',textContent:
+ 'Shared task budget — used '+budget.spentTokens.toLocaleString()+' of '+budget.limitTokens.toLocaleString()+' estimated input tokens.'+
+ (budget.blocked?' '+budget.blocked+(budget.blocked===1?' call was':' calls were')+' blocked. Preview and approve a new request to continue.':'')});
+}
 function planContents(el,plan){
- const summary=_el('p',{textContent:(plan.mode==='fan-out'?plan.orders.length+' workers. ':'One worker. ')+plan.reason+' About '+plan.estimatedTokens.toLocaleString()+' estimated input tokens across all planned calls.'});
+ const budget=plan.budget;
+ const summary=_el('p',{textContent:(plan.mode==='fan-out'?plan.orders.length+' workers. ':'One worker. ')+plan.reason});
  const pieces=[summary];
+ if(budget){
+ pieces.push(_el('p',{textContent:'Shared task budget — '+budget.limitTokens.toLocaleString()+' estimated input tokens. '+
+  'Initial worker input uses about '+(plan.estimatedTokens-budget.synthesisTokens).toLocaleString()+' tokens. '+
+  'Reserved '+budget.retryTokens.toLocaleString()+' tokens for retries and '+budget.synthesisTokens.toLocaleString()+' for conditional synthesis.'}),
+  _el('p',{className:'muted',textContent:'Calls that exceed the remaining budget are blocked. Preview and approve a new request to continue.'}));
+ }
  if(plan.openRouter){
  const preferences=plan.openRouter,note=_el('p',{className:'muted'});
  note.dataset.openRouter='';
@@ -286,20 +298,27 @@ function planContents(el,plan){
  pieces.push(note);
  }
  for(const warning of plan.warnings||[]){const note=_el('p',{className:'muted',textContent:warning,_a:[['role','note']]});pieces.push(note);}
- for(const order of plan.orders){
+ for(const [index,order] of plan.orders.entries()){
  const section=_el('section',{className:'stack'});
  section.dataset.workOrder=order.id;
  const title=_el('h4',{textContent:order.scope==='.'?'Whole selection':order.scope});
  const model=_el('p',{className:'muted',textContent:'Model: '+routeLabel(order.route)+'. '+order.route.reason}),items=_el('div',{className:'stack'});
  previewContents(items,order);
  const goal=_el('p',{textContent:order.goal});
- section.append(title,model,goal);
+ section.append(title);
+ if(budget)section.append(_el('p',{textContent:'Worker share — '+budget.workerTokens[index].toLocaleString()+' input tokens.'}));
+ section.append(model,goal);
  if(order.allowedDirectories?.length)section.append(listBlock('Allowed directories',order.allowedDirectories));
  section.append(items);
  if(order.interfaces.length)section.append(listBlock('Links to other work orders',order.interfaces));
  pieces.push(section);
  }
- if(plan.synthesis){const combine=_el('p',{className:'muted',textContent:'The reports are combined by '+routeLabel(plan.synthesis.route)+'.'});pieces.push(combine);}
+ if(plan.synthesis){
+ const route=routeLabel(plan.synthesis.route);
+ pieces.push(_el('p',{className:'muted',textContent:budget
+  ?'Independent reports are joined locally. Only dependencies, conflicts or out-of-scope changes trigger a review of worker reports by '+route+'.'
+  :'The reports are combined by '+route+'.'}));
+ }
  el.replaceChildren(...pieces);
 }
 function previewContents(el,preview){
@@ -328,7 +347,7 @@ function previewContents(el,preview){
  el.replaceChildren(...pieces);
 }
 window.okbCodingPreview={
- disclosure,listBlock,routeLabel,planContents,previewContents,
+ disclosure,listBlock,routeLabel,planContents,previewContents,taskBudgetUsage,
  openCodingSse,stopStreamHandle,defaultModels,entries,field,report,workspaceIcon,
  usageText,sourceLookupSummary,contextSummary,sessionUsage,
  showTaskProgress,taskProgressPanel,mountSourceManifest,mountRunCopies,repositoryTree,

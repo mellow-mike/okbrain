@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import type { Context } from "@earendil-works/chord";
 import type { Usage } from "@earendil-works/pi-ai";
-import { AssistantEntry, configure, defineDocFamily, defineExtension, defineTask, type Conversation, type Harness,
+import { AssistantEntry, configure, defineDocFamily, defineExtension, defineTask, UsageDoc, type Conversation, type Harness,
   type HarnessInspection, type TaskId, type TaskOutcome } from "@earendil-works/pi-durable";
+import { addUsage, noUsage } from "./usage.ts";
 import { profilePath } from "./project-profile.ts";
 import { selectRepositoryContext, type RepositoryContextSelection } from "./repository-context.ts";
 
@@ -114,6 +115,10 @@ const ReviewPackage = defineTask<Part, { phase: "review" }, ChildReview>({
       const request = await conversation.submit({ type: "input", requestId: input.requestId, content: input.content, whenBusy: "reject" }, context);
       const settled = await request.wait(context);
       const result: ChildReview = { project: input.project, requestId: input.requestId, conversationId, sources: input.sources };
+      // Each package has its own conversation. Its ledger includes failed model attempts and retries.
+      const usage = noUsage();
+      for (const attempt of Object.values((await runtime.snapshot(UsageDoc, id, context))?.models ?? {})) addUsage(usage, attempt);
+      if (usage.totalTokens) result.usage = usage;
       if (settled.status === "unanswered") {
         result.reason = settled.reason;
       } else {
@@ -124,7 +129,7 @@ const ReviewPackage = defineTask<Part, { phase: "review" }, ChildReview>({
         const text = answer.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("");
         if (text.trim()) result.summary = text.length > maxSummaryChars ? text.slice(0, maxSummaryChars) + "…" : text;
         else result.reason = "No written summary was returned.";
-        result.usage = answer.usage;
+        result.usage ??= answer.usage;
       }
       await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result } }), context);
     },
@@ -197,15 +202,12 @@ export async function createPackageReview(root: Conversation, requestId: string,
 export function packageReviewReceipt(outcome: TaskOutcome<ChildReview[]>) {
   if (outcome.status !== "completed") return { status: "unanswered" as const, reason: outcome.status === "aborted" ? "Package review cancelled." : "The package review could not finish." };
   const packageReviews = outcome.result;
+  const usage = noUsage();
+  for (const review of packageReviews) addUsage(usage, review.usage);
   if (!packageReviews.some((review) => review.summary)) {
-    return { status: "unanswered" as const, reason: "No package produced a summary.", packageReviews };
+    return { status: "unanswered" as const, reason: "No package produced a summary.", packageReviews,
+      ...(usage.totalTokens ? { usage } : {}) };
   }
   const text = packageReviews.map(({ project, summary, reason }) => `${project}\n${summary ?? reason}`).join("\n\n");
-  const usage: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
-  for (const review of packageReviews) {
-    if (!review.usage) continue;
-    for (const key of ["input", "output", "cacheRead", "cacheWrite", "totalTokens"] as const) usage[key] += review.usage[key];
-    for (const key of ["input", "output", "cacheRead", "cacheWrite", "total"] as const) usage.cost[key] += review.usage.cost[key];
-  }
   return { status: "done" as const, text, usage, stopReason: "stop" as const, packageReviews };
 }

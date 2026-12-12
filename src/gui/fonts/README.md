@@ -1,10 +1,9 @@
 # GUI fonts
 
-The Knowledge and Work interface uses Inter and JetBrains Mono from the
-Figma design. The note reader keeps Literata, with Recursive and system
-fallbacks for the interface. Bun embeds the files in the compiled binary and
-`api.ts` serves them from the local origin at `/gui/fonts/`. Static exports
-use their own type stack and can embed the original viewer fonts.
+The local app serves all six fonts from `/gui/fonts/` in the compiled binary.
+The interface uses Inter and JetBrains Mono, with Literata for reading notes.
+Static HTML exports can embed the Recursive and Literata families for offline
+viewing. [Font registration and embedding](../../core/viz/fonts.ts)
 
 | File | CSS family | Axes | Upstream | License |
 |---|---|---|---|---|
@@ -15,5 +14,6 @@ use their own type stack and can embed the original viewer fonts.
 | `Literata-VF.woff2` | Literata | opsz 12–72, wght 400–700 | Literata 3.103 | OFL-1.1 |
 | `Literata-Italic-VF.woff2` | Literata, italic | opsz 12–72, wght 400–700 | Literata 3.103 | OFL-1.1 |
 
-Copyright and license notices ship beside the fonts and in the hosted CSS.
-Glyphs outside the subsets use the fallback fonts.
+Keep [Inter](Inter-OFL.txt), [JetBrains Mono](JetBrainsMono-OFL.txt) and
+[Recursive and Literata](OFL.txt) license notices beside the files.
+The generated CSS includes the notices for the fonts it serves.

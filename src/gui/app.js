@@ -286,7 +286,7 @@ async function renderEdit(id,seq){
 var fm={},body='',exists=false;
 if(id){try{var c=await api('read_concept',openParams(id));fm=c.frontmatter;body=c.body;exists=true;}catch(e){if(!stale(seq))view.innerHTML=errorBox(e);return;}if(stale(seq))return;}
 var tags=Array.isArray(fm.tags)?fm.tags.join(', '):(fm.tags||'');
-var privateNote=fm.db_only===true||String(id||'').toLowerCase().split('/').slice(0,-1).includes('db_only');
+var privateNote=c?.private;
 var sources=Array.isArray(fm.sources)?fm.sources:(fm.sources?[fm.sources]:[]);
 var statusOpts=['stable','draft','deprecated'].map((s=>{return'<option'+((fm.status||'stable')===s?' selected':'')+'>'+s+'</option>';})).join('');
 view.innerHTML=

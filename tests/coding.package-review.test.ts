@@ -238,3 +238,64 @@ test("recovers separate Pi child conversations after a process exits during gene
     await rm(root, { force: true, recursive: true });
   }
 }, 15_000);
+
+test("package usage includes failed children even when no summary survives", async () => {
+  const { root, workspace, packages, faux, dependencies, options } = await fixture();
+  try {
+    const { id } = await previewPackageReviews(workspace, packages);
+    const failure = () => fauxAssistantMessage("Partial package response", { stopReason: "error", errorMessage: "Invalid credentials" });
+    faux.setResponses([failure(), failure(), failure(), fauxAssistantMessage("One summary.")]);
+    const key = options.provider + "/" + options.model;
+    const request = { ...options, prompt: "Compare both packages.", packageReviews: { packages, id } };
+    const failed = await runCodingSession(request, dependencies);
+    expect(failed.status).toBe("unanswered");
+    expect(failed.packageReviews?.every((child) => (child.usage?.totalTokens ?? 0) > 0)).toBe(true);
+    const status = await getCodingSessionStatus(options, dependencies);
+    expect(failed.usage).toEqual(status.usage.models[key]);
+    expect(status.request?.usage).toEqual(failed.usage);
+    expect(status.request).not.toHaveProperty("receipt");
+    const mixed = await runCodingSession({ ...request, requestId: "mixed" }, dependencies);
+    expect(mixed.status).toBe("done");
+    expect(mixed.packageReviews?.every((child) => (child.usage?.totalTokens ?? 0) > 0)).toBe(true);
+    const saved = await getCodingSessionStatus({ ...options, includeReceipt: true }, dependencies);
+    expect(saved.request?.receipt).toEqual(failed);
+    expect(saved.usage.models[key]?.totalTokens).toBe(failed.usage!.totalTokens + mixed.usage!.totalTokens);
+    expect(faux.state.callCount).toBe(4);
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
+}, 15_000);
+
+test("cancelling a review preserves completed package usage without including an older request", async () => {
+  const { root, workspace, packages, faux, dependencies, options } = await fixture();
+  try {
+    const { id } = await previewPackageReviews(workspace, packages);
+    const cancellation = new AbortController();
+    faux.setResponses([
+      fauxAssistantMessage("Earlier result."),
+      fauxAssistantMessage("First package finished."),
+      async (_context, settings) => {
+        if (!settings?.signal?.aborted) await new Promise<void>((resolve) => settings?.signal?.addEventListener("abort", () => resolve(), { once: true }));
+        return fauxAssistantMessage("Interrupted.");
+      },
+    ]);
+    const first = await runCodingSession({ ...options, requestId: "old", prompt: "Earlier review." }, dependencies);
+    if (first.status !== "done") throw new Error(first.reason);
+    const receipt = await runCodingSession({ ...options, prompt: "Review both.", packageReviews: { packages, id } }, {
+      ...dependencies, signal: cancellation.signal,
+      taskProgress: (progress) => {
+        const children = progress?.stages.find(({ kind }) => kind === "package-work");
+        if (children && children.pending + children.running + children.waiting + children.completing === 1) cancellation.abort();
+      },
+    });
+    expect(receipt.status).toBe("unanswered");
+    const status = await getCodingSessionStatus(options, dependencies);
+    const observed = status.usage.models[options.provider + "/" + options.model]!.totalTokens - first.usage.totalTokens;
+    expect(observed).toBeGreaterThan(0);
+    expect(receipt.usage?.totalTokens).toBe(observed);
+    expect(status.request?.usage).toEqual(receipt.usage);
+    expect(await runCodingSession(options, dependencies)).toEqual(receipt);
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
+}, 15_000);

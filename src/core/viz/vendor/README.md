@@ -1,16 +1,15 @@
 # Vendored browser libraries
 
-Copied verbatim from their npm packages; inlined into `viz.html` by
-`core/viz/export.ts` and served to the GUI by `api.ts` via Bun text imports
-(their `exports` maps hide the browser builds from `import`).
+Bun imports these browser builds as text. The [local API](../../../api.ts)
+serves them to the app and the [exporter](../export.ts) embeds them in
+`viz.html` for offline use.
 
-| File | Package | Version | License |
-|---|---|---|---|
-| `cytoscape.min.js` | `cytoscape` | see file header | MIT |
+| File | npm package | Version | License |
+| --- | --- | --- | --- |
+| `cytoscape.min.js` | `cytoscape` | 3.34.0 | MIT |
 | `marked.umd.js` | `marked` | 18.0.5 | MIT |
 
-To update: copy the `dist/` build from the package tarball and bump this table.
-
-okbrain's own browser scripts live one level up (`core/viz/safe-markdown.js`,
-the sanitizing renderer; `core/viz/render.js`, the shared viewer helpers) and
-are loaded after these, in that order.
+To upgrade, copy the upstream browser build verbatim, retain its license
+header, and update the table. Run `bun run smoke:browser` to check both
+the app and the exported viewer. Keep Markdown sanitization in
+[safe-markdown.js](../safe-markdown.js).

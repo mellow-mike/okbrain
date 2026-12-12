@@ -36,7 +36,7 @@ import { excludedPath, selectRepositoryContext } from "./repository-context.ts";
 import { maxProfileTokens, validateCodingProjectProfile, type CodingProjectProfile } from "./project-profile.ts";
 import { launchProjectProviderCheck, launchProjectWorker, ProjectProviderCheckDisallowed, ProjectWorkerInterrupted } from "./project-worker.ts";
 import { checkProviderModel, type ProviderCheckOutcome } from "./provider-check.ts";
-import { measurePinnedViteRetrieval, requirePinnedViteRetrievalScope, RetrievalBenchmarkError, type BenchmarkReport } from "./retrieval-benchmark.ts";
+import { measurePinnedViteRetrieval, requirePinnedViteRetrievalScope, retrievalPreviewCount, RetrievalBenchmarkError, type BenchmarkReport } from "./retrieval-benchmark.ts";
 import type { CodingTaskProgress } from "./task-progress.ts";
 import type { TeamStartup } from "./team-listener.ts";
 import { addLesson, AtlasError, atlasStatus, forgetLearningSession } from "./atlas/context.ts";
@@ -831,7 +831,6 @@ export class CodingProjectControl {
     const measuredFrom = binding ? performance.now() : started;
     if (source.atlas || source.orchestration) {
       if (branchContext) throw new ProjectControlError("Choose an ordinary files or repository review for an alternative branch.", 409);
-      if (evaluation && source.orchestration) throw new ProjectControlError("Choose another source for a measured trial.", 409);
       if (source.atlas && body.approvedSourceLookup === true)
         throw new ProjectControlError("Use the repository map's deferred option to approve source lookup.");
       const prompt = field(body, "prompt", 16384);
@@ -840,10 +839,13 @@ export class CodingProjectControl {
           ...this.#session(project, { session: "plan", requestId: "plan" }), prompt,
           orchestration: { ...source.orchestration, ...this.#routing(project.id) },
         }, this.#dependencies(project, actor));
+        if (body.measurePreview === true) this.#evaluations.preview(project.id, actor.id, plan.id, performance.now() - started);
         return { source: "orchestrated" as const, plan, id: plan.id, sourceManifest: codingSourceManifest({ source: "orchestrated", plan }) };
       }
       const { ranked, ...context } = await previewAtlasContext(workspace, prompt, source.atlas, this.#atlas(project.id));
-      if (body.measurePreview === true) this.#evaluations.preview(project.id, actor.id, context.manifest.id, performance.now() - started, undefined);
+      const milliseconds = performance.now() - measuredFrom;
+      if (binding) await verifyPinnedEvaluationWorkspace(workspace);
+      if (binding || body.measurePreview === true) this.#evaluations.preview(project.id, actor.id, context.manifest.id, milliseconds, binding);
       return { source: "atlas" as const, ...context, ...(body.explain === true ? { ranked } : {}),
         sourceManifest: codingSourceManifest({ source: "atlas", manifest: context.manifest }) };
     }
@@ -1024,6 +1026,14 @@ export class CodingProjectControl {
     })();
   }
 
+  async #recordEvaluationUsage(project: ProjectRow, run: { session: string; requestId: string }, actor: Actor) {
+    const identity = { project: project.id, session: run.session, requestId: run.requestId };
+    if (!this.#evaluations.get(identity, actor.id)) return;
+    // The worker only returns a status. Read the persisted per-request usage, never the session total.
+    const saved = await getCodingSessionStatus(this.#session(project, run), this.#dependencies(project, actor)).catch(() => undefined);
+    this.#evaluations.recordUsage(identity, saved?.request?.usage);
+  }
+
   #schedule(project: ProjectRow, run: CodingSessionOptions, actor: Actor) {
     const key = this.#sessionKey(project.id, run.session);
     const cancel = new AbortController();
@@ -1049,7 +1059,8 @@ export class CodingProjectControl {
     } catch (error) {
       result = Promise.reject(new ProjectWorkerInterrupted("The coding worker could not start.", { cause: error }));
     }
-    const promise = result.then((status) => {
+    const promise = result.then(async (status) => {
+      await this.#recordEvaluationUsage(project, run, actor);
       this.#setRun(project.id, run, actor, cancel.signal.aborted && status === "unanswered" ? "cancelled" : status);
     }, (error: unknown) => {
       const row = this.#readRun(project.id, run.session, run.requestId);
@@ -1093,7 +1104,6 @@ export class CodingProjectControl {
     const evaluation = parseEvaluation(body.evaluation, JSON.parse(project.scopes));
     if (branch && (evaluation || selection.packages || selection.atlas || selection.orchestration))
       throw new ProjectControlError("Choose an ordinary files or repository review for an alternative branch.", 409);
-    if (evaluation && selection.orchestration) throw new ProjectControlError("Evaluate an orchestrated request by reviewing its result. Choose another source for a measured trial.", 409);
     const branchContextId = branch ? field(body, "branchContextId", 64) : undefined;
     if (branchContextId !== undefined && !branchVersionPattern.test(branchContextId))
       throw new ProjectControlError("Preview and approve the current alternative branch context before sending.", 409);
@@ -1140,7 +1150,7 @@ export class CodingProjectControl {
           project.id, run.session, run.requestId, actor.id, "running", signature, time, time);
       }
       if (evaluation || prior) {
-        const strategy = selection.atlas || selection.orchestration ? "atlas" : selection.packages ? "packages"
+        const strategy = selection.orchestration ? "orchestrated" : selection.atlas ? "atlas" : selection.packages ? "packages"
           : selection.repository?.profile ? "indexed" : selection.repository ? "lexical" : "files";
         this.#evaluations.enroll({ project: project.id, ...run }, actor.id, evaluation, prompt,
           strategy, this.#models ? "injected" : "provider", previewId, binding);
@@ -1184,6 +1194,7 @@ export class CodingProjectControl {
       let inspected = value;
       if (row.status === "interrupted" && pi.request?.receipt) {
         this.#auditAdmitted(project.id, run, actor);
+        this.#evaluations.recordUsage({ project: project.id, ...run }, pi.request.usage);
         this.#setRun(project.id, run, actor, pi.request.receipt.status);
         inspected = this.#runView(this.#readRun(project.id, run.session, run.requestId));
       }
@@ -1409,6 +1420,7 @@ export class CodingProjectControl {
       if (!inspected.admissionMissing) {
         const receipt = await cancelCodingRequest(this.#session(project, run), this.#dependencies(project, actor));
         this.#auditAdmitted(project.id, run, actor);
+        await this.#recordEvaluationUsage(project, run, actor);
         this.#setRun(project.id, run, actor, receipt.status === "done" ? "done" : "cancelled");
       } else this.#setRun(project.id, run, actor, "cancelled");
     }
@@ -1704,7 +1716,7 @@ export class CodingProjectControl {
       if (error instanceof RetrievalBenchmarkError) throw new ProjectControlError(error.message, error.status);
       throw error;
     }
-    const total = pinnedEvaluationRubric.studies.find((entry) => entry.id === study)!.tasks.length * 3 * repetitions;
+    const total = retrievalPreviewCount(study, repetitions);
     const initial: RetrievalBenchmarkState = { id: randomUUID(), study, repetitions, tokenBudget, status: "running", completed: 0, total,
       revision: pinnedEvaluationRubric.revision };
     const cancel = new AbortController();

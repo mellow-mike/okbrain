@@ -96,7 +96,7 @@ import {
 } from "./okf/computation.ts";
 import { TOOL_ACTOR } from "./version.ts";
 import { saveAskDraft, type AskDraftInput, type AskDraftResult } from "./retrieval/ask-draft.ts";
-import { askBrain, publicHits, type AskExchange, type AskResult } from "./retrieval/ask.ts";
+import { askBrain, publicHits, publicHitSnapshot, type AskExchange, type AskResult } from "./retrieval/ask.ts";
 import { embedBundle, embedConcept, gatewayEmbedder, type EmbedStats } from "./retrieval/embed.ts";
 import { hybridRetrieve, type HybridArms, type HybridHit } from "./retrieval/hybrid.ts";
 import { PROFILES, ProfileError, resolveProfile, type RetrievalProfile } from "./retrieval/profiles.ts";
@@ -432,6 +432,7 @@ interface ConceptSignals {
 
 interface ConceptView {
   id: string;
+  private: boolean;
   frontmatter: Record<string, unknown>;
   body: string;
   raw: string;
@@ -531,10 +532,7 @@ async function reindex(ctx: OpContext, ids: string[], refreshVectors = true): Pr
     if (!(await ctx.hasVectors())) return;
     const vectors = await ctx.vectors();
     const emb = gatewayEmbedder(ctx.config().ai ?? {});
-    for (const id of ids) {
-      if (await isPrivateConceptAt(ctx.bundle, id)) await vectors.remove(id);
-      else await embedConcept(ctx.bundle, id, vectors, emb);
-    }
+    for (const id of ids) await embedConcept(ctx.bundle, id, vectors, emb);
   } catch (e) {
     // Never fail a write over a derived cache; `okb embed` reconciles later.
     log.warn("vector refresh failed — run `okb embed` to catch up", {
@@ -595,7 +593,7 @@ async function readConceptView(bundle: string, id: string): Promise<ConceptView>
     if (!(e instanceof OkfParseError)) throw e;
     doc = { frontmatter: {}, body: raw }; // permissive read; doctor flags it
   }
-  return { id, frontmatter: doc.frontmatter, body: doc.body, raw, signals: signalsOf(doc.frontmatter) };
+  return { id, private: isPrivateConcept(id, doc.frontmatter), frontmatter: doc.frontmatter, body: doc.body, raw, signals: signalsOf(doc.frontmatter) };
 }
 
 /** `sources` from a surface: a JSON array (GUI/MCP) or comma-separated resources (CLI). */
@@ -731,7 +729,8 @@ async function maybeRerank(
   const ai = ctx.config().ai ?? {};
   if (!profile.rerank || hits.length < 2 || !rerankConfigured(ai)) return hits;
   try {
-    const publicPool = await publicHits(ctx.bundle, hits);
+    const current = await Promise.all(hits.map(async (hit) => (await publicHitSnapshot(ctx.bundle, hit))?.hit));
+    const publicPool = current.filter((hit) => hit !== undefined);
     if (publicPool.length < 2) return hits;
     const reranked = await rerankHits(query, publicPool, createGateway(ai));
     const visible = new Set(publicPool.map((hit) => hit.id));
@@ -1418,7 +1417,9 @@ export const operations: readonly Operation[] = [
       { name: "request-id", type: "string", required: true, description: "stable ID for one request or retry" },
       { name: "prompt", type: "string", description: "coding task (omit when resuming a saved request)" },
       { name: "files", type: "string", description: "comma-separated workspace-relative text files to attach" },
-      ...repositorySelectionParams,
+      ...repositorySelectionParams.map((param) => param.name === "context-tokens" ? {
+        ...param, description: "estimated token limit for source, or the whole task with --orchestrate (1–16384, default 4096)",
+      } : param),
       { name: "context-id", type: "string", description: "ID issued by `okb code context` or `okb code recall` for the same selection" },
       { name: "atlas", type: "boolean", description: "select source from the imported repository map (see `okb code recall`)" },
       { name: "exclude", type: "string", description: "with --atlas: comma-separated directories to leave out" },
@@ -1486,9 +1487,12 @@ export const operations: readonly Operation[] = [
     },
     render: (r) => {
       const result = r as CodingSessionResult;
-      if (result.status === "unanswered") return stripVTControlCharacters(`Request ${result.requestId} unanswered: ${result.reason}`);
-      const text = result.stopReason === "length" ? `${result.text}\n\nThe model reached its output limit.` : result.text;
-      return stripVTControlCharacters(text);
+      const text = result.status === "unanswered" ? `Request ${result.requestId} unanswered: ${result.reason}`
+        : result.stopReason === "length" ? `${result.text}\n\nThe model reached its output limit.` : result.text;
+      const budget = result.orchestration?.budget;
+      const usage = budget ? `\n\nShared task budget — used ${budget.spentTokens} of ${budget.limitTokens} estimated input tokens.` +
+        (budget.blocked ? ` ${budget.blocked} ${budget.blocked === 1 ? "call was" : "calls were"} blocked. Preview and approve a new request to continue.` : "") : "";
+      return stripVTControlCharacters(text + usage);
     },
     exitCode: (r) => (r as CodingSessionResult).status === "done" ? 0 : 1,
   },
@@ -1757,7 +1761,7 @@ export const operations: readonly Operation[] = [
       { name: "prompt", type: "string", required: true, description: "coding task" },
       { name: "workers", type: "string", description: "auto (default), or the number of workers (1–4)" },
       { name: "projects", type: "string", description: "comma-separated workspace-relative directories to read from" },
-      { name: "context-tokens", type: "int", description: "estimated token budget for each worker's source (default 4096)" },
+      { name: "context-tokens", type: "int", description: "estimated input token limit shared by workers, retries and conditional synthesis (1–16384, default 4096)" },
       { name: "routing-json", type: "string", description: "versioned routing policy as JSON" },
       { name: "show-content", type: "boolean", description: "include each work order's selected text, map, and facts" },
     ],
@@ -1784,8 +1788,11 @@ export const operations: readonly Operation[] = [
       const plan = r as Omit<OrchestrationPlan, "orders"> & { orders: (Omit<OrchestrationPlan["orders"][number], "excerpts" | "map" | "facts"> & Partial<OrchestrationPlan["orders"][number]>)[] };
       const model = ({ provider, model, thinkingLevel }: { provider: string; model: string; thinkingLevel?: string }) =>
         `${provider}/${model}${thinkingLevel ? ` (${thinkingLevel} reasoning)` : ""}`;
+      const { budget } = plan;
       const lines = [`Plan ID ${plan.id}`, `${plan.mode === "fan-out" ? `${plan.orders.length} workers` : "One worker"}. ${plan.reason}`,
-        `About ${plan.estimatedTokens} estimated input tokens across all planned calls.`];
+        `Shared task budget — ${budget.limitTokens} estimated input tokens. Initial worker input uses about ${plan.estimatedTokens - budget.synthesisTokens} tokens.`,
+        `Reserved ${budget.retryTokens} tokens for retries and ${budget.synthesisTokens} for conditional synthesis.`,
+        "Calls that exceed the remaining budget are blocked. Preview and approve a new request to continue."];
       if (plan.openRouter) {
         const { dataCollection, zdr, order, allowFallbacks, sort } = plan.openRouter;
         lines.push(`OpenRouter provider preferences: ${[
@@ -1794,9 +1801,10 @@ export const operations: readonly Operation[] = [
           sort ? `sorted by ${sort}` : "",
         ].filter(Boolean).join("; ")}.`);
       }
-      for (const order of plan.orders) {
+      for (const [index, order] of plan.orders.entries()) {
         const atlas = order.manifest.atlas;
         lines.push(`\n${order.id} — ${order.scope} — ${model(order.route.choice)}${model(order.route.choice) === model(order.route.baseline) ? "" : ` (baseline ${model(order.route.baseline)})`}`,
+          `  Worker share — ${budget.workerTokens[index]} input tokens.`,
           `  ${order.route.reason}${order.route.fallbacks.length ? ` Falls back to ${order.route.fallbacks.map(model).join(", ")}.` : ""}`,
           ...(order.allowedDirectories?.length ? [`  Allowed directories: ${order.allowedDirectories.join(", ")}.`] : []),
           ...order.manifest.files.map(({ path, startLine, endLine, reason }) => `  ${path}:${startLine}-${endLine}${reason ? ` (${reason})` : ""}`),
@@ -1809,7 +1817,8 @@ export const operations: readonly Operation[] = [
         if (order.map?.length) lines.push(`\n--- Map for ${order.scope} ---`, ...order.map);
         if (order.facts?.length) lines.push(`\n--- Facts for ${order.scope} ---`, ...order.facts);
       }
-      if (plan.synthesis) lines.push(`\nCombining step — ${model(plan.synthesis.route.choice)}${plan.synthesis.route.fallbacks.length ? `, then ${plan.synthesis.route.fallbacks.map(model).join(", ")}` : ""}. ${plan.synthesis.route.reason}`);
+      if (plan.synthesis) lines.push("\nIndependent reports are joined locally. Only dependencies, conflicts or out-of-scope changes trigger a model review of worker reports.",
+        `Conditional synthesis — ${model(plan.synthesis.route.choice)}${plan.synthesis.route.fallbacks.length ? `, then ${plan.synthesis.route.fallbacks.map(model).join(", ")}` : ""}. ${plan.synthesis.route.reason}`);
       for (const warning of plan.warnings ?? []) lines.push(`\nNote: ${warning}`);
       return stripVTControlCharacters(lines.join("\n"));
     },

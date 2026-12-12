@@ -323,7 +323,7 @@ test("confined work-order orchestration runs each worker in its own isolated cop
     mono,
     "Update refreshToken across alphaRefreshToken validateRefreshToken refreshTokenSession betaRefreshToken cacheRefreshToken refreshTokenStore",
     "orch-extras-1",
-    { workers: 2, tokenBudget: 1500 },
+    { workers: 2, tokenBudget: 16384 },
     {
       session: { provider: "openai", model: "extras-model" },
       prices: () => undefined,
@@ -334,17 +334,27 @@ test("confined work-order orchestration runs each worker in its own isolated cop
   expect(plan.mode).toBe("fan-out");
   expect(plan.orders.length).toBe(2);
 
+  await expect(prepareAgentOrchestration({
+    workspace: mono,
+    session: "orch-restricted",
+    stateDir,
+    input,
+    permittedFolders: ["packages/alpha"],
+  })).rejects.toThrow(/permitted folders/);
+
   const prepared = await prepareAgentOrchestration({
     workspace: mono,
     session: "orch-sess",
     stateDir,
     input,
+    permittedFolders: ["packages"],
   });
   expect(prepared.workOrders.length).toBe(2);
   expect(prepared.workOrders[0]!.agentScope.worktreePath).not.toBe(prepared.workOrders[1]!.agentScope.worktreePath);
 
   const { models, faux } = makeProvider();
   const refusedErrors: string[] = [];
+  const commits = new Map<string, string>();
   const handler = (ctx: TranscriptContext) => {
     const firstUser = ctx.messages.find((m) => m.role === "user");
     const content = typeof firstUser?.content === "string" ? firstUser.content : "";
@@ -357,12 +367,15 @@ test("confined work-order orchestration runs each worker in its own isolated cop
       const ownFile = isAlpha ? "packages/alpha/auth.ts" : "packages/beta/cache.ts";
       const foreignFile = isAlpha ? "packages/beta/cache.ts" : "packages/alpha/auth.ts";
       return fauxAssistantMessage([
+        fauxToolCall("last_commit", {}, { id: `commit-${parsed.workOrder.id}` }),
         fauxToolCall("write", { path: foreignFile, content: "forbidden\n" }, { id: `cross-${parsed.workOrder.id}` }),
         fauxToolCall("write", { path: ownFile, content: `// updated ${ownFile}\n` }, { id: `own-${parsed.workOrder.id}` }),
       ], { stopReason: "toolUse" });
     }
     for (const r of results) {
-      if (r.isError) refusedErrors.push(r.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join(""));
+      const text = r.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("");
+      if (r.isError) refusedErrors.push(text);
+      if (r.toolName === "last_commit") commits.set(parsed.workOrder.scope, text);
     }
     return fauxAssistantMessage(`Completed ${parsed.workOrder.scope}.`);
   };
@@ -379,10 +392,46 @@ test("confined work-order orchestration runs each worker in its own isolated cop
     });
     expect(out.receipt.status).toBe("done");
     expect(refusedErrors.length).toBe(2);
+    expect(commits.get("packages/alpha")).toContain("packages/alpha/auth.ts");
+    expect(commits.get("packages/alpha")).not.toContain("packages/beta/");
+    expect(commits.get("packages/beta")).toContain("packages/beta/cache.ts");
+    expect(commits.get("packages/beta")).not.toContain("packages/alpha/");
     expect(refusedErrors.every((msg) => /folder|permitted|refused/i.test(msg))).toBe(true);
     const changedPaths = Object.values(out.diffs).flatMap((d) => d.files.map((f) => f.path)).sort();
     expect(changedPaths).toEqual(["packages/alpha/auth.ts", "packages/beta/cache.ts"]);
     expect(await readFile(join(mono, "packages/alpha/auth.ts"), "utf8")).not.toContain("// updated");
+  } finally {
+    await prepared.cleanup();
+  }
+}, 20_000);
+
+test("an oversized batch read stops the next worker call before dispatch", async () => {
+  const path = "src/notes.txt";
+  await writeFile(join(checkout, path), "Confined output ".repeat(700) + "\n");
+  await git(checkout, ["add", path]);
+  await git(checkout, ["commit", "-m", "Add range fixture"]);
+  const atlas = { stateDir: atlasDir };
+  await importRepository({ workspace: checkout }, atlas);
+  const session = { provider: "openai", model: "extras-model" };
+  const { input } = await planOrchestration(checkout, "Review parseDate", "read-limit", {
+    workers: 1, tokenBudget: 3200,
+  }, { session, prices: () => undefined, credentialed: () => true }, atlas);
+  const prepared = await prepareAgentOrchestration({ workspace: checkout, session: "read-limit", stateDir, input });
+  const { models, faux } = makeProvider();
+  faux.setResponses([
+    fauxAssistantMessage([fauxToolCall("read_ranges", {
+      ranges: [{ path, startLine: 1, endLine: 1 }],
+    }, { id: "large-range" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage("Unexpected follow-up."),
+  ]);
+  try {
+    const { receipt, orchestration } = await runAgentOrchestration({ prepared, models, ...session, stateDir, atlas });
+    expect(receipt.status).toBe("unanswered");
+    expect(faux.state.callCount).toBe(1);
+    expect(orchestration?.budget?.blocked).toBe(1);
+    expect(orchestration?.budget?.spentTokens).toBeGreaterThan(0);
+    expect(orchestration?.budget?.spentTokens).toBeLessThanOrEqual(3200);
+    expect(orchestration?.orders[0]?.reason).toContain("approved task input budget");
   } finally {
     await prepared.cleanup();
   }

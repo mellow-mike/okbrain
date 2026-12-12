@@ -24,7 +24,7 @@ export type CodingSourceManifest =
   | { version: 1; source: "atlas"; id: string; manifest: MappedManifest }
   | { version: 1; source: "packages"; id: string; packages: { project: string; manifest: RepositoryContextManifest }[] }
   | { version: 1; source: "orchestrated"; id: string; orders: { scope: string; allowedDirectories?: string[]; manifest: MappedManifest; models: RouteCandidate[] }[];
-      synthesis?: RouteCandidate[]; openRouter?: OpenRouterPreferences };
+      budget: OrchestrationPlan["budget"]; synthesis?: RouteCandidate[]; openRouter?: OpenRouterPreferences };
 
 /** Copy the known manifest fields so a later preview field never reaches the clipboard by default. */
 function repositoryManifest(manifest: RepositoryContextManifest): RepositoryContextManifest {
@@ -80,11 +80,14 @@ export function codingSourceManifest(preview: CodingSourcePreview): CodingSource
     })) };
   }
   if (preview.source === "orchestrated") {
-    const { id, orders, synthesis, openRouter } = preview.plan;
+    const { id, orders, synthesis, openRouter, budget } = preview.plan;
     const models = ({ choice, fallbacks }: OrchestrationPlan["orders"][number]["route"]) => [choice, ...fallbacks].map(
       ({ provider, model, thinkingLevel }) => ({ provider, model, ...(thinkingLevel === undefined ? {} : { thinkingLevel }) }),
     );
-    return { version: 1, source: "orchestrated", id, orders: orders.map(({ scope, allowedDirectories, manifest, route }) => ({
+    return { version: 1, source: "orchestrated", id, budget: {
+      limitTokens: budget.limitTokens, workerTokens: [...budget.workerTokens],
+      retryTokens: budget.retryTokens, synthesisTokens: budget.synthesisTokens,
+    }, orders: orders.map(({ scope, allowedDirectories, manifest, route }) => ({
       scope, ...(allowedDirectories ? { allowedDirectories: [...allowedDirectories] } : {}), manifest: mappedManifest(manifest), models: models(route),
     })), ...(synthesis ? { synthesis: models(synthesis.route) } : {}), ...(openRouter ? { openRouter } : {}) };
   }

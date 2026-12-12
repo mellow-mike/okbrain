@@ -432,6 +432,37 @@ test("a waiting approval survives a restart, and Always allow saves the exact co
   }
 });
 
+test("a denial on recovery wins over another session's later project-wide approval", async () => {
+  const { models } = scripted([
+    { tool: "bash", args: { command: "echo ran > marker.txt" } },
+    { text: "Result:", echo: true },
+  ]);
+  const first = runtime(models);
+  let waiting: AgentRunResult;
+  try {
+    waiting = await start(first, "Run the first command");
+    expect(waiting.outcome).toBe("needs-approval");
+  } finally {
+    await first.close();
+  }
+
+  const second = runtime(models);
+  try {
+    const other = await start(second, "Run the same command in another copy");
+    const allowed = await second.decide({ workspace: checkout, session: other.session,
+      approval: other.approvals[0]!.id, decision: "allow-always" }, { wait: true });
+    expect(allowed.outcome).toBe("done");
+    expect(existsSync(join(other.worktree, "marker.txt"))).toBe(true);
+
+    const denied = await second.decide({ workspace: checkout, session: waiting.session,
+      approval: waiting.approvals[0]!.id, decision: "deny" }, { wait: true });
+    expect(existsSync(join(waiting.worktree, "marker.txt"))).toBe(false);
+    expect(denied.text).toContain("The user denied this command.");
+  } finally {
+    await second.close();
+  }
+});
+
 test("consent is asked on first use and again when the provider, model, folders, or a looser policy change", async () => {
   const { models } = scripted([]);
   const agent = runtime(models);
@@ -456,6 +487,13 @@ test("consent is asked on first use and again when the provider, model, folders,
     expect(await consentFor({ folders: ["src"] })).toEqual(["folders"]);
     expect(await consentFor({ model: "faux-model-2" })).toEqual(["model"]);
     await expect(agent.start({ workspace: checkout, message: "Inspect", folders: ["../outside"], consent: true })).rejects.toThrow(AgentError);
+    await agent.updateConsent(checkout, { folders: ["src"] }, true);
+    for (const folder of ["", "  ", "/", "\\"]) {
+      await expect(agent.updateConsent(checkout, { folders: ["src", folder] }, true)).rejects.toThrow(AgentError);
+    }
+    expect((await agent.consent(checkout)).consent?.folders).toEqual(["src"]);
+    await agent.updateConsent(checkout, { folders: ["./"] }, true);
+    expect((await agent.consent(checkout)).consent?.folders).toEqual(["."]);
   } finally {
     await agent.close();
   }
@@ -848,5 +886,109 @@ test("a read-only brain mount refuses agent changes from the local app", async (
     expect(calls()).toBe(0);
   } finally {
     await server.stop();
+  }
+});
+
+test("read_ranges merges aliases and overlaps, rechecks edits and forgets ranges removed by reset", async () => {
+  await writeFile(join(checkout, "src", "days.txt"), "one\ntwo\nthree\nfour\n");
+  git(checkout, "add", "--all");
+  git(checkout, "commit", "--quiet", "-m", "Days");
+  const batch = { tool: "read_ranges", args: { ranges: [
+    { path: "src/days.txt", startLine: 2, endLine: 3 },
+    { path: "./src/days.txt", startLine: 1, endLine: 2 },
+    { path: "src/date.ts", startLine: 1, endLine: 10 },
+  ] } };
+  const repeat = { ...batch, args: { ranges: [batch.args.ranges[0]!] } };
+  const { models } = scripted([batch, { text: "Read." }, repeat, { text: "Repeated." }, batch, { text: "Changed." }]);
+  const agent = runtime(models);
+  try {
+    const { session, worktree } = await start(agent, "Read dates", { folders: ["src"], mode: "ask" });
+    const latest = async () => (await toolResults(agent, session)).at(-1)!.text;
+    const initial = await latest();
+    expect(initial).toContain("src/days.txt:1-3\none\ntwo\nthree\n");
+    expect(initial).toContain(original);
+    expect(initial).not.toContain("four");
+    expect(initial.match(/two/g)).toHaveLength(1);
+    await agent.closeSession(checkout, session);
+    const again = () => agent.message({ workspace: checkout, session, message: "Read again" }, { wait: true });
+    await again();
+    expect(await latest()).toContain("unchanged, already in context");
+    expect(await latest()).not.toContain("two");
+    await writeFile(join(worktree, "src", "days.txt"), "one\nsecond\nthree\nfour\n");
+    await again();
+    expect(await latest()).toContain("one\nsecond\nthree");
+    expect(await latest()).not.toContain(original);
+    await agent.reset(checkout, session);
+    await again();
+    expect(await latest()).toContain("one\nsecond\nthree");
+    expect(await latest()).toContain(original);
+  } finally {
+    await agent.close();
+  }
+});
+
+test("read_ranges checks every path before exposing source and bounds multiline output", async () => {
+  await writeFile(join(checkout, "src", "large.txt"), "Ω".repeat(15_000));
+  git(checkout, "add", "--all");
+  git(checkout, "commit", "--quiet", "-m", "Large");
+  const paths = ["../outside.txt", "config/secrets.json", ".env.example", ".git/HEAD"];
+  if (process.platform !== "win32") paths.push("src/out/outside.txt");
+  const range = (path: string) => ({ path, startLine: 1, endLine: 1 });
+  const { models } = scripted([
+    ...paths.map((path) => ({ tool: "read_ranges", args: { ranges: [range("src/date.ts"), range(path)] } })),
+    { tool: "read_ranges", args: { ranges: [range("src/large.txt")] } },
+    { text: "Done." },
+  ]);
+  const agent = runtime(models);
+  try {
+    const { session } = await start(agent, "Try ranges", { mode: "plan", folders: ["src"] });
+    const results = await toolResults(agent, session);
+    expect(results).toHaveLength(paths.length + 1);
+    for (const result of results.slice(0, -1)) {
+      expect(result.error).toBe(true);
+      expect(result.text).not.toContain("export const zone");
+      expect(result.text).not.toContain("never-share");
+      expect(result.text).not.toContain("outside the copy");
+    }
+    expect(results.at(-1)!.text).toContain("Remaining ranges omitted");
+    expect(Buffer.byteLength(results.at(-1)!.text)).toBeLessThan(12 * 1024);
+  } finally {
+    await agent.close();
+  }
+});
+
+test("noisy test failures retain early assertions in the transcript and a readable complete local log", async () => {
+  const command = "echo 'FAIL test example'; echo 'Expected: three'; echo 'Received: four'; echo 'at test line 99'; echo 'details'; echo 'only-in-full-log'; printf '%70000s' ' '; echo 'suite finished'; exit 7";
+  const { models } = scripted([
+    { tool: "bash", args: { command } },
+    (ctx) => {
+      const log = /Full local log \(use read\): (.+)/u.exec(lastToolResult(ctx))?.[1] ?? "missing";
+      return { tool: "read", args: { path: log, offset: 6, limit: 1 } };
+    },
+    { text: "Inspected." },
+  ]);
+  const agent = runtime(models);
+  try {
+    const { session, approvals } = await start(agent, "Run the tests");
+    const result = await agent.decide({ workspace: checkout, session, approval: approvals[0]!.id, decision: "allow-once" }, { wait: true });
+    const [testResult, logRead] = await toolResults(agent, session);
+    expect(testResult!.error).toBe(true);
+    expect(testResult!.text).toContain("Expected: three");
+    expect(testResult!.text).toContain("Received: four");
+    expect(testResult!.text).toContain("suite finished");
+    expect(testResult!.text).not.toContain("only-in-full-log");
+    expect(testResult!.text.length).toBeLessThan(4096);
+    expect(logRead!.text).toContain("only-in-full-log");
+    expect(result.checks?.at(-1)).toMatchObject({ status: "failed", exitCode: 7 });
+    const output = result.checks!.at(-1)!.outputTail;
+    const path = /Full local log \(use read\): (.+)/u.exec(output)![1]!;
+    const logged = await readFile(path, "utf8");
+    expect(logged.length).toBeGreaterThan(70_000);
+    expect(logged).toContain("FAIL test example");
+    expect(logged).toContain("suite finished");
+    await agent.remove(checkout, session);
+    expect(existsSync(path)).toBe(false);
+  } finally {
+    await agent.close();
   }
 });

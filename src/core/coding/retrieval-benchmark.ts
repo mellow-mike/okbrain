@@ -1,5 +1,9 @@
-import { realpath } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { runGit } from "../sync.ts";
+import { selectAtlasContext } from "./atlas/context.ts";
+import { importRepository } from "./atlas/import.ts";
 import { previewCodingAttachments } from "./durable.ts";
 import {
   pinnedEvaluationRubric, pinnedViteBenchmarkTasks, verifyPinnedEvaluationWorkspace,
@@ -10,7 +14,7 @@ import { selectRepositoryContext } from "./repository-context.ts";
 
 export type ViteRetrievalStudy = PinnedEvaluationStudy["id"];
 type Scope = Pick<ViteBenchmarkTask, "projects" | "sharedProjects">;
-const strategies = ["explicit", "lexical", "indexed"] as const;
+const strategies = ["explicit", "lexical", "indexed", "atlas"] as const;
 type Strategy = typeof strategies[number];
 const { repository, tag, revision } = pinnedEvaluationRubric;
 
@@ -30,6 +34,7 @@ export class RetrievalBenchmarkError extends Error {
 
 interface Preview {
   files: { path: string; content: string }[];
+  bytes: number;
   estimatedTokens?: number;
   limited: string[];
 }
@@ -51,6 +56,10 @@ function studyOf(id: ViteRetrievalStudy): PinnedEvaluationStudy {
   return study;
 }
 
+export function retrievalPreviewCount(study: ViteRetrievalStudy, repetitions: number): number {
+  return studyOf(study).tasks.length * repetitions * strategies.length;
+}
+
 /** Check all fixed recipe roots and explicitly read evidence paths before opening the checkout. */
 export function requirePinnedViteRetrievalScope(study: ViteRetrievalStudy, allowedScopes: readonly string[]): void {
   const required = studyOf(study).tasks.flatMap(({ projects, sharedProjects, files }) => [...projects, ...sharedProjects, ...files]);
@@ -59,18 +68,20 @@ export function requirePinnedViteRetrievalScope(study: ViteRetrievalStudy, allow
 }
 
 async function preview(
-  workspace: string, task: ViteBenchmarkTask, strategy: Strategy, scope: Scope, tokenBudget: number,
+  workspace: string, task: ViteBenchmarkTask, strategy: Strategy, scope: Scope, tokenBudget: number, stateDir: string,
 ): Promise<Preview> {
   const allowed = [...scope.projects, ...scope.sharedProjects];
   if (strategy === "explicit") {
     const result = await previewCodingAttachments(workspace, task.expected.map(({ path }) => path), allowed);
-    return { files: result.files, limited: [] };
+    return { files: result.files, bytes: Buffer.byteLength(JSON.stringify(result.files)), limited: [] };
   }
   const profile: CodingProjectProfile = { version: 1, name: task.id, projects: scope.projects, sharedProjects: scope.sharedProjects };
   const args = strategy === "indexed" ? { profile } : { projects: allowed };
-  const { excerpts, manifest } = await selectRepositoryContext({ workspace, query: task.query, tokenBudget, ...args });
+  const { excerpts, manifest } = strategy === "atlas"
+    ? await selectAtlasContext({ workspace, query: task.query, tokenBudget, projects: allowed }, { stateDir })
+    : await selectRepositoryContext({ workspace, query: task.query, tokenBudget, ...args });
   return {
-    files: excerpts,
+    files: excerpts, bytes: manifest.contextBytes,
     estimatedTokens: manifest.estimatedTokens,
     limited: Object.entries(manifest.limitsReached).filter(([, reached]) => reached).map(([name]) => name),
   };
@@ -105,7 +116,7 @@ function summarize(results: Measurement[]) {
 }
 
 function byStrategy<T>(measure: (strategy: Strategy) => T): Record<Strategy, T> {
-  return { explicit: measure("explicit"), lexical: measure("lexical"), indexed: measure("indexed") };
+  return { explicit: measure("explicit"), lexical: measure("lexical"), indexed: measure("indexed"), atlas: measure("atlas") };
 }
 
 async function trackedPathCount(workspace: string, signal?: AbortSignal): Promise<number> {
@@ -155,38 +166,48 @@ export async function measurePinnedViteRetrieval(options: PinnedViteRetrievalOpt
   }
 
   const measured = byStrategy<Measurement[]>(() => []);
-  const total = repetitions * tasks.length * strategies.length;
+  const total = retrievalPreviewCount(study.id, repetitions);
   let completed = 0;
   progress?.(completed, total);
-  for (let round = 0; round < repetitions; round++) {
-    for (const [index, task] of tasks.entries()) {
-      for (let offset = 0; offset < strategies.length; offset++) {
-        signal?.throwIfAborted();
-        const strategy = strategies[(round + index + offset) % strategies.length]!;
-        const started = performance.now();
-        const { files, estimatedTokens, limited } = await preview(workspace, task, strategy, scopeOf(task), tokenBudget);
-        const ms = performance.now() - started;
-        signal?.throwIfAborted();
-        measured[strategy].push({
-          task: task.id, ms, estimatedTokens, limited, expected: task.expected.length,
-          paths: task.expected.filter(({ path }) => files.some((file) => file.path === path)).map(({ path }) => path),
-          evidence: task.expected.filter(({ path, text }) =>
-            files.some((file) => file.path === path && file.content.includes(text))).map(({ path }) => path),
-          bytes: Buffer.byteLength(JSON.stringify(files)),
-        });
-        completed++;
-        progress?.(completed, total);
+  // Keep benchmark state separate from project maps, learned preferences and other trials.
+  const scopes = [...new Set(study.tasks.flatMap(({ projects, sharedProjects }) => [...projects, ...sharedProjects]))];
+  const stateDir = await mkdtemp(join(tmpdir(), "okb-vite-atlas-"));
+  let atlasImport;
+  try {
+    const { durationMs, files, units, limitsReached } = await importRepository({ workspace, scopes, historyCommits: 0, signal }, { stateDir });
+    atlasImport = { durationMs, files, units, limitsReached };
+    for (let round = 0; round < repetitions; round++) {
+      for (const [index, task] of tasks.entries()) {
+        for (let offset = 0; offset < strategies.length; offset++) {
+          signal?.throwIfAborted();
+          const strategy = strategies[(round + index + offset) % strategies.length]!;
+          const started = performance.now();
+          const { files, bytes, estimatedTokens, limited } = await preview(workspace, task, strategy, scopeOf(task), tokenBudget, stateDir);
+          const ms = performance.now() - started;
+          signal?.throwIfAborted();
+          measured[strategy].push({
+            task: task.id, ms, estimatedTokens, limited, expected: task.expected.length,
+            paths: task.expected.filter(({ path }) => files.some((file) => file.path === path)).map(({ path }) => path),
+            evidence: task.expected.filter(({ path, text }) =>
+              files.some((file) => file.path === path && file.content.includes(text))).map(({ path }) => path),
+            bytes,
+          });
+          completed++;
+          progress?.(completed, total);
+        }
       }
     }
+  } finally {
+    await rm(stateDir, { recursive: true, force: true, maxRetries: 3 });
   }
   const trackedPaths = await trackedPathCount(workspace, signal);
   await verifyWorkspace();
   return {
     repository, tag, revision,
     evaluationSeries: `vite-${revision.slice(0, 7)}-${study.id}-${tokenBudget}`,
-    trackedPaths,
+    trackedPaths, atlasImport,
     repetitions, tokenBudget, scope: study.id === "subsystem" ? "subsystem directories" : "package directories",
-    accounting: "Real repository previews with pinned evidence. Explicit paths are an oracle with advance knowledge. No model or human acceptance measurements.",
+    accounting: "Real repository previews with pinned evidence. Explicit paths are an oracle with advance knowledge. Atlas uses a fresh scoped map without history. Its import time is separate and its size includes map and skills. No model or human acceptance measurements.",
     strategies: byStrategy((strategy) => summarize(measured[strategy])),
     tasks: study.tasks.map((task) => ({
       id: task.id, description: task.description, query: task.query,

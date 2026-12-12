@@ -1,6 +1,6 @@
 import { lstat } from "node:fs/promises";
 import { join, posix } from "node:path";
-import { readConceptPermissive } from "./bundle.ts";
+import { readConcept } from "./bundle.ts";
 import { inDbOnlyDir, isReservedName, validateId } from "./paths.ts";
 
 export class PrivacyPathError extends Error {}
@@ -29,11 +29,15 @@ export function isPrivateConcept(id: string, frontmatter: Record<string, unknown
   return inDbOnlyDir(id.toLowerCase()) || frontmatter.db_only === true;
 }
 
-/** Consult the Markdown source before exposing a note outside the local reader. */
-export async function isPrivateConceptAt(root: string, id: string): Promise<boolean> {
-  if (inDbOnlyDir(id.toLowerCase())) return true;
+/** Use this exact snapshot when sending public text. A second read can pick up a private edit. */
+export async function readPublicConcept(root: string, id: string) {
+  if (inDbOnlyDir(id.toLowerCase())) return null;
   try {
-    const { parsed, doc } = await readConceptPermissive(root, id);
-    return !parsed || isPrivateConcept(id, doc.frontmatter);
-  } catch { return true; }
+    const { doc } = await readConcept(root, id);
+    return isPrivateConcept(id, doc.frontmatter) ? null : doc;
+  } catch { return null; }
+}
+
+export async function isPrivateConceptAt(root: string, id: string): Promise<boolean> {
+  return (await readPublicConcept(root, id)) === null;
 }

@@ -15,6 +15,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { excludedPath } from "../repository-context.ts";
 import type { DockerWorkerConfig } from "../docker-worker.ts";
 import { execInDockerWorker } from "./docker-command.ts";
+import { CheckOutput, isCheckCommand } from "./check-output.ts";
 import type { CommandPolicy } from "./state.ts";
 import type { LineEndings } from "./worktree.ts";
 
@@ -151,8 +152,11 @@ export function normaliseFolders(folders: readonly string[]): string[] {
   if (!folders.length) throw new PathRefusedError("folder", "Choose at least one folder the agent can use.", "");
   const result = new Set<string>();
   for (const folder of folders) {
-    const value = folder.trim().replaceAll("\\", "/").replace(/^\.\/+/u, "").replace(/\/+$/u, "") || ".";
-    if (value !== "." && (value.startsWith("/") || /^[a-z]:/iu.test(value) || value.split("/").some((part) => part === "" || part === "." || part === "..")))
+    const path = folder.trim().replaceAll("\\", "/");
+    if (!path || path.startsWith("/"))
+      throw new PathRefusedError("folder", "Choose a folder inside the project, or enter . for the whole project.", folder);
+    const value = path.replace(/^\.\/+/u, "").replace(/\/+$/u, "") || ".";
+    if (value !== "." && (/^[a-z]:/iu.test(value) || value.split("/").some((part) => part === "" || part === "." || part === "..")))
       throw new PathRefusedError("folder", `The folder ${folder} must be a path inside the project, such as src or packages/web.`, folder);
     result.add(value);
   }
@@ -216,6 +220,7 @@ export class ConfinedEnv implements ExecutionEnv {
   cwd: string;
   readonly confinement: Confinement;
   readonly #inner: SessionNodeEnv;
+  readonly #scratch: string;
   readonly #shellEnv: Record<string, string>;
   readonly #policy: (() => CommandPolicy) | undefined;
   readonly #dockerWorker: DockerWorkerConfig | undefined;
@@ -224,6 +229,7 @@ export class ConfinedEnv implements ExecutionEnv {
     this.confinement = options.confinement;
     this.cwd = options.confinement.root;
     this.#inner = new SessionNodeEnv(this.cwd, options.scratch, options.shellPath);
+    this.#scratch = options.scratch;
     this.id = this.#inner.id;
     this.#shellEnv = { ...options.shellEnv };
     this.#policy = options.policy;
@@ -295,13 +301,23 @@ export class ConfinedEnv implements ExecutionEnv {
       if (!checked.ok) return err(new ExecutionError("spawn_error", checked.error.message));
       cwd = checked.value;
     }
-    if (this.#policy?.() === "automatic") {
-      if (!this.#dockerWorker) {
-        return err(new ExecutionError("spawn_error", "Automatic commands need the container worker, which is not set up."));
-      }
-      return execInDockerWorker(this.#dockerWorker, cwd, command, options, context);
+    const automatic = this.#policy?.() === "automatic";
+    if (automatic && !this.#dockerWorker)
+      return err(new ExecutionError("spawn_error", "Automatic commands need the container worker, which is not set up."));
+    const run = (opts: ShellExecOptions | undefined) => automatic
+      ? execInDockerWorker(this.#dockerWorker!, cwd, command, opts, context)
+      : this.#inner.exec(command, { ...opts, cwd, env: { ...this.#shellEnv }, inheritEnv: false }, context);
+    if (!options?.onOutput || !isCheckCommand(command)) return run(options);
+
+    const output = new CheckOutput(this.#scratch);
+    let failed = true;
+    try {
+      const result = await run({ ...options, spill: undefined, onOutput: (text) => output.push(text) });
+      failed = !result.ok || result.value.exitCode !== 0;
+      return result;
+    } finally {
+      options.onOutput(output.finish(failed), context);
     }
-    return this.#inner.exec(command, { ...options, cwd, env: { ...this.#shellEnv }, inheritEnv: false }, context);
   }
 
   cleanup(context: Context): Promise<void> { return this.#inner.cleanup(context); }

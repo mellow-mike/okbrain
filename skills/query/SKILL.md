@@ -1,27 +1,14 @@
-# query — answer from the brain, not from model memory
+# Answer from the brain
 
-Parameters:
-- `question` (required).
-- `depth` (optional): `quick` (search only) | `synthesis` (ask) — default
-  by judgment: factual lookup → quick, "explain/compare/summarize" → synthesis.
-
-Steps:
-1. `okb search "<terms>" --json` — hybrid recall; each hit shows which arms
-   found it (`keyword`/`vector`/`graph`/`relational`). Relational phrasings
-   work as-is: "what cites X", "X depends on", "part of X".
-2. Expand promising hits when the question is about connections:
-   `okb graph <id>` (neighborhood, `→`/`←` direction tags),
-   `okb path <a> <b>` (how two ideas connect), `okb read <id>` for the text.
-3. For synthesis: `okb ask "<question>" [--profile lean|balanced|max]` —
-   citations are post-verified against retrieved context; relay them as
-   concept ids. An "I found nothing" answer is real signal: say so and offer
-   to capture/enrich instead of filling the gap from model memory.
-   When the user chooses their connected ChatGPT plan, run
-   `okb ask-plan "<question>"`. It retrieves locally and sends selected
-   context to OpenAI for its cited answer.
-4. Answer with the bundle's content, cite ids inline, and note when your own
-   knowledge disagrees with a note (the note may be stale — offer to update
-   it, don't silently override it).
-
-Don't: answer bundle questions without running step 1; don't cite a concept
-you didn't read or that `okb ask` didn't verify.
+1. Search with `okb search "<terms>" --keyword-only --json` for local
+   keyword recall. Omit `--keyword-only` for hybrid search when the
+   configured embedding and reranking routes are appropriate.
+2. Read promising hits with `okb read <id>`. For connections, inspect
+   `okb graph <id>` or follow a chain with `okb path <from> <to>`.
+3. If the user requests model synthesis, use `okb ask "<question>"` with
+   the desired retrieval profile. Use `okb ask-plan "<question>"` only for
+   an explicitly chosen ChatGPT plan. Both send selected context to the
+   chosen model.
+4. Cite the IDs you checked. Explain missing evidence or contradictory
+   notes. A citation identifies a retrieved note. Verify the claim itself
+   against the text before relying on it.

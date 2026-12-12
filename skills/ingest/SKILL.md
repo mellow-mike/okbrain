@@ -1,28 +1,17 @@
-# ingest — bring outside material into the bundle in bulk
+# Import sources
 
-Parameters:
-- `source` (required): a Markdown file/directory, a feed URL, page URLs, or
-  a local ChatGPT or Claude conversation export.
-- `dest` (optional): bundle directory for imports.
-- `limit` (optional): cap per feed pull.
+| Source | Command |
+| --- | --- |
+| Markdown file or directory | `okb import <path>` with optional `--dest` and `--type` |
+| RSS or Atom | `okb rss "<url>" --limit 10` |
+| Individual page | [Capture](../capture/SKILL.md) |
+| Extracted conversation JSON | `okb import-conversations <path> --provider chatgpt --dry-run` or use `claude` |
+| Email or calendar | See [personal imports](../../docs/PERSONAL.md) for preview and selection |
 
-Steps:
-1. Route by source type:
-   - Markdown file/tree → `okb import <path> [--dest …] [--type …]`
-     (re-runs dedupe by id; `--overwrite` only when the user says replace).
-   - Feed URL → `okb rss <url> [--limit N]`; to make it recurring, add it to
-     `rss.feeds` in config.json so `okb jobs` pulls it nightly.
-   - Individual pages → `okb clip <url>` per page (see capture skill).
-   - Conversation export → `okb import-conversations <json> --provider chatgpt|claude --dry-run`,
-     then repeat without `--dry-run` to write private drafts. An existing
-     draft retains its edits on later imports.
-2. `okb index` — then read the stats line; a large `removed` you didn't
-   expect means the source moved things, stop and check.
-3. `okb doctor` — imports carry foreign frontmatter; warnings are fine
-   (permissive read), errors are not: fix or report them.
-4. Tell the user what landed (`okb inbox` for the unread pile) and suggest a
-   triage pass; imported material often deserves `okb links suggest` on the
-   few pieces that matter.
+Use `--overwrite` for Markdown only when replacement was requested.
+After reviewing the conversation preview, repeat without `--dry-run` to
+create private drafts. Existing drafts keep their edits. For recurring
+feeds, review `okb rss settings` and configure a maintenance schedule.
 
-Don't: import into `references/` (that namespace belongs to clip/rss/enrich);
-don't bulk-accept link suggestions on a fresh import.
+Run `okb index` and `okb doctor`. Report saved, skipped and unexpected
+removed items, parse problems and any follow-up needed.

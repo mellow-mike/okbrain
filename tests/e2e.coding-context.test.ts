@@ -4,8 +4,11 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runCodingSession } from "../src/core/coding/durable.ts";
+import type { OrchestrationPlan } from "../src/core/coding/orchestrator.ts";
 import type { RepositoryContextSelection } from "../src/core/coding/repository-context.ts";
 import { mcpOps } from "../src/mcp/server.ts";
+import { buildMonorepo } from "./fixtures/monorepo.ts";
+import { okb } from "./helpers.ts";
 
 test("preview, recoverable repository receipt, and CLI status share one confirmed selection", async () => {
   const root = await mkdtemp(join(tmpdir(), "okb-coding-e2e-"));
@@ -93,6 +96,37 @@ test("preview, recoverable repository receipt, and CLI status share one confirme
       return fauxAssistantMessage("Updated source reviewed.");
     }]);
     expect(await runCodingSession(profiledRequest, { stateDir, models })).toMatchObject({ status: "done", repositoryContext: profiled.manifest });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 15_000);
+
+test("code plan explains the shared input budget and conditional synthesis before approval", async () => {
+  const root = await mkdtemp(join(tmpdir(), "okb-budget-cli-"));
+  try {
+    const { workspace } = await buildMonorepo(join(root, "repo"), 0);
+    const imported = await okb(["code", "import", "--workspace", workspace, "--history-commits", "0"]);
+    expect(imported.code, imported.stderr).toBe(0);
+    const args = ["code", "plan", "--workspace", workspace, "--provider", "openai", "--model", "gpt-5-mini",
+      "--prompt", "Review refreshSession, endSession and signToken, plus computeTax, publishInvoice and InvoiceSchema."];
+    const single = await okb([...args, "--workers", "1"]);
+    expect(single.code, single.stderr).toBe(0);
+    expect(single.stdout).toContain("Shared task budget — 4096 estimated input tokens");
+    expect(single.stdout).not.toContain("Conditional synthesis —");
+    const multi = [...args, "--workers", "2", "--context-tokens", "8193"];
+    const preview = await okb(multi);
+    const json = await okb([...multi, "--json"]);
+    expect(preview.code, preview.stderr).toBe(0);
+    expect(json.code, json.stderr).toBe(0);
+    const { budget, id } = JSON.parse(json.stdout) as OrchestrationPlan;
+    expect(preview.stdout).toContain(id);
+    expect(preview.stdout).toContain("Shared task budget — 8193 estimated input tokens");
+    expect(budget.workerTokens).toHaveLength(2);
+    expect([...preview.stdout.matchAll(/Worker share — (\d+) input tokens/gu)].map((m) => Number(m[1]))).toEqual(budget.workerTokens);
+    expect(preview.stdout).toContain(`Reserved ${budget.retryTokens} tokens for retries and ${budget.synthesisTokens} for conditional synthesis`);
+    expect(preview.stdout).toContain("Independent reports are joined locally");
+    expect(preview.stdout).toContain("Conditional synthesis — openai/gpt-5-mini");
+    expect(preview.stdout).toContain("Preview and approve a new request");
   } finally {
     await rm(root, { recursive: true, force: true });
   }

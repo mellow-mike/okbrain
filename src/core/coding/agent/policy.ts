@@ -12,6 +12,7 @@ import { VERSION } from "../../version.ts";
 import type { DockerWorkerConfig } from "../docker-worker.ts";
 import { createHash } from "node:crypto";
 import { PathRefusedError, type Confinement, type PathAccess } from "./confined-env.ts";
+import { isCheckCommand } from "./check-output.ts";
 import type { ApprovalDecision, CommandPolicy } from "./state.ts";
 
 export type CommandApproval = {
@@ -80,9 +81,7 @@ export function approvalId(conversationId: ConversationId, taskId: TaskId, callI
 export interface PolicyOptions {
   /** The session the conversation lives in, for recording and watching approvals. */
   session: () => Session;
-  confinement: Confinement;
-  /** Optional per-conversation confinement resolver (used by orchestrated work orders). */
-  confinementFor?: (conversationId: ConversationId, context: Context) => Confinement | Promise<Confinement>;
+  confinement: Confinement | ((conversationId: ConversationId, context: Context) => Promise<Confinement>);
   /** Configured hardened Docker worker for Automatic command execution. */
   dockerWorker?: DockerWorkerConfig;
   /** The project's policy as it is now, so a stricter choice applies at once. */
@@ -135,8 +134,7 @@ export function policyExtension(options: PolicyOptions) {
         const command = typeof call.arguments.command === "string" ? call.arguments.command : "";
         const begin = startedAt.get(call.id);
         startedAt.delete(call.id);
-        const isCheck = /\b(test|typecheck|lint|check|build|tsc|pytest|vitest|jest)\b/u.test(command);
-        if (!isCheck) return undefined;
+        if (!isCheckCommand(command)) return undefined;
         const record: AgentCheckRecord = {
           id: `cmd:${call.id}`,
           callId: call.id,
@@ -168,7 +166,7 @@ async function checkCall(call: ToolCall, api: HookApi, context: Context, options
   if (access) {
     const path = call.arguments.path;
     if (typeof path !== "string") return undefined;
-    const activeConfinement = options.confinementFor ? await options.confinementFor(api.conversationId, context) : options.confinement;
+    const activeConfinement = typeof options.confinement === "function" ? await options.confinement(api.conversationId, context) : options.confinement;
     try { await activeConfinement.check(toolPath(path), access); }
     catch (error) {
       if (error instanceof PathRefusedError) return { block: error.message };
@@ -181,30 +179,26 @@ async function checkCall(call: ToolCall, api: HookApi, context: Context, options
   const publishing = publishingCommand(command);
   if (publishing)
     return { block: `okbrain never lets the agent publish (${publishing}). The user reviews the diff and publishes it from okbrain.` };
-  const policy = options.policy();
-  if (policy === "automatic") {
-    if (!options.dockerWorker)
-      return { block: "Automatic commands need the container worker, which is not set up. Ask the user to choose Ask before commands." };
-    return undefined;
-  }
-  if (await options.approved(command)) return undefined;
+  if (options.policy() === "automatic" && !options.dockerWorker)
+    return { block: "Automatic commands need the container worker, which is not set up. Ask the user to choose Ask before commands." };
   const reason = typeof call.arguments.reason === "string" ? call.arguments.reason.trim().slice(0, 300) || null : null;
   const approval = await awaitApproval(api, call.id, command, reason, context, options);
-  if (approval.decision === "allow-once" || approval.decision === "allow-always") return undefined;
+  if (!approval || approval.decision === "allow-once" || approval.decision === "allow-always") return undefined;
   if (approval.decision === "stopped") return { block: "The run stopped before the user answered." };
   return { block: approval.note ? `The user denied this command: ${approval.note}` : "The user denied this command." };
 }
 
 const detached = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
-/** Record a pending approval for this call, unless one exists, and wait for its answer. */
+/** Honor a pending or answered request on restart. Project defaults apply only to new calls. */
 async function awaitApproval(
   api: HookApi, callId: string, command: string, reason: string | null, context: Context, options: PolicyOptions,
-): Promise<CommandApproval> {
+): Promise<CommandApproval | undefined> {
   const session = options.session();
   const { conversationId } = api;
   const id = approvalId(conversationId, api.taskId, callId);
   const saved = (await session.snapshot(ApprovalsDoc, conversationId, context))?.approvals.find((approval) => approval.id === id);
+  if (!saved && (options.policy() === "automatic" || await options.approved(command))) return undefined;
   // A task's call never changes, so a different command means the record is not this call's. A throw blocks the call.
   if (saved && saved.command !== command) throw new Error("okbrain refused a command that does not match its approval record.");
   const approval = saved ? detached(saved) : await session.commit(async (tx) => {

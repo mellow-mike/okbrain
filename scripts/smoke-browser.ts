@@ -2079,7 +2079,7 @@ try {
     response.request().postDataJSON().action === "import");
   await standaloneMap.getByRole("button", { name: "Import repository map", exact: true }).click();
   assert.deepEqual((await importedMap).request().postDataJSON(), { workspace: await realpath(workspace), action: "import", historyCommits: 0 });
-  await standaloneMap.getByRole("status").getByText("Repository map imported.", { exact: true }).waitFor();
+  await standaloneMap.getByRole("status").filter({ hasText: /^Repository map imported\.$/u }).waitFor();
   const attachBrowserSource = page.getByRole("button", { name: "Attach browser.ts", exact: true });
   await attachBrowserSource.click();
   assert.equal(await page.getByRole("button", { name: "Remove browser.ts", exact: true }).getAttribute("aria-pressed"), "true");
@@ -2114,9 +2114,20 @@ try {
   await page.getByRole("button", { name: "Record review for the repository map", exact: true }).click();
   await page.getByRole("status").getByText(/recorded · lane weights/u).waitFor();
 
-  await page.getByRole("button", { name: "Refresh sessions", exact: true }).click();
-  await page.getByRole("combobox", { name: "Saved session" }).selectOption("existing-cli");
-  await page.getByRole("combobox", { name: "Saved request" }).selectOption("cli-complete");
+  const savedRequestChoice = page.getByRole("combobox", { name: "Saved request" });
+  const refreshSessions = page.getByRole("button", { name: "Refresh sessions", exact: true });
+  const releaseHistoryRefresh = Promise.withResolvers<void>();
+  await page.route("**/api/coding/standalone", async (route) => {
+    await releaseHistoryRefresh.promise;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await refreshSessions.click();
+    assert.ok(await savedSessionChoice.isDisabled());
+    assert.ok(await savedRequestChoice.isDisabled());
+  } finally { releaseHistoryRefresh.resolve(); }
+  await savedSessionChoice.selectOption("existing-cli");
+  await savedRequestChoice.selectOption("cli-complete");
   await page.getByText("Saved CLI answer.", { exact: true }).waitFor();
   await page.getByText("Saved task and source", { exact: true }).click();
   await page.getByText("Saved CLI task.", { exact: true }).waitFor();
@@ -2473,6 +2484,7 @@ try {
       assert.equal(group.evidenceVerified, 1);
       assert.equal(group.previewCount, 1);
       assert.ok(group.tokensPerAccepted > 0);
+      assert.equal(group.byCache.noReads.accepted + group.byCache.reused.accepted, 1);
       await verifyClipboardFallback(reviewerPage, "Copy metrics as JSON", "Clipboard unavailable. Copy the selected evaluation metrics JSON.",
         "Evaluation metrics JSON", metricsJson);
 
@@ -2563,9 +2575,13 @@ try {
       await page.locator("#right-pane [data-mc-source]").selectOption("orchestrated");
       await page.locator("#right-pane [data-mc-prompt]").fill("Trace refreshSession, endSession and signToken, and computeTax with publishInvoice and InvoiceSchema.");
       await page.locator("#right-pane summary", { hasText: "Scope and budget" }).click();
-      await page.locator("#right-pane [data-mc-budget]").fill("900");
+      await page.locator("#right-pane [data-mc-budget]").fill("4096");
+      await page.locator("#right-pane [data-mc-workers]").selectOption("2");
       await page.locator("#right-pane").getByRole("button", { name: "Preview context", exact: true }).click();
-      await page.locator("#right-pane").getByRole("heading", { name: "packages/auth", exact: true }).waitFor();
+      await page.locator("#right-pane").getByText(/Shared task budget/).waitFor();
+      for (const name of ["packages/auth", "packages/billing"]) {
+        await page.locator("#right-pane").getByRole("heading", { name, exact: true }).waitFor();
+      }
       await page.evaluate(() => { (window as unknown as { okbShell?: { pane?: { close?: () => void } } }).okbShell?.pane?.close?.(); });
   }
 
