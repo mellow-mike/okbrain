@@ -2079,7 +2079,7 @@ try {
     response.request().postDataJSON().action === "import");
   await standaloneMap.getByRole("button", { name: "Import repository map", exact: true }).click();
   assert.deepEqual((await importedMap).request().postDataJSON(), { workspace: await realpath(workspace), action: "import", historyCommits: 0 });
-  await standaloneMap.getByRole("status").getByText("Repository map imported.", { exact: true }).waitFor();
+  await standaloneMap.getByRole("status").filter({ hasText: /^Repository map imported\.$/u }).waitFor();
   const attachBrowserSource = page.getByRole("button", { name: "Attach browser.ts", exact: true });
   await attachBrowserSource.click();
   assert.equal(await page.getByRole("button", { name: "Remove browser.ts", exact: true }).getAttribute("aria-pressed"), "true");
@@ -2563,9 +2563,13 @@ try {
       await page.locator("#right-pane [data-mc-source]").selectOption("orchestrated");
       await page.locator("#right-pane [data-mc-prompt]").fill("Trace refreshSession, endSession and signToken, and computeTax with publishInvoice and InvoiceSchema.");
       await page.locator("#right-pane summary", { hasText: "Scope and budget" }).click();
-      await page.locator("#right-pane [data-mc-budget]").fill("900");
+      await page.locator("#right-pane [data-mc-budget]").fill("4096");
+      await page.locator("#right-pane [data-mc-workers]").selectOption("2");
       await page.locator("#right-pane").getByRole("button", { name: "Preview context", exact: true }).click();
-      await page.locator("#right-pane").getByRole("heading", { name: "packages/auth", exact: true }).waitFor();
+      await page.locator("#right-pane").getByText(/Shared task budget/).waitFor();
+      for (const name of ["packages/auth", "packages/billing"]) {
+        await page.locator("#right-pane").getByRole("heading", { name, exact: true }).waitFor();
+      }
       await page.evaluate(() => { (window as unknown as { okbShell?: { pane?: { close?: () => void } } }).okbShell?.pane?.close?.(); });
   }
 

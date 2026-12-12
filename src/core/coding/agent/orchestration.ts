@@ -2,6 +2,8 @@
 // order runs in its own isolated copy and conversation environment, resolved
 // through `AgentWorkOrderEnvDoc` in `HarnessOptions.env`.
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { budgetedModels, codingBudget, type RequestRouting } from "../history.ts";
+import { taskBudgetExtension } from "../task-budget.ts";
 import type { Models } from "@earendil-works/pi-ai/models";
 import {
   createRegistry,
@@ -222,6 +224,12 @@ export async function runAgentOrchestration(options: {
 
   const registry = createRegistry();
   registry.install(orchestrationExtension);
+  const routing: RequestRouting = { openRouter: prepared.input.openRouter };
+  if (prepared.input.budget) routing.taskRequestId = prepared.input.requestId;
+  const model = options.models.getModel(options.provider, options.model);
+  if (!model) throw new Error("The agent orchestration model is unavailable.");
+  const budget = codingBudget(model);
+  registry.install(taskBudgetExtension(() => harness, routing, options.models, budget));
   registry.install(defineExtension({
     name: "okbrain-agent-workorder-tools",
     tools: [readTool, writeTool, editTool, bashTool, ...map],
@@ -244,7 +252,8 @@ export async function runAgentOrchestration(options: {
   harness = await Harness.open(
     storage,
     {
-      models: options.models,
+      models: budgetedModels(options.models, budget, prepared.input.requestId, routing),
+      settings: routing.taskRequestId ? { retry: { enabled: false } } : undefined,
       registry,
       env: async (target, envContext) => {
         const doc = await target.read.snapshot(AgentWorkOrderEnvDoc, target.conversationId, envContext);

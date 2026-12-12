@@ -4,7 +4,7 @@
 function _el(t,o){var n=document.createElement(t);if(o)for(var k in o){if(k==='_a')o[k].forEach(p=>n.setAttribute(p[0],p[1]));else n[k]=o[k];}return n;}
 const codingPath='/api/coding',esc=window.okbRender.esc,workspaceDrawer=window.okbRender.workspaceDrawer;
 const{
- disclosure,listBlock,routeLabel,planContents,previewContents,
+ disclosure,listBlock,routeLabel,planContents,previewContents,taskBudgetUsage,
  openCodingSse,stopStreamHandle,entries,field,report,workspaceIcon,
  usageText,sourceLookupSummary,contextSummary,sessionUsage,
  showTaskProgress,taskProgressPanel,mountSourceManifest,mountRunCopies,repositoryTree,
@@ -193,7 +193,7 @@ function composer(parent,project,readonly,detached,selectRun){
  if(source.value==='atlas'||source.value==='orchestrated'){
   const{mapQuery,mapProjects,mapBudget,mapWorkers,mapDeferred,mapExclude}=form.elements,data={source:source.value,projects:entries(mapProjects.value)};
   const exclude=entries(mapExclude.value);
-  if(exclude.length)data.exclude=exclude;
+  if(source.value==='atlas'&&exclude.length)data.exclude=exclude;
   if(mapBudget.value)data.tokenBudget=Number(mapBudget.value);
   if(source.value==='atlas'){if(mapQuery.value.trim())data.query=mapQuery.value.trim();if(mapDeferred.checked)data.deferred=true;}else data.workers=mapWorkers.value==='auto'?'auto':Number(mapWorkers.value);
   return data;
@@ -237,6 +237,8 @@ function composer(parent,project,readonly,detached,selectRun){
  form.querySelector('[data-packages]').hidden=source.value!=='packages';
  form.querySelector('[data-atlas]').hidden=!mapped;
  form.querySelector('[data-atlas-query]').hidden=source.value!=='atlas';
+ form.elements.mapExclude.closest('label').hidden=source.value!=='atlas';
+ form.elements.mapBudget.closest('label').querySelector('span').textContent=source.value==='orchestrated'?'Task input budget':'Map token budget';
  form.querySelector('[data-atlas-deferred]').hidden=source.value!=='atlas';
  form.querySelector('[data-atlas-workers]').hidden=source.value!=='orchestrated';
  form.querySelector('[data-source-lookup]').hidden=source.value==='packages'||mapped;
@@ -313,7 +315,7 @@ function composer(parent,project,readonly,detached,selectRun){
   ?'Approve sending the shared task and each package’s selected text to '+provider+'.'
   :result.source==='orchestrated'
   ?'Approve sending the task and each work order’s excerpts, map, and facts to the models shown, including the listed fallbacks.'+
-  (result.plan.synthesis?' The combining model receives the worker reports.':'')
+  (result.plan.synthesis?' Include the worker reports if the plan calls for synthesis.':'')
   :result.source==='atlas'
   ?'Approve sending the task, the selected text, the map and facts shown, and active session history to '+provider+'.'+
   (result.deferred?.length?' The excerpts marked “on request” are sent only if the model looks them up.':'')
@@ -827,6 +829,7 @@ function activity(parent,history,project,readonly,detached,{initialRun,loadRevie
  }
  const plan=receipt?.orchestration;
  if(plan){
+  if(plan.budget)bar.before(taskBudgetUsage(plan.budget));
   for(const order of plan.orders){
   const sources=order.sources.map((file)=>file.path+':'+file.startLine+'–'+file.endLine);
   bar.before(disclosure((order.scope==='.'?'Whole selection':order.scope)+' · '+order.requestId,

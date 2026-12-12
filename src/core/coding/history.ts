@@ -7,6 +7,7 @@ import { CompactionTask, defineExtension, hook, type CompactionPolicy } from "@e
 import { approvedSourceToolName } from "./approved-source-tool.ts";
 import { openRouterRouting, type OpenRouterPreferences } from "./router.ts";
 
+export const taskBudgetError = "The next call would exceed the approved task input budget. Review the saved results and preview a new request before continuing.";
 export const contextBudgetError = "The saved coding context exceeds the active token budget. Start a new session or submit a smaller request.";
 
 export interface CodingBudget {
@@ -130,7 +131,11 @@ function blockedRequest(model: Model<Api>, errorMessage: string) {
 }
 
 /** Settings that apply to every provider request of the run in progress. Set before the run is scheduled. */
-export interface RequestRouting { openRouter?: OpenRouterPreferences }
+export interface RequestRouting {
+  openRouter?: OpenRouterPreferences;
+  taskRequestId?: string;
+  authorized?: WeakSet<Message>;
+}
 
 export function budgetedModels(models: Models, sessionBudget: CodingBudget, sessionId: string, routing: RequestRouting = {}): Models {
   const streamSimple: Models["streamSimple"] = (model, context, options) => {
@@ -149,8 +154,12 @@ export function budgetedModels(models: Models, sessionBudget: CodingBudget, sess
     // Durable's beforeRequest hooks are fail-soft. Enforce the budget at the provider boundary,
     // including on replay from a checkpoint already in its request phase.
     if (estimateOutboundTokens(messages) <= budget.limitTokens) {
+      if (routing.taskRequestId && !routing.authorized?.delete(context.messages[0]!))
+        return blockedRequest(model, taskBudgetError);
       return models.streamSimple(model, { ...context, messages }, {
         ...options,
+        // Each retry must return through the durable reservation hook.
+        ...(routing.taskRequestId ? { maxRetries: 0 } : {}),
         ...(provider ? { onPayload: async (original, requestModel) => {
           // Pi calls the hook just before sending either OpenRouter request format.
           const updated = await options?.onPayload?.(original, requestModel);

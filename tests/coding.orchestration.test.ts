@@ -229,19 +229,29 @@ test("a plan is local, reproducible, and splits work only when it should", async
   expect(single.plan.synthesis).toBeUndefined();
 
   const { models, seen } = scripted(() => "unused");
-  const fanOut = await previewCodingOrchestration({ ...session("plan", "p"), prompt: task, orchestration: { workers: 2, tokenBudget: 900 } }, { models });
+  const fanOut = await previewCodingOrchestration({ ...session("plan", "p"), prompt: task, orchestration: { workers: 2, tokenBudget: 4096 } }, { models });
   expect(seen.length).toBe(0);
   expect(fanOut.plan.mode).toBe("fan-out");
+  const { workerTokens, retryTokens, synthesisTokens, limitTokens } = fanOut.plan.budget;
+  expect(limitTokens).toBe(4096);
+  expect(workerTokens).toHaveLength(2);
+  expect(workerTokens.reduce((sum, tokens) => sum + tokens, 0) + retryTokens + synthesisTokens).toBe(limitTokens);
+  expect(fanOut.plan.estimatedTokens).toBeLessThanOrEqual(limitTokens - retryTokens);
+  expect(fanOut.input.budget).toEqual(fanOut.plan.budget);
+  await expect(previewCodingOrchestration({ ...session("plan", "p"), prompt: task, orchestration: { tokenBudget: 10 } }, { models }))
+    .rejects.toThrow("cannot fit the work order");
+  const larger = await previewCodingOrchestration({ ...session("plan", "p"), prompt: task, orchestration: { workers: 2, tokenBudget: 4097 } }, { models });
+  expect(larger.plan.id).not.toBe(fanOut.plan.id);
   expect(fanOut.plan.orders.map(({ scope }) => scope).sort()).toEqual(["packages/auth", "packages/billing"]);
   for (const order of fanOut.plan.orders) expect(order.manifest.files.every(({ path }) => path.startsWith(`${order.scope}/`))).toBe(true);
   expect(fanOut.plan.synthesis?.route.choice).toEqual({ provider, model: "strong" });
   expect(fanOut.input.orders.map(({ requestId }) => requestId)).toEqual(["p-work-1", "p-work-2"]);
-  const again = await previewCodingOrchestration({ ...session("plan", "other-request"), prompt: task, orchestration: { workers: 2, tokenBudget: 900 } }, { models });
+  const again = await previewCodingOrchestration({ ...session("plan", "other-request"), prompt: task, orchestration: { workers: 2, tokenBudget: 4096 } }, { models });
   expect(again.plan.id).toBe(fanOut.plan.id);
   expect((await previewCodingOrchestration({ ...session("plan", "p"), prompt: task, orchestration: { workers: 1, tokenBudget: 900 } }, { models })).plan.mode).toBe("single");
   // With no key at hand the plan can still be read, and says so.
   const listed = listCodingModels().find((entry) => entry.provider === provider)!.models[0]!.id;
-  const keyless = await previewCodingOrchestration({ ...session("plan", "p", listed), prompt: task, orchestration: { workers: 2, tokenBudget: 900 } }, { allowEnvKey: false });
+  const keyless = await previewCodingOrchestration({ ...session("plan", "p", listed), prompt: task, orchestration: { workers: 2, tokenBudget: 4096 } }, { allowEnvKey: false });
   expect(keyless.plan.warnings?.[0]).toContain("No credential for openai");
   await expect(previewCodingOrchestration({ ...session("plan", "p"), prompt: task, orchestration: { workers: 9 } }, { models })).rejects.toThrow("between 1 and 4 workers");
   await expect(previewCodingOrchestration({ ...session("plan", "p"), prompt: "zeppelin ingress annotations", orchestration: {} }, { models })).rejects.toThrow("found no source");
@@ -251,7 +261,7 @@ test("work orders stay inside selected subdirectories and enforce the scope of a
   const projects = ["packages/auth/src", "packages/billing/src"];
   const { models, seen } = scripted(() => "Findings.\n\n--- a/packages/billing/tests/tax.test.ts\n+++ b/packages/billing/tests/tax.test.ts\n");
   const identity = session("scoped-plan", "p-1");
-  const fanOut = await previewCodingOrchestration({ ...identity, prompt: task, orchestration: { projects, workers: 2, tokenBudget: 900 } }, { models });
+  const fanOut = await previewCodingOrchestration({ ...identity, prompt: task, orchestration: { projects, workers: 2, tokenBudget: 4096 } }, { models });
   expect(fanOut.plan.orders.map(({ scope }) => scope).sort()).toEqual(projects);
   for (const order of fanOut.plan.orders) expect(order.excerpts.every(({ path }) => path.startsWith(`${order.scope}/`))).toBe(true);
 
@@ -267,7 +277,7 @@ test("a cross-scope interface stays within the source selected for the plan", as
   const projects = ["apps/customer", "packages/billing"];
   const { models } = scripted(() => "Report.");
   const options = { ...session("scoped-interfaces", "p-1"), prompt: "start resolveCustomer publishInvoice computeTax InvoiceSchema",
-    orchestration: { projects, workers: 2, tokenBudget: 900 } };
+    orchestration: { projects, workers: 2, tokenBudget: 4096 } };
   const preview = await previewCodingOrchestration(options, { models });
   expect(preview.plan.orders.flatMap(({ interfaces }) => interfaces)).toHaveLength(2);
   const git = (...args: string[]) => Bun.spawnSync(["git", ...args], { cwd: workspace });
@@ -289,7 +299,7 @@ test("a cross-scope interface stays within the source selected for the plan", as
 
 test("an approval covers how each call runs: reasoning level and provider preferences as well as the model", async () => {
   const { models } = scripted(() => "unused");
-  const orchestration = { workers: 2, tokenBudget: 900 };
+  const orchestration = { workers: 2, tokenBudget: 4096 };
   const worker = (thinkingLevel?: "low" | "high"): RouteCandidate[] => [{ provider, model: "cheap", ...(thinkingLevel ? { thinkingLevel } : {}) }];
   const preview = async (routing: RoutingPolicy) =>
     (await previewCodingOrchestration({ ...session("bind", "b"), prompt: task, orchestration: { ...orchestration, routing } }, { models })).plan;
@@ -319,12 +329,12 @@ test("an approval covers how each call runs: reasoning level and provider prefer
   expect(input.openRouter).toEqual({ dataCollection: "deny", zdr: true });
 });
 
-test("workers see only their own scope, and a combining step answers from their reports", async () => {
-  const orchestration = { workers: 2, tokenBudget: 900 };
+test("independent workers see only their own scope and their reports merge locally", async () => {
+  const orchestration = { workers: 2, tokenBudget: 4096 };
   const { models, seen, faux } = scripted(({ request }) => {
     if (request.reports) return `Combined: ${(request.reports as { scope: string; report: string }[]).map(({ scope, report }) => `${scope} -> ${report}`).join(" | ")}`;
     const order = request.workOrder as { scope: string };
-    return `Report for ${order.scope} citing ${paths(request)[0]}:1-3.`;
+    return `Report for ${order.scope} citing ${paths(request)[0]}:1-3.\n\n## Needed from other scopes\nNone.`;
   });
   const { plan } = await previewCodingOrchestration({ ...session("orch", "o-1"), prompt: task, orchestration }, { models });
   const progress: string[] = [];
@@ -341,15 +351,16 @@ test("workers see only their own scope, and a combining step answers from their 
     expect(request.repositoryContext).toBeUndefined();
     expect((request.workOrder as { deliverable: string }).deliverable).toContain("unified diff limited to this scope");
   }
-  const combine = seen.find(({ request }) => request.reports)!;
-  expect(combine.request.task).toBe(task);
-  expect(JSON.stringify(combine.request)).not.toContain("AUTH_REFRESH");
-  expect(receipt.text).toStartWith("Combined: ");
+  expect(seen.length).toBe(2);
+  expect(receipt.orchestration?.synthesis).toBeUndefined();
+  expect(receipt.text).toContain("Report for packages/billing");
+  expect(receipt.orchestration?.budget?.blocked).toBe(0);
+  expect(receipt.orchestration?.budget?.spentTokens).toBe(plan.estimatedTokens - plan.budget.synthesisTokens);
   expect(receipt.text).toContain("Report for packages/auth");
   expect(receipt.orchestration).toMatchObject({ mode: "fan-out", conflicts: [], outOfScope: [] });
   expect(receipt.orchestration!.orders.map(({ model, attempts, requestId }) => [model, attempts, requestId]).sort())
     .toEqual([["openai/strong", 1, "o-1-work-1"], ["openai/strong", 1, "o-1-work-2"]]);
-  expect(receipt.usage.totalTokens).toBe(receipt.orchestration!.orders.reduce((total, order) => total + order.usage!.totalTokens, 0) + receipt.orchestration!.synthesis!.usage!.totalTokens);
+  expect(receipt.usage.totalTokens).toBe(receipt.orchestration!.orders.reduce((total, order) => total + order.usage!.totalTokens, 0));
   expect(progress).toContain("orchestration");
   expect(progress).toContain("work-order");
 
@@ -372,13 +383,54 @@ test("workers see only their own scope, and a combining step answers from their 
     .rejects.toBeInstanceOf(CodingError);
 });
 
+test("over-budget synthesis stops before dispatch, preserving both reports and the balance on replay", async () => {
+  const report = "Needed from other scopes\n" + "Dependency and conflict detail. ".repeat(240);
+  const { models, seen } = scripted(() => report);
+  const identity = session("limited-synthesis", "s-1");
+  const orchestration = { workers: 2, tokenBudget: 2400 };
+  const { plan } = await previewCodingOrchestration({ ...identity, prompt: task, orchestration }, { models });
+  expect(plan.mode).toBe("fan-out");
+  const receipt = await runCodingSession({ ...identity, prompt: task, orchestration: { ...orchestration, id: plan.id } }, { models, stateDir });
+  expect(receipt.status).toBe("done");
+  if (receipt.status !== "done") return;
+  expect(receipt.text).toContain("approved task input budget");
+  expect(receipt.orchestration?.orders.map((order) => order.report)).toEqual([report, report]);
+  expect(receipt.orchestration?.budget).toMatchObject({ ...plan.budget, blocked: 1 });
+  expect(receipt.orchestration!.budget!.spentTokens).toBeLessThanOrEqual(plan.budget.limitTokens);
+  const replay = await runCodingSession(identity, { models, stateDir });
+  expect(replay.orchestration?.budget).toEqual(receipt.orchestration?.budget);
+  expect(seen).toHaveLength(2);
+  expect(seen.every(({ request }) => request.workOrder)).toBe(true);
+});
+
+test("failed models share one allowance and a blocked fallback cannot dispatch", async () => {
+  const candidates = ["cheap", "strong", "third", "fourth"];
+  const { models, seen } = scripted(() => ({ error: "upstream unavailable" }), candidates);
+  const identity = session("limited-retries", "r-1");
+  const routing: RoutingPolicy = { version: 1, learn: false, roles: { worker: candidates.map((model) => ({ provider, model })) } };
+  const orchestration = { workers: 1, tokenBudget: 900, routing };
+  const { plan } = await previewCodingOrchestration({ ...identity, prompt: task, orchestration }, { models });
+  const receipt = await runCodingSession({ ...identity, prompt: task, orchestration: { ...orchestration, id: plan.id } }, { models, stateDir });
+  expect(receipt.status).toBe("unanswered");
+  if (receipt.status !== "unanswered") return;
+  expect(receipt.reason).toContain("approved task input budget");
+  expect(seen.length).toBeGreaterThanOrEqual(2);
+  expect(seen.length).toBeLessThan(candidates.length);
+  expect(receipt.orchestration!.budget!.blocked).toBe(1);
+  expect(receipt.orchestration!.budget!.spentTokens).toBeLessThanOrEqual(plan.budget.limitTokens);
+  const status = await getCodingSessionStatus(identity, { models, stateDir });
+  const spent = Object.values(status.usage.models).reduce((sum, usage) => sum + usage.totalTokens, 0);
+  expect(spent).toBeGreaterThan(0);
+  expect(status.request?.usage?.totalTokens).toBe(spent);
+});
+
 test("a failed provider falls back to the next approved model with a fresh work order", async () => {
   const routing: RoutingPolicy = { version: 1, learn: false, roles: { worker: [{ provider, model: "cheap" }, { provider, model: "strong" }], orchestrator: [{ provider, model: "strong" }] } };
-  const orchestration = { workers: 2, tokenBudget: 900, routing };
+  const orchestration = { workers: 2, tokenBudget: 4096, routing };
   const { models, seen } = scripted(({ model, request }) => {
     if (request.reports) return "Combined answer.";
     const scope = (request.workOrder as { scope: string }).scope;
-    if (model === "cheap" && scope === "packages/billing") return { error: "upstream unavailable" };
+    if (model === "cheap" && scope === "packages/billing") return { error: "HTTP 503 Service Unavailable" };
     return `Report for ${scope} from ${model}.\n\n--- a/packages/contracts/src/index.ts\n+++ b/packages/contracts/src/index.ts\n@@ -1,1 +1,1 @@\n-a\n+b\n`;
   });
   const { plan } = await previewCodingOrchestration({ ...session("fallback", "f-1"), prompt: task, orchestration }, { models });
@@ -393,6 +445,8 @@ test("a failed provider falls back to the next approved model with a fresh work 
   const retry = seen.find(({ model, request }) => model === "strong" && (request.workOrder as { scope: string } | undefined)?.scope === "packages/billing")!;
   expect(retry.request.workOrder).toBeDefined();
   // Both workers proposed a change to the same shared file, outside their scopes. The reviewer is told.
+  expect(receipt.orchestration!.synthesis?.text).toBe("Combined answer.");
+  expect(receipt.text).toContain("Report for packages/billing from strong");
   expect(receipt.orchestration!.conflicts).toEqual(["packages/contracts/src/index.ts"]);
   expect(receipt.orchestration!.outOfScope.length).toBe(2);
   expect(receipt.text).toContain("More than one worker proposed changes to: packages/contracts/src/index.ts");
@@ -414,6 +468,18 @@ test("a failed provider falls back to the next approved model with a fresh work 
   expect((await recordCodingOutcome({ workspace, session: "fallback", requestId: "f-1", outcome: "accepted", receipt })).routes).toBe(0);
 });
 
+test("a local model window refusal leaves the approved fallback budget intact", async () => {
+  const { models, seen } = scripted(() => "Report.", ["tiny", "strong"]);
+  const identity = session("window-refusal", "w-1");
+  const routing: RoutingPolicy = { version: 1, learn: false, roles: { worker: [{ provider, model: "tiny" }, { provider, model: "strong" }] } };
+  const orchestration = { workers: 1, tokenBudget: 900, routing };
+  const { plan } = await previewCodingOrchestration({ ...identity, prompt: task, orchestration }, { models });
+  const receipt = await runCodingSession({ ...identity, prompt: task, orchestration: { ...orchestration, id: plan.id } }, { models, stateDir });
+  expect(receipt.status).toBe("done");
+  expect(seen.map(({ model }) => model)).toEqual(["strong"]);
+  expect(receipt.orchestration?.budget?.spentTokens).toBe(plan.estimatedTokens);
+});
+
 test("the routed model owns its context budget and the full truncated-provider answer stays reviewable", async () => {
   const path = "packages/auth/src/session.ts";
   const report = `${"Source observation. ".repeat(320)}\n--- a/${path}\n+++ b/${path}\n`;
@@ -422,7 +488,7 @@ test("the routed model owns its context budget and the full truncated-provider a
   const routing: RoutingPolicy = { version: 1, learn: false, roles: {
     worker: [{ provider, model: "strong" }], orchestrator: [{ provider, model: "strong" }],
   } };
-  const orchestration = { workers: 2, tokenBudget: 900, routing };
+  const orchestration = { workers: 2, tokenBudget: 8192, routing };
   const { plan } = await previewCodingOrchestration({ ...identity, prompt: task, orchestration }, { models });
   const receipt = await runCodingSession({ ...identity, prompt: task, orchestration: { ...orchestration, id: plan.id } }, { models, stateDir });
   expect(receipt.status).toBe("done");
@@ -460,8 +526,8 @@ test("a routed request requires credentials for its calls, regardless of the ses
 });
 
 test("when the reports cannot be combined they are returned as written, and a cancelled plan stops its workers", async () => {
-  const orchestration = { workers: 2, tokenBudget: 900 };
-  const failing = scripted(({ request }) => request.reports ? { error: "combiner down" } : `Report for ${(request.workOrder as { scope: string }).scope}.`);
+  const orchestration = { workers: 2, tokenBudget: 4096 };
+  const failing = scripted(({ request }) => request.reports ? { error: "combiner down" } : `Report for ${(request.workOrder as { scope: string }).scope}.\nNeeded from other scopes: align the response.`);
   const first = await previewCodingOrchestration({ ...session("degraded", "d-1"), prompt: task, orchestration }, { models: failing.models });
   const receipt = await runCodingSession({ ...session("degraded", "d-1"), prompt: task, orchestration: { ...orchestration, id: first.plan.id } }, { models: failing.models, stateDir });
   expect(receipt.status).toBe("done");
@@ -486,9 +552,9 @@ test("an orchestrated request killed during generation resumes from its saved pl
   const routing: RoutingPolicy = { version: 1, learn: false, roles: { worker: [{ provider, model: "cheap" }, { provider, model: "strong" }] } };
   const identity = { workspace: repo.workspace, session: "crash", requestId: "c-1", provider, model: "strong" };
   const { models, seen, faux } = scripted(({ request }) => request.reports ? "Combined after the restart." : `Resumed ${(request.workOrder as { scope: string }).scope}.`);
-  const { plan } = await previewCodingOrchestration({ ...identity, prompt: task, orchestration: { workers: 2, tokenBudget: 900, routing } }, { models, atlas });
+  const { plan } = await previewCodingOrchestration({ ...identity, prompt: task, orchestration: { workers: 2, tokenBudget: 4096, routing } }, { models, atlas });
   expect(plan.orders.map(({ route }) => route.choice.model)).toEqual(["cheap", "cheap"]);
-  const options = { ...identity, prompt: task, orchestration: { workers: 2, tokenBudget: 900, routing, id: plan.id } };
+  const options = { ...identity, prompt: task, orchestration: { workers: 2, tokenBudget: 4096, routing, id: plan.id } };
 
   // Another process admits the plan, starts both workers, and dies while the provider is still answering.
   const script = `
@@ -537,15 +603,16 @@ test("an orchestrated request killed during generation resumes from its saved pl
   const recovered = await runCodingSession(identity, { models, stateDir, atlas });
   expect(recovered.status).toBe("done");
   if (recovered.status !== "done") return;
-  expect(recovered.text).toBe("Combined after the restart.");
+  expect(recovered.text).toContain("Resumed packages/auth.");
+  expect(recovered.orchestration?.budget?.spentTokens).toBeGreaterThan(plan.estimatedTokens - plan.budget.synthesisTokens);
   const workers = seen.filter(({ request }) => request.workOrder);
   // Each interrupted work order is answered once, by the model the approved plan chose, from the approved bytes.
   expect(workers.map(({ model, request }) => `${model} ${(request.workOrder as { scope: string }).scope}`).sort()).toEqual(["cheap packages/auth", "cheap packages/billing"]);
   expect(workers.find(({ request }) => (request.workOrder as { scope: string }).scope === "packages/auth")!.raw).toContain("AUTH_REFRESH");
-  expect(seen.find(({ request }) => request.reports)?.model).toBe("strong");
+  expect(seen.some(({ request }) => request.reports)).toBe(false);
   expect(recovered.orchestration!.orders.map(({ requestId, attempts, model }) => [requestId, attempts, model]).sort())
     .toEqual([["c-1-work-1", 1, "openai/cheap"], ["c-1-work-2", 1, "openai/cheap"]]);
-  expect(faux.state.callCount).toBe(3);
+  expect(faux.state.callCount).toBe(2);
   expect(await runCodingSession(identity, { models, stateDir, atlas })).toEqual(recovered);
-  expect(faux.state.callCount).toBe(3);
+  expect(faux.state.callCount).toBe(2);
 });

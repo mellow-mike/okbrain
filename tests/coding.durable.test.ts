@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { createModels, fauxAssistantMessage, fauxProvider, getCurrentTools,
+import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools,
   type FauxModelDefinition, type TranscriptContext } from "@earendil-works/pi-ai";
 import { CompactionTask, createRegistry, Harness, ROOT_CONVERSATION_ID, type Conversation } from "@earendil-works/pi-durable";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
@@ -16,6 +16,7 @@ import {
   previewStandaloneCodingContextReset, requireNoPendingCodingContextCompaction, resetCodingContext, resetStandaloneCodingContext,
   runCodingSession, type CodingSessionOptions,
 } from "../src/core/coding/durable.ts";
+import { approvedSourceToolName } from "../src/core/coding/approved-source-tool.ts";
 import { openDurableDatabase } from "../src/core/coding/sqlite.ts";
 
 let testDirectory: string;
@@ -148,13 +149,55 @@ test("persisted session usage includes a failed provider attempt alongside compl
   })]);
   const failed = await runCodingSession({ ...options, requestId: "failed-1", prompt: "Inspect a later request." }, dependencies);
   expect(failed.status).toBe("unanswered");
+  expect(failed.usage?.totalTokens).toBeGreaterThan(0);
+  faux.setResponses([fauxAssistantMessage("A later answer.")]);
+  const later = await runCodingSession({ ...options, requestId: "later-1", prompt: "Try another task." }, dependencies);
+  if (later.status !== "done") throw new Error(later.reason);
   const calls = faux.state.callCount;
   const saved = await getCodingSessionStatus({ ...options, includeReceipt: true }, dependencies);
   expect(saved.request?.usage).toEqual(completed.usage);
   expect(saved.rootUsage).toEqual(saved.usage);
-  expect(saved.usage.models["openai/test-model"]?.totalTokens ?? 0).toBeGreaterThan(completed.usage.totalTokens);
-  expect((await getCodingSessionStatus({ ...options, requestId: "failed-1" }, dependencies)).usage).toEqual(saved.usage);
+  expect(saved.usage.models["openai/test-model"]?.totalTokens).toBe(completed.usage.totalTokens + failed.usage!.totalTokens + later.usage.totalTokens);
+  const failedId = { ...options, requestId: "failed-1" };
+  const compact = await getCodingSessionStatus(failedId, dependencies);
+  expect(compact.request?.usage).toEqual(failed.usage);
+  expect(compact.request).not.toHaveProperty("receipt");
+  expect((await getCodingSessionStatus({ ...failedId, includeReceipt: true }, dependencies)).request?.receipt).toEqual(failed);
+  expect(await runCodingSession(failedId, dependencies)).toEqual(failed);
   expect(faux.state.callCount).toBe(calls);
+});
+
+test("a retry without tools charges both provider calls to the completed request", async () => {
+  const { models, faux } = provider();
+  const dependencies = { stateDir, models };
+  faux.setResponses([
+    fauxAssistantMessage("Partial response", { stopReason: "error", errorMessage: "503 Service unavailable" }),
+    fauxAssistantMessage("Recovered answer."),
+  ]);
+  const receipt = await runCodingSession({ ...options, prompt: "Retry the review." }, dependencies);
+  expect(receipt.status).toBe("done");
+  expect(faux.state.callCount).toBe(2);
+  const saved = await getCodingSessionStatus(options, dependencies);
+  expect(receipt.usage).toEqual(saved.usage.models["openai/test-model"]);
+  expect(saved.request?.usage).toEqual(receipt.usage);
+}, 15_000);
+
+test("an unanswered request includes approved lookup rounds before the provider failure", async () => {
+  const { models, faux } = provider();
+  const dependencies = { stateDir, models };
+  const files = ["lookup.ts"];
+  await writeFile(join(workspace, files[0]!), "export const marker = 1;\n");
+  const { id } = await previewCodingAttachments(workspace, files);
+  faux.setResponses([
+    fauxAssistantMessage(fauxToolCall(approvedSourceToolName, { path: files[0]!, startLine: 1, endLine: 1 }), { stopReason: "toolUse" }),
+    fauxAssistantMessage("No final result", { stopReason: "error", errorMessage: "Invalid credentials" }),
+  ]);
+  const result = await runCodingSession({ ...options, files, filePreviewId: id, approvedSourceLookup: true, prompt: "Read the marker." }, dependencies);
+  expect(result.status).toBe("unanswered");
+  const saved = await getCodingSessionStatus(options, dependencies);
+  expect(faux.state.callCount).toBe(2);
+  expect(result.usage).toEqual(saved.usage.models["openai/test-model"]);
+  expect(saved.request?.usage).toEqual(result.usage);
 });
 
 test("uses Pi threshold compaction locally and keeps old answers and committed usage accessible", async () => {

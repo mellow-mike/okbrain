@@ -7,8 +7,7 @@ function pUrl(project,suffix){return'/projects/'+encodeURIComponent(project.id)+
 function previewSummary(pv,tokenBudget){
  if(pv.plan){
  var orders=pv.plan.orders||[];
- return'Orchestrated plan · '+orders.length+(orders.length===1?' work order':' work orders')+
-  ' · '+(pv.plan.estimatedTokens||0).toLocaleString()+' estimated input tokens';
+ return'Orchestrated plan · '+orders.length+(orders.length===1?' work order':' work orders');
  }
  if(pv.packages){var excerpts=pv.packages.reduce(((n,entry)=>{return n+((entry.excerpts||[]).length);}),0);return excerpts+' excerpts across '+pv.packages.length+' packages';}
  if(pv.manifest){
@@ -30,6 +29,7 @@ async function renderManualContext(host,ctx){
  session:(ctx.extra&&ctx.extra.session)||'manual',
  files:'',
  tokenBudget:4096,
+ workers:'auto',
  scopes:(project.scopes||['.']).join(', '),
  deferred:false,
  preview:null,
@@ -40,6 +40,14 @@ async function renderManualContext(host,ctx){
  presets:[],
  };
  var wrap=_el('div',{className:'work-pane-stack'});
+ var revision=0;
+ function invalidate(){
+ revision++;
+ state.preview=null;
+ state.previewBody=null;
+ state.approved=false;
+ wrap.querySelector('[data-mc-approval]')?.remove();
+ }
  host.replaceChildren(wrap);
  try{
  var[runs,presetsRes]=await Promise.all([ctx.api(pUrl(project,'/runs')).catch((()=>[])),ctx.api(pUrl(project,'/presets')).catch((()=>{return{presets:[]};})),]);
@@ -70,29 +78,36 @@ async function renderManualContext(host,ctx){
   '<label class="work-field"><span>Session name</span><input type="text" data-mc-session value="'+esc(state.session)+'"></label>'+
   '<label class="work-field"><span>Folders (comma-separated)</span><input type="text" data-mc-scopes value="'+esc(state.scopes)+'"></label>'+
   '<label class="work-field"><span>Explicit file paths (for Explicit files)</span><input type="text" data-mc-files value="'+esc(state.files)+'" placeholder="src/index.ts, README.md"></label>'+
-  '<label class="work-field"><span>Token budget</span><input type="number" min="256" max="32768" data-mc-budget value="'+state.tokenBudget+'"></label>'+
+  '<label class="work-field"><span>'+(state.source==='orchestrated'?'Task input budget':'Token budget')+'</span><input type="number" min="1" max="16384" data-mc-budget value="'+state.tokenBudget+'"></label>'+
+  (state.source==='orchestrated'?'<label class="work-field"><span>Workers</span><select data-mc-workers><option value="auto">Decide from the task</option>'+
+  '<option>1</option><option>2</option><option>3</option><option>4</option></select></label>':'')+
   '</div></details>'+
-  '<details><summary>Map options</summary><label class="work-radio-opt" style="margin-top:8px"><input type="checkbox" data-mc-deferred '+(state.deferred?'checked':'')+'><span>Approve excerpts for deferred lookup</span></label></details>'+
+  (state.source==='atlas'?'<details><summary>Map options</summary><label class="work-radio-opt" style="margin-top:8px"><input type="checkbox" data-mc-deferred '+(state.deferred?'checked':'')+'><span>Approve excerpts for deferred lookup</span></label></details>':'')+
   '<details><summary>Presets ('+state.presets.length+')</summary><div class="work-pane-stack" data-mc-presets style="margin-top:8px"></div></details>';
  wrap.querySelector('[data-mc-source]').value=state.source;
  wrap.querySelector('[data-mc-source]').addEventListener('change',(e=>{
   state.source=e.target.value;
-  state.preview=null;
-  state.previewBody=null;
-  state.approved=false;
+  invalidate();
   draw();
  }));
+ var workers=wrap.querySelector('[data-mc-workers]');
+ if(workers){
+  workers.value=state.workers;
+  workers.addEventListener('change',(e=>{state.workers=e.target.value;invalidate();}));
+ }
+ for(const input of wrap.querySelectorAll('input,textarea'))input.addEventListener('input',invalidate);
  wrap.querySelector('[data-mc-prompt]').addEventListener('input',(e=>{state.prompt=e.target.value;}));
  wrap.querySelector('[data-mc-query]').addEventListener('input',(e=>{state.query=e.target.value;}));
  wrap.querySelector('[data-mc-session]').addEventListener('input',(e=>{state.session=e.target.value.trim()||'manual';}));
  wrap.querySelector('[data-mc-scopes]').addEventListener('input',(e=>{state.scopes=e.target.value;}));
  wrap.querySelector('[data-mc-files]').addEventListener('input',(e=>{state.files=e.target.value;}));
- wrap.querySelector('[data-mc-budget]').addEventListener('input',(e=>{state.tokenBudget=Number(e.target.value)||4096;}));
- wrap.querySelector('[data-mc-deferred]').addEventListener('change',(e=>{state.deferred=e.target.checked;}));
+ wrap.querySelector('[data-mc-budget]').addEventListener('input',(e=>{state.tokenBudget=e.target.value===''?4096:Number(e.target.value);}));
+ wrap.querySelector('[data-mc-deferred]')?.addEventListener('change',(e=>{state.deferred=e.target.checked;}));
  var pHost=wrap.querySelector('[data-mc-presets]');
  if(!state.presets.length)pHost.innerHTML='<p class="muted" style="margin:0">No presets saved.</p>';else{
   state.presets.forEach((preset=>{
   pHost.appendChild(_el('button',{type:'button',className:'work-btn sm',textContent:'Load '+preset.name,onclick:()=>{
+  invalidate();
   state.prompt=preset.prompt||'';
   state.query=preset.query||'';
   if(preset.profile&&preset.profile.projects)state.scopes=preset.profile.projects.join(', ');
@@ -102,9 +117,10 @@ async function renderManualContext(host,ctx){
   }));
  }
  var prevBtn=_el('button',{type:'button',className:'work-btn sm',textContent:'Preview context',onclick:async()=>{
+  invalidate();
+  var current=revision;
   prevBtn.disabled=true;
   state.error='';
-  state.approved=false;
   try{
   var scopes=state.scopes.split(',').map((s=>s.trim())).filter(Boolean),body={source:state.source};
   if(state.source==='files')body.files=state.files.split(/[,\n]/).map((s=>s.trim())).filter(Boolean);else if(state.source==='atlas'){
@@ -113,22 +129,30 @@ async function renderManualContext(host,ctx){
   body.projects=scopes.length?scopes:project.scopes;
   body.tokenBudget=state.tokenBudget;
   if(state.deferred)body.deferred=true;
-  }else if(state.source==='orchestrated'){body.prompt=state.prompt||state.query||'Review';body.projects=scopes.length?scopes:project.scopes;body.tokenBudget=state.tokenBudget;}else if(state.source==='packages'){body.packages=(scopes.length?scopes:project.scopes).map((p=>{return{project:p,query:state.query||state.prompt||'main'};}));}else{body.projects=scopes.length?scopes:project.scopes;body.query=state.query||state.prompt||'main';body.tokenBudget=state.tokenBudget;}
-  state.preview=await ctx.api(pUrl(project,'/preview'),body);
+  }else if(state.source==='orchestrated'){
+  body.prompt=state.prompt.trim()||state.query||'Review';
+  body.projects=scopes.length?scopes:project.scopes;
+  body.tokenBudget=state.tokenBudget;
+  body.workers=state.workers==='auto'?'auto':Number(state.workers);
+  }else if(state.source==='packages'){body.packages=(scopes.length?scopes:project.scopes).map((p=>{return{project:p,query:state.query||state.prompt||'main'};}));}else{body.projects=scopes.length?scopes:project.scopes;body.query=state.query||state.prompt||'main';body.tokenBudget=state.tokenBudget;}
+  var result=await ctx.api(pUrl(project,'/preview'),body);
+  if(current!==revision)return;
+  state.preview=result;
   state.previewBody=body;
-  }catch(err){state.error=err.message;}
+  }catch(err){if(current!==revision)return;state.error=err.message;}
+  finally{prevBtn.disabled=false;}
   draw();
  }});
  wrap.appendChild(prevBtn);
  if(state.preview){
-  var pv=state.preview,pvBox=_el('section',{className:'work-inline-card'}),pvTitle=_el('strong',{textContent:previewSummary(pv,state.tokenBudget)});
+  var pv=state.preview,pvBox=_el('section',{className:'work-inline-card',_a:[['data-mc-approval','']]}),pvTitle=_el('strong',{textContent:previewSummary(pv,state.tokenBudget)});
   var pvContent=_el('div',{className:'coding-preview stack',_a:[['data-mc-preview','']]});
   window.okbCodingPreview.previewContents(pvContent,pv);
   pvBox.append(pvTitle,pvContent);
   if(!ctx.readonly){
   var chkLbl=_el('label',{className:'work-radio-opt'}),chk=_el('input',{type:'checkbox',checked:state.approved});
   chk.addEventListener('change',(()=>{state.approved=chk.checked;draw();}));
-  chkLbl.append(chk,Object.assign(document.createElement('span'),{textContent:'I approve this context'}));
+  chkLbl.append(chk,Object.assign(document.createElement('span'),{textContent:pv.plan?'I approve this plan and its shared task budget.':'I approve this context'}));
   pvBox.appendChild(chkLbl);
   var sendBtn=_el('button',{type:'button',className:'work-btn primary sm',textContent:'Send request',disabled:!state.approved||!state.prompt.trim(),onclick:async()=>{
   sendBtn.disabled=true;

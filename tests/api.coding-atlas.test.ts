@@ -183,7 +183,7 @@ test("local standalone browser sessions preview, admit, and review repository-ma
   expect(mapPreview.ranked.length).toBeGreaterThan(0);
   expect(mapPreview.excerpts.some(({ path }) => path === "packages/auth/src/session.ts")).toBe(true);
   const selection = { workspace, source: "orchestrated", session: "standalone-atlas", requestId: "orchestrated-1", provider: "openai", model: "strong",
-    prompt: "Trace refreshSession, endSession and signToken, and computeTax with publishInvoice and InvoiceSchema.", workers: 2, contextTokens: 900,
+    prompt: "Trace refreshSession, endSession and signToken, and computeTax with publishInvoice and InvoiceSchema.", workers: 2, contextTokens: 4096,
     routing: { version: 1, learn: false, roles: { worker: [{ provider: "openai", model: "cheap" }] } } };
   const before = seen.length;
   const preview = await call<Plan>("/standalone/preview", selection);
@@ -235,12 +235,14 @@ test("an orchestrated request uses the project's routing policy and one approved
   expect(await call(path + "/routing")).toEqual({ policy });
 
   const prompt = "Trace refreshSession, endSession and signToken, and computeTax with publishInvoice and InvoiceSchema.";
-  const selection = { source: "orchestrated", workers: 2, tokenBudget: 900 };
+  const selection = { source: "orchestrated", workers: 2, tokenBudget: 4096 };
   const preview = await call<Plan>(path + "/preview", { ...selection, prompt }, member.token);
   expect(preview.plan.mode).toBe("fan-out");
   expect(preview.plan.orders.map(({ scope }) => scope).sort()).toEqual(["packages/auth", "packages/billing"]);
   expect(preview.plan.orders.every(({ route }) => route.choice.model === "cheap" && route.fallbacks[0]?.model === "strong")).toBe(true);
-  expect(preview.sourceManifest).toMatchObject({ source: "orchestrated", id: preview.id, orders: expect.arrayContaining([
+  expect(preview.sourceManifest).toMatchObject({ source: "orchestrated", id: preview.id,
+    budget: { limitTokens: 4096, workerTokens: [1024, 1024], retryTokens: 1024, synthesisTokens: 1024 },
+    orders: expect.arrayContaining([
     expect.objectContaining({ scope: "packages/auth", models: [{ provider: "openai", model: "cheap" }, { provider: "openai", model: "strong" }] }),
   ]) });
   expect(JSON.stringify(preview.sourceManifest)).not.toContain("AUTH_REFRESH");
@@ -257,9 +259,12 @@ test("an orchestrated request uses the project's routing policy and one approved
   expect(finished.run.status).toBe("done");
   const calls = seen.slice(before);
   expect(calls.filter(({ request: sent }) => sent.workOrder).map(({ model }) => model)).toEqual(["cheap", "cheap"]);
-  expect(calls.find(({ request: sent }) => sent.reports)?.model).toBe("strong");
-  expect(finished.pi?.request?.receipt?.text).toBe("Combined result.");
+  expect(calls.some(({ request: sent }) => sent.reports)).toBe(false);
+  expect(finished.pi?.request?.receipt?.text).toContain("## packages/auth");
   expect(finished.pi?.request?.receipt?.orchestration?.orders.map(({ model }) => model)).toEqual(["openai/cheap", "openai/cheap"]);
+  expect(finished.report?.receipt?.orchestration).toMatchObject({
+    budget: { limitTokens: 4096, workerTokens: [1024, 1024], blocked: 0, spentTokens: expect.any(Number) },
+  });
   expect(finished.report?.receipt?.orchestration?.orders.map(({ model }) => model)).toEqual(["openai/cheap", "openai/cheap"]);
 
   // A policy change cannot rebind an approved plan. An identical retry reads its settled run.
@@ -312,7 +317,7 @@ test("the repository map commands stay local and work from the command line", as
   expect((await okb(["code", "plan", "--workspace", workspace, "--provider", "openai", "--model", "gpt-5-mini", "--prompt", "x", "--routing-json", "{"])).code).toBe(2);
 
   // A plan lists everything each worker is sent, and prints all of it on request: excerpts, map lines, and facts.
-  const planned = ["code", "plan", "--workspace", workspace, "--provider", "openai", "--model", "gpt-5-mini", "--workers", "2", "--context-tokens", "900",
+  const planned = ["code", "plan", "--workspace", workspace, "--provider", "openai", "--model", "gpt-5-mini", "--workers", "2", "--context-tokens", "4096",
     "--prompt", "Trace refreshSession, endSession and signToken, and computeTax with publishInvoice and InvoiceSchema.",
     "--routing-json", JSON.stringify({ version: 1, roles: { worker: [{ provider: "openai", model: "gpt-5-mini", thinkingLevel: "low" }] }, openRouter: { dataCollection: "deny" } })];
   const brief = await okb(planned);

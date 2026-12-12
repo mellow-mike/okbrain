@@ -70,7 +70,7 @@ export async function recordCodingOutcome(input: CodingOutcomeInput, location: A
         report.routes++;
       }
       if (synthesis?.model && synthesis.text) {
-        learning.recordRoute("orchestrator", routeCell(Math.min(8000, 400 + orders.length * 1500)), synthesis.model, accepted, (synthesis.modelUsage ?? synthesis.usage)?.cost.total ?? 0);
+        learning.recordRoute("orchestrator", routeCell(receipt.orchestration.budget?.synthesisTokens ?? Math.min(8000, 400 + orders.length * 1500)), synthesis.model, accepted, (synthesis.modelUsage ?? synthesis.usage)?.cost.total ?? 0);
         report.routes++;
       }
     } finally {

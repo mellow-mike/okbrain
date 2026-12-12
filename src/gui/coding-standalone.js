@@ -80,8 +80,19 @@ function mountRepositoryMap(panel,{coding,readonly,detached,entries,field,worksp
  const refreshButton=panel.querySelector('[data-map-refresh]'),cancel=panel.querySelector('[data-map-cancel]'),importForm=panel.querySelector('[data-map-import]');
  const lessons=panel.querySelector('[data-map-lesson]'),forget=panel.querySelector('[data-map-forget]'),learning=panel.querySelector('[data-map-learning]');
  const importButton=importForm?.querySelector('button');
- let current='',state,busy='',timer,revision=0;
+ let current='',state,busy='',timer,revision=0,refreshPending=false;
  const isRunning=()=>['running','cancelling'].includes(state?.status);
+ function stopUpdates(){
+ stopStreamHandle(timer);
+ timer=null;
+ refreshPending=false;
+ }
+ function importUpdate(event){
+ // An import can finish before the stream opens or during a status read.
+ if(event!=='ready'&&event!=='import')return;
+ if(busy)refreshPending=true;
+ else void refresh();
+ }
  function controls(){
  refreshButton.disabled=!current||Boolean(busy);
  if(importButton)importButton.disabled=!current||Boolean(busy)||isRunning();
@@ -145,7 +156,7 @@ function mountRepositoryMap(panel,{coding,readonly,detached,entries,field,worksp
  if(next===current)return;
  current=next;
  ++revision;
- stopStreamHandle(timer);
+ stopUpdates();
  busy='';
  state=undefined;
  info.replaceChildren();
@@ -155,7 +166,6 @@ function mountRepositoryMap(panel,{coding,readonly,detached,entries,field,worksp
  void refresh();
  }
  async function run(input,message=''){
- stopStreamHandle(timer);
  if(busy||!current||detached())return;
  const version=revision;
  busy=input.action;
@@ -177,15 +187,15 @@ function mountRepositoryMap(panel,{coding,readonly,detached,entries,field,worksp
   busy='';
   controls();
   if(panel.open&&isRunning()&&!detached()){
-  stopStreamHandle(timer);timer=null;
-  timer=openCodingSse('/api/coding/standalone/events',{'x-okb-token':window.OKB_TOKEN},(evName)=>{if(evName==='import'&&panel.open&&!detached())void refresh();},()=>detached()||!panel.open);
-  }
+  timer??=openCodingSse('/api/coding/standalone/events',{'x-okb-token':window.OKB_TOKEN},importUpdate,()=>detached()||!panel.open||version!==revision);
+  if(refreshPending){refreshPending=false;void refresh();}
+  }else stopUpdates();
   }
  }
  }
  function refresh(){if(panel.open&&!busy)return run({action:'status'});}
  function mutate(input,message){if(!readonly&&!busy&&(input.action==='cancel'||!isRunning()))return run(input,message);}
- panel.addEventListener('toggle',()=>{if(panel.open)void refresh();else stopStreamHandle(timer);});
+ panel.addEventListener('toggle',()=>{if(panel.open)void refresh();else stopUpdates();});
  refreshButton.addEventListener('click',refresh);
  cancel?.addEventListener('click',()=>void mutate({action:'cancel'}));
  importForm?.addEventListener('submit',(event)=>{
@@ -524,6 +534,7 @@ async function mount(parent,opts){
   fields.hidden=group==='map-scope'?!mapped:group==='file-lookup'?mapped:mode!==group;
   fields.querySelectorAll('input, textarea, select').forEach((control)=>{control.disabled=fields.hidden;});
  }
+ controls.mapBudget.closest('label').querySelector('span').textContent=mode==='orchestrated'?'Task input budget':'Map token budget';
  previewButton.textContent=mode==='orchestrated'?'Preview plan':'Preview source';
  invalidate();
  attachmentChange();
@@ -614,6 +625,7 @@ async function mount(parent,opts){
  if(savedSource)previewContents(inspectEl.querySelector('[data-saved-source]'),savedSource);
  else if(savedInput)savedGroups(inspectEl.querySelector('[data-saved-source]'),savedInput);
  const bar=inspectEl.querySelector('[data-run-actions]');
+ if(receipt?.orchestration?.budget)bar.before(shared.taskBudgetUsage(receipt.orchestration.budget));
  if(readonly)return;
  if(status==='done'&&identity?.workspace&&(request?.repositoryContext?.atlas||receipt?.orchestration)){
   const reviewed={workspace:identity.workspace,session:sessionName,requestId};
@@ -792,7 +804,8 @@ async function mount(parent,opts){
   ...(!controls.approvedSourceLookup.disabled&&controls.approvedSourceLookup.checked?{approvedSourceLookup:true}:{}),
   };
   approve.querySelector('span').textContent=preview.source==='orchestrated'
-  ?'Approve sending the task and selected source under this plan to the providers shown.'
+  ?'Approve sending the task and selected source under this plan to the providers shown.'+
+  (result.plan.synthesis?' Include the worker reports if the plan calls for synthesis.':'')
   :'Approve sending the task, selected source, and active history to '+providerName(preview.provider)+'.'+
   (preview.approvedSourceLookup||preview.deferred?' Allow the line lookups shown in this preview.':'');
   approve.hidden=false;

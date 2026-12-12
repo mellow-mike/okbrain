@@ -41,7 +41,9 @@ type PackageReport = {
   sources?: FileRange[];
 };
 type RoutedCallReport = { model?: string; attempts: number; status: "done" | "unanswered"; usage?: Usage };
+const budgetCounters = ["limitTokens", "spentTokens", "blocked", "retryTokens", "synthesisTokens"] as const;
 type OrchestrationReport = {
+  budget?: Counters<typeof budgetCounters> & { workerTokens: number[] };
   mode: "single" | "fan-out";
   orders: (RoutedCallReport & { scope: string; requestId: string; sources: FileRange[] })[];
   synthesis?: RoutedCallReport;
@@ -214,7 +216,10 @@ function orchestrationReport(value: unknown, parentId: string): OrchestrationRep
     const sources = Array.isArray(order.sources) ? order.sources.slice(0, maxAtlasExcerpts).flatMap((file) => fileRange(file) ?? []) : [];
     return [{ scope: order.scope, requestId: order.requestId, sources, ...call(order, order.report) }];
   });
-  return orders.length ? { mode: value.mode, orders, ...(record(value.synthesis) ? { synthesis: call(value.synthesis, value.synthesis.text) } : {}) } : undefined;
+  const budget = record(value.budget) && Array.isArray(value.budget.workerTokens)
+    ? { ...counters(value.budget, budgetCounters), workerTokens: value.budget.workerTokens.slice(0, orders.length).filter(count) }
+    : undefined;
+  return orders.length ? { mode: value.mode, orders, ...(budget ? { budget } : {}), ...(record(value.synthesis) ? { synthesis: call(value.synthesis, value.synthesis.text) } : {}) } : undefined;
 }
 
 export function codingRunReport(
@@ -235,7 +240,7 @@ export function codingRunReport(
   const sourceLookup = request.status === "done" && request.approvedSourceLookup === true
     ? sourceLookupReport(request.sourceLookup, manifest && [...manifest.files, ...manifest.deferred ?? []], files) : undefined;
   const requestUsage = usageReport(request.usage);
-  const receiptUsage = usageReport(receipt?.status === "done" ? receipt.usage : undefined);
+  const receiptUsage = usageReport(receipt?.usage);
   const packages = packageReports(receipt?.packageReviews, run.requestId);
   const orchestration = orchestrationReport(receipt?.orchestration, run.requestId);
 
