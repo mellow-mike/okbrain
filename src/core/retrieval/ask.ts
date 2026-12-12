@@ -8,7 +8,7 @@
 import type { ChatMessage, ChatResult } from "../ai/gateway.ts";
 import { readConceptPermissive } from "../okf/bundle.ts";
 import { fmString } from "../okf/document.ts";
-import { isPrivateConcept, isPrivateConceptAt } from "../okf/privacy.ts";
+import { isPrivateConceptAt, readPublicConcept } from "../okf/privacy.ts";
 import { MAX_CHUNK_CHARS } from "./chunk.ts";
 import { hybridRetrieve, type HybridArms, type HybridHit } from "./hybrid.ts";
 import type { RetrievalProfile } from "./profiles.ts";
@@ -79,6 +79,17 @@ async function queryVariants(
   }
 }
 
+/** The keyword index and vector cache can both predate the current public version. */
+export async function publicHitSnapshot(bundle: string, hit: HybridHit) {
+  const doc = await readPublicConcept(bundle, hit.id);
+  if (!doc) return null;
+  const body = doc.body.trim();
+  const title = fmString(doc.frontmatter.title) || hit.id;
+  const description = fmString(doc.frontmatter.description);
+  const snippet = hit.snippet && body.includes(hit.snippet) ? hit.snippet : undefined;
+  return { hit: { ...hit, title, description, snippet }, body };
+}
+
 /** Pack hits (score order) into `[id] title\ntext` blocks under the budget; always ≥1. */
 export async function packContext(
   bundle: string,
@@ -93,14 +104,10 @@ export async function packContext(
     let text = h.snippet;
     let hit = h;
     if (!includePrivate) {
-      try {
-        const { parsed, doc } = await readConceptPermissive(bundle, h.id);
-        if (!parsed || isPrivateConcept(h.id, doc.frontmatter)) continue;
-        const body = doc.body.trim();
-        const description = fmString(doc.frontmatter.description);
-        hit = { ...h, title: fmString(doc.frontmatter.title) || h.id, description };
-        if (text === undefined || !body.includes(text)) text = (body || description).slice(0, MAX_CHUNK_CHARS);
-      } catch { continue; }
+      const snapshot = await publicHitSnapshot(bundle, h);
+      if (!snapshot) continue;
+      hit = snapshot.hit;
+      text = hit.snippet ?? (snapshot.body || hit.description).slice(0, MAX_CHUNK_CHARS);
     } else if (text === undefined)
       try {
         const body = (await readConceptPermissive(bundle, h.id)).doc.body.trim();

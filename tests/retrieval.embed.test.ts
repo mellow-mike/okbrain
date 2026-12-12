@@ -221,6 +221,19 @@ describe("embedConcept (write hook)", () => {
     expect(store.search(vecOf(4, "Alpha\n\nChanged body."), 1)[0]!.nodeId).toBe("notes/alpha");
   });
 
+  test("checks privacy on the text it embeds and drops stale private or unreadable entries", async () => {
+    const emb = fakeEmbedder();
+    await embedBundle(root, store, emb);
+    emb.calls.length = 0;
+    await writeFile(join(root, "notes/alpha.md"), "---\ndb_only: true\n---\nNew private text\n");
+    await writeFile(join(root, "notes/beta.md"), "---\ntitle: [unclosed\n---\nUnknown privacy\n");
+    for (const id of ["notes/alpha", "notes/beta"]) {
+      expect(await embedConcept(root, id, store, emb)).toBe(false);
+      expect(store.embeddedHashes().has(id)).toBe(false);
+    }
+    expect(emb.calls).toEqual([]);
+  });
+
   test("never fights the cache key: a mismatched embedder is a no-op", async () => {
     await embedBundle(root, store, fakeEmbedder("fake", "m1"));
     const other = fakeEmbedder("fake", "m2");
@@ -264,6 +277,38 @@ describe("okb embed + write hook (stub embed server)", () => {
     const again = await okb(["--bundle", root, "embed"]);
     expect(again.code).toBe(0);
     expect(again.stdout).toContain("embedded 0 (0 chunks), skipped 3");
+  });
+
+  test("search reranks current public metadata without sending a private cached snippet", async () => {
+    const cli = (...args: string[]) => okb(["--bundle", root, ...args]);
+    const path = join(root, "notes/alpha.md");
+    await writeFile(path, "---\ndb_only: true\ntitle: Secret draft\n---\nSecret databases research\n");
+    expect((await cli("index")).code).toBe(0);
+    expect((await cli("embed", "--include-private")).code).toBe(0);
+    // A user can replace Markdown outside the app while both derived caches still hold the draft.
+    await writeFile(path, concept("Published", "Final version", "Public databases research"));
+    const documents: string[] = [];
+    const reranker = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      async fetch(req) {
+        documents.push(...(await req.json() as { documents: string[] }).documents);
+        return Response.json({ data: [{ index: 0, relevance_score: 1 }] });
+      },
+    });
+    process.env.OKB_RERANK_PROVIDER = "voyage";
+    process.env.OKB_RERANK_BASE_URL = reranker.url.origin;
+    process.env.VOYAGE_API_KEY = "test";
+    try {
+      expect((await cli("search", "databases")).code).toBe(0);
+      expect(documents.join("\n")).not.toContain("Secret");
+      expect(documents).toContain("Published — Final version");
+      expect(documents).toContain("Beta — Beta body about gardens.");
+    } finally {
+      delete process.env.OKB_RERANK_PROVIDER;
+      delete process.env.OKB_RERANK_BASE_URL;
+      delete process.env.VOYAGE_API_KEY;
+      reranker.stop(true);
+    }
   });
 
   test("a write refreshes its own vectors, so okb embed has nothing to do", async () => {

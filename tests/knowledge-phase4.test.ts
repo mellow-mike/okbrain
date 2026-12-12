@@ -177,6 +177,22 @@ test("first private source upload in the local app builds the local index offlin
   expect(listed.body.result?.some((r) => r.private === true && r.source === "ChatGPT export")).toBe(true);
 });
 
+test("the note reader and Library agree on nested private folders and boolean flags", async () => {
+  const bundle = join(root, "privacy-brain");
+  await mkdir(join(bundle, "projects", "DB_ONLY"), { recursive: true });
+  await writeFile(join(bundle, "index.md"), "# Brain\n");
+  await writeFile(join(bundle, "projects", "DB_ONLY", "nested.md"), "Folder privacy\n");
+  await writeFile(join(bundle, "private.md"), "---\ndb_only: true\n---\nFlagged\n");
+  await writeFile(join(bundle, "shared.md"), '---\ndb_only: "false"\n---\nPlain string\n');
+  const srv = startServer(bundle);
+  const listed = await postOp<Array<{ id: string; private: boolean }>>(srv, "list_concepts", { detail: true });
+  for (const [id, expected] of [["projects/DB_ONLY/nested", true], ["private", true], ["shared", false]] as const) {
+    const note = await postOp<{ private: boolean }>(srv, "read_concept", { id });
+    expect(listed.body.result?.find((row) => row.id === id)?.private).toBe(expected);
+    expect(note.body.result?.private).toBe(expected);
+  }
+});
+
 test("read-only brain refuses writes and never creates an index", async () => {
   const bundle = join(root, "ro-brain");
   await mkdir(bundle, { recursive: true });

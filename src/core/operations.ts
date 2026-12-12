@@ -96,7 +96,7 @@ import {
 } from "./okf/computation.ts";
 import { TOOL_ACTOR } from "./version.ts";
 import { saveAskDraft, type AskDraftInput, type AskDraftResult } from "./retrieval/ask-draft.ts";
-import { askBrain, publicHits, type AskExchange, type AskResult } from "./retrieval/ask.ts";
+import { askBrain, publicHits, publicHitSnapshot, type AskExchange, type AskResult } from "./retrieval/ask.ts";
 import { embedBundle, embedConcept, gatewayEmbedder, type EmbedStats } from "./retrieval/embed.ts";
 import { hybridRetrieve, type HybridArms, type HybridHit } from "./retrieval/hybrid.ts";
 import { PROFILES, ProfileError, resolveProfile, type RetrievalProfile } from "./retrieval/profiles.ts";
@@ -432,6 +432,7 @@ interface ConceptSignals {
 
 interface ConceptView {
   id: string;
+  private: boolean;
   frontmatter: Record<string, unknown>;
   body: string;
   raw: string;
@@ -531,10 +532,7 @@ async function reindex(ctx: OpContext, ids: string[], refreshVectors = true): Pr
     if (!(await ctx.hasVectors())) return;
     const vectors = await ctx.vectors();
     const emb = gatewayEmbedder(ctx.config().ai ?? {});
-    for (const id of ids) {
-      if (await isPrivateConceptAt(ctx.bundle, id)) await vectors.remove(id);
-      else await embedConcept(ctx.bundle, id, vectors, emb);
-    }
+    for (const id of ids) await embedConcept(ctx.bundle, id, vectors, emb);
   } catch (e) {
     // Never fail a write over a derived cache; `okb embed` reconciles later.
     log.warn("vector refresh failed — run `okb embed` to catch up", {
@@ -595,7 +593,7 @@ async function readConceptView(bundle: string, id: string): Promise<ConceptView>
     if (!(e instanceof OkfParseError)) throw e;
     doc = { frontmatter: {}, body: raw }; // permissive read; doctor flags it
   }
-  return { id, frontmatter: doc.frontmatter, body: doc.body, raw, signals: signalsOf(doc.frontmatter) };
+  return { id, private: isPrivateConcept(id, doc.frontmatter), frontmatter: doc.frontmatter, body: doc.body, raw, signals: signalsOf(doc.frontmatter) };
 }
 
 /** `sources` from a surface: a JSON array (GUI/MCP) or comma-separated resources (CLI). */
@@ -731,7 +729,8 @@ async function maybeRerank(
   const ai = ctx.config().ai ?? {};
   if (!profile.rerank || hits.length < 2 || !rerankConfigured(ai)) return hits;
   try {
-    const publicPool = await publicHits(ctx.bundle, hits);
+    const current = await Promise.all(hits.map(async (hit) => (await publicHitSnapshot(ctx.bundle, hit))?.hit));
+    const publicPool = current.filter((hit) => hit !== undefined);
     if (publicPool.length < 2) return hits;
     const reranked = await rerankHits(query, publicPool, createGateway(ai));
     const visible = new Set(publicPool.map((hit) => hit.id));

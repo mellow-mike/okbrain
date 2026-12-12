@@ -16,7 +16,7 @@ import type { IndexVectors } from "../engine/interface.ts";
 import { VecError } from "../engine/vectors.ts";
 import { listConcepts, readConceptPermissive } from "../okf/bundle.ts";
 import { fmString, type OkfDocument } from "../okf/document.ts";
-import { isPrivateConcept } from "../okf/privacy.ts";
+import { isPrivateConcept, readPublicConcept } from "../okf/privacy.ts";
 import { chunkText, type Chunk } from "./chunk.ts";
 
 /** What the pipeline needs from AI: a pinned identity plus the embed call. */
@@ -206,8 +206,12 @@ export async function embedConcept(
   emb: Embedder,
 ): Promise<boolean> {
   const meta = await store.meta();
+  const doc = await readPublicConcept(root, id);
+  if (!doc) {
+    await store.remove(id, meta);
+    return false;
+  }
   if (meta === null || meta.provider !== emb.provider || meta.model !== emb.model) return false;
-  const { doc } = await readConceptPermissive(root, id);
   const p = prepare(doc);
   if ((await store.embeddedHashes()).get(id) === p.hash) return false;
   let vectors: number[][] = [];
