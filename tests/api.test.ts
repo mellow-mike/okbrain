@@ -165,6 +165,7 @@ describe("request guards", () => {
     const page = await (await fetch(base)).text();
     expect(page).toContain('src="/gui/loader.js"');
     expect(page).toContain('src="/gui/shell.js"');
+    expect(page).not.toContain('src="/gui/settings.js"');
     expect(page).not.toContain('src="/gui/advanced-settings.js"');
     const advancedAsset = await fetch(base + "gui/advanced-settings.js");
     expect(advancedAsset.status).toBe(200);
@@ -311,6 +312,7 @@ describe("request guards", () => {
       ["gui/loader.js", "application/javascript", "okbLoader"],
       ["gui/shell.js", "application/javascript", "okbShell"],
       ["gui/shell.css", "text/css", "workspace-switch"],
+      ["gui/settings.js", "application/javascript", "renderSettings"],
       ["gui/setup.js", "application/javascript", "okbSetup"],
       ["gui/setup.css", "text/css", "setup-frame"],
       ["gui/knowledge-views.js", "application/javascript", "okbKnowledgeViews"],
