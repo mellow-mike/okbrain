@@ -14,44 +14,54 @@ function _id(id){return document.getElementById(id);}
 var K=window.okbKnowledge,U=K._,ID_RE=U.ID_RE,icon=U.icon,threadHref=U.threadHref,relativeTime=U.relativeTime,isNetworkError=U.isNetworkError;
 var conversationApi=U.conversationApi,confirmDialog=U.confirmDialog,readonlyNoticeHtml=U.readonlyNoticeHtml,setPaneToggle=U.setPaneToggle;
 var librarySwitchHtml=K.librarySwitchHtml,mountComposer=K.mountComposer,refreshRecentSidebar=K.refreshRecent;
+// Back restores the last result in this tab. Keep search text out of URLs and history state.
+var libraryReturn=null;
+_id('brain').addEventListener('change',()=>{libraryReturn=null;});
 async function renderLibrary(filters,seq){
  var brain=BRAIN,readonly=Boolean(STATUS&&STATUS.readonly);
+ var resume=libraryReturn&&libraryReturn.key===history.state?.okbBrowseKey&&libraryReturn.brain===brain&&libraryReturn.bundle===STATUS?.bundle?libraryReturn:null;
+ libraryReturn=null;
  var initialType=filters instanceof URLSearchParams?(filters.get('type')||''):(typeof filters==='string'?filters:(filters&&filters.type?filters.type:''));
  var initialTag=filters instanceof URLSearchParams?filters.get('tag'):(filters&&filters.tag!==undefined&&filters.tag!==null?filters.tag:null);
  view.innerHTML=
  '<div class="k-page k-library">'+
   '<header class="k-lib-head">'+
-  '<h2>Library</h2>'+
-  '<form id="b-search-form" class="k-lib-search" role="search">'+
-  '<span class="k-lib-search-icon">'+icon('search')+'</span>'+
-  '<input id="b-q" type="search" aria-label="Search notes" placeholder="Search notes ( / )">'+
-  '</form>'+
+  '<h2>Library</h2><span id="b-count" class="muted k-lib-count" role="status"></span>'+
   '</header>'+
   librarySwitchHtml('browse')+
+  '<div class="k-lib-tools">'+
+  '<form id="b-search-form" class="k-lib-search" role="search">'+
+  '<span class="k-lib-search-icon">'+icon('search')+'</span>'+
+  '<input id="b-q" type="search" aria-label="Search notes" placeholder="Filter notes" aria-keyshortcuts="/" autocomplete="off">'+
+  '<kbd aria-hidden="true">/</kbd>'+
+  '</form>'+
+  '<label class="k-lib-sort">'+icon('sort')+
+  '<select id="b-sort" aria-label="Sort notes"><option value="">Newest first</option>'+
+  '<option value="oldest">Oldest first</option><option value="title">Title A–Z</option><option value="type">Type A–Z</option></select></label>'+
+  '</div>'+
   '<div class="k-lib-filters" role="region" aria-label="Filter notes">'+
   '<select id="b-type" aria-label="Filter by type"><option value="">Type</option></select>'+
   '<select id="b-source" aria-label="Filter by source"><option value="">Source</option></select>'+
   '<select id="b-privacy" aria-label="Filter by privacy">'+
   '<option value="">Privacy</option><option value="shared">Shared</option><option value="private">Private</option>'+
   '</select>'+
-  '<select id="b-changed" aria-label="Filter or sort by changed date">'+
+  '<select id="b-changed" aria-label="Filter by changed date">'+
   '<option value="">Changed</option>'+
-  '<option value="1">Today</option>'+
+  '<option value="1">Past 24 hours</option>'+
   '<option value="7">Past 7 days</option>'+
   '<option value="30">Past 30 days</option>'+
-  '<option value="sort:title">Sort: title</option>'+
-  '<option value="sort:type">Sort: type</option>'+
   '</select>'+
   '<select id="b-tag" aria-label="Filter by tag"><option value="">Tag</option></select>'+
-  '<button type="button" id="b-clear" class="k-clear-btn" hidden>Clear</button>'+
-  '<span id="b-count" class="muted k-lib-count"></span>'+
+  '<button type="button" id="b-clear" class="k-clear-btn" hidden>'+icon('close')+'Clear</button>'+
   '</div>'+
   '<div id="b-fulltext" class="k-fulltext-hint" hidden></div>'+
   '<div id="b-out" data-via="browse"><p class="muted" role="status">Loading notes…</p></div>'+
  '</div>';
  var queryEl=_id('b-q'),searchForm=_id('b-search-form'),typeSel=_id('b-type'),sourceSel=_id('b-source'),privacySel=_id('b-privacy');
  var changedSel=_id('b-changed'),tagSel=_id('b-tag'),clearBtn=_id('b-clear'),countEl=_id('b-count'),fulltextEl=_id('b-fulltext'),out=_id('b-out');
- if(K.consumePendingLibraryFocus())queryEl.focus();
+ var sortSel=_id('b-sort');
+ if(K.consumePendingLibraryFocus()){queryEl.focus();resume=null;}
+ if(resume){queryEl.value=resume.q;sortSel.value=resume.sort;privacySel.value=resume.privacy;changedSel.value=resume.changed;}
  searchForm.addEventListener('submit',(ev=>{ev.preventDefault();var q=queryEl.value.trim();if(q)location.hash='#search/'+encodeURIComponent(q);}));
  var rows;
  try{rows=await api('list_concepts',{detail:true});}catch(err){
@@ -75,7 +85,10 @@ async function renderLibrary(filters,seq){
  sources.sort();
  types.forEach((t=>{typeSel.add(new Option(t||'(untyped)',t));}));
  if(initialType)typeSel.value=initialType;
- if(sources.length){sources.forEach((s=>{sourceSel.add(new Option(s,s));}));sourceSel.add(new Option('Written notes','__manual__'));}else{sourceSel.add(new Option('Written notes','__manual__'));}
+ if(resume?.untyped)typeSel.selectedIndex=types.indexOf('')+1;
+ sources.forEach(s=>sourceSel.add(new Option(s,s)));
+ sourceSel.add(new Option('Written notes','__manual__'));
+ if(resume)sourceSel.value=resume.source;
  var tags=Array.from(new Set(rows.flatMap((r=>{return r.tags||[];}))));
  if(initialTag!==null&&!tags.includes(initialTag))tags.push(initialTag);
  tags.sort(((a,b)=>a.localeCompare(b)));
@@ -84,27 +97,29 @@ async function renderLibrary(filters,seq){
  function selectedTag(){return tagSel.selectedIndex>0?tagSel.value:null;}
  function draw(){
  var q=queryEl.value.trim().toLowerCase(),type=typeSel.value,source=sourceSel.value,privacy=privacySel.value,changed=changedSel.value,tag=selectedTag();
- var now=Date.now(),hasFilters=Boolean(q||type||source||privacy||changed||tag!==null);
- clearBtn.hidden=!hasFilters;
- if(q){fulltextEl.hidden=false;fulltextEl.innerHTML='Press Enter or <a href="#search/'+encodeURIComponent(queryEl.value.trim())+'">search full text for "'+esc(queryEl.value.trim())+'"</a>.';}else{fulltextEl.hidden=true;fulltextEl.replaceChildren();}
- if(rows.length===0){countEl.textContent='';out.innerHTML='<div class="k-state-box"><p>No notes yet.</p>'+(readonly?'':'<a class="link-button primary" href="#edit">Write a note</a>')+'</div>';return;}
+ var now=Date.now(),sort=sortSel.value,hasType=typeSel.selectedIndex>0;
+ clearBtn.hidden=!(q||hasType||source||privacy||changed||tag!==null);
+ fulltextEl.hidden=!q;
+ if(q)fulltextEl.innerHTML='<a href="#search/'+encodeURIComponent(queryEl.value.trim())+'">Search full text across all notes</a> <kbd>Enter</kbd> <span>Navigate results <kbd>↑</kbd> <kbd>↓</kbd></span>';
+ if(rows.length===0){countEl.textContent='';out.innerHTML='<div class="k-state-box"><p>No notes yet.</p>'+(readonly?'':'<div class="row"><a class="link-button primary" href="#edit">Write a note</a><a class="link-button" href="#sources">Import notes</a></div>')+'</div>';return;}
  var list=rows.filter((r=>{
-  if(type&&r.type!==type)return false;
+  if(hasType&&r.type!==type)return false;
   if(tag!==null&&!(r.tags||[]).includes(tag))return false;
   if(source==='__manual__'&&r.source)return false;
   if(source&&source!=='__manual__'&&r.source!==source)return false;
   if(privacy==='private'&&!r.private)return false;
   if(privacy==='shared'&&r.private)return false;
-  if(changed&&!changed.startsWith('sort:')){var days=Number(changed),ts=r.updated?Date.parse(r.updated):NaN;if(!Number.isFinite(ts)||now-ts>days*86400000)return false;}
+  if(changed){var days=Number(changed),ts=r.updated?Date.parse(r.updated):NaN;if(!Number.isFinite(ts)||now-ts>days*86400000)return false;}
   if(q){var hay=(r.id+' '+r.title+' '+(r.description||'')+' '+(r.tags||[]).join(' ')+' '+(r.source||'')).toLowerCase();if(hay.indexOf(q)<0)return false;}
   return true;
  }));
  list.sort(((a,b)=>{
-  if(changed==='sort:title')return(a.title||a.id).localeCompare(b.title||b.id);
-  if(changed==='sort:type')return(a.type||'').localeCompare(b.type||'')||a.id.localeCompare(b.id);
-  return(b.updated||'')<(a.updated||'')?-1:(b.updated||'')>(a.updated||'')?1:a.id.localeCompare(b.id);
+  if(sort==='title')return(a.title||a.id).localeCompare(b.title||b.id);
+  if(sort==='type')return(a.type||'').localeCompare(b.type||'')||a.id.localeCompare(b.id);
+  if(!a.updated||!b.updated)return Number(!a.updated)-Number(!b.updated)||a.id.localeCompare(b.id);
+  return (Date.parse(a.updated)-Date.parse(b.updated))*(sort==='oldest'?1:-1)||a.id.localeCompare(b.id);
  }));
- countEl.textContent=list.length+' of '+rows.length;
+ countEl.textContent=(list.length===rows.length?'':list.length+' of ')+rows.length+(rows.length===1?' note':' notes');
  if(!list.length){
   out.innerHTML='<div class="k-state-box"><p>No notes match.</p>'+
   '<button type="button" data-b-reset>Clear filters</button></div>';
@@ -113,30 +128,30 @@ async function renderLibrary(filters,seq){
   return;
  }
  out.innerHTML='<ul class="k-note-list">'+list.map(((r,idx)=>{
-  var metaParts=[];
-  if(r.type)metaParts.push(r.type);
-  if(r.source)metaParts.push(r.source);
-  if(r.private)metaParts.push('private');
-  if(r.updated)metaParts.push(relativeTime(r.updated));
   var flag=r.status==='draft'||r.status==='deprecated'||r.stale?badges(r):'';
+  var desc=r.description||r.id+'.md';
   return'<li data-rank="'+(idx+1)+'">'+
-  '<a class="k-note-row" href="'+conceptHref(r.id)+'">'+
+  '<a class="k-note-row" href="'+conceptHref(r.id)+'" title="'+esc(r.id)+'.md">'+
+  icon(r.private?'lock':r.source?'link':'note')+
   '<span class="k-note-row-main">'+
   '<span class="k-note-row-title">'+esc(r.title||r.id)+'</span>'+
-  (r.description?'<span class="k-note-row-desc">'+esc(r.description)+'</span>':'')+
+  '<span class="k-note-row-desc">'+esc(desc)+'</span>'+
+  (flag||r.private?'<span class="k-note-row-meta">'+(r.private?'Private':'')+flag+'</span>':'')+
   '</span>'+
-  '<span class="k-note-row-meta">'+flag+'<span>'+esc(metaParts.join(' · '))+'</span></span>'+
+  '<span class="k-note-row-kind">'+esc([r.type,r.source].filter(Boolean).join(' · '))+'</span>'+
+  '<time title="'+esc(r.updated)+'">'+esc(relativeTime(r.updated))+'</time>'+
   '</a></li>';
  })).join('')+'</ul>';
  }
  function resetAll(){
  queryEl.value='';
- typeSel.value='';
+ typeSel.selectedIndex=0;
  sourceSel.value='';
  privacySel.value='';
  changedSel.value='';
  tagSel.selectedIndex=0;
  changeUrlFilters();
+ queryEl.focus();
  }
  function changeUrlFilters(){var href=browseHref(typeSel.value,selectedTag());if(location.hash!==href)history.replaceState(null,'',href);draw();}
  queryEl.addEventListener('input',draw);
@@ -145,9 +160,62 @@ async function renderLibrary(filters,seq){
  sourceSel.addEventListener('change',draw);
  privacySel.addEventListener('change',draw);
  changedSel.addEventListener('change',draw);
+ sortSel.addEventListener('change',draw);
  clearBtn.addEventListener('click',resetAll);
+ out.addEventListener('click',ev=>{
+  var link=ev.target.closest('.k-note-row');
+  if(!link||ev.metaKey||ev.ctrlKey||ev.shiftKey||ev.altKey)return;
+  libraryReturn={key:seq,brain,bundle:STATUS?.bundle,q:queryEl.value,sort:sortSel.value,source:sourceSel.value,
+   changed:changedSel.value,privacy:privacySel.value,untyped:typeSel.selectedIndex>0&&!typeSel.value,href:link.getAttribute('href'),scroll:view.scrollTop};
+  history.replaceState({...history.state,okbBrowseKey:seq},'');
+ });
+ function moveFocus(ev){
+  if(ev.isComposing||ev.altKey||ev.ctrlKey||ev.metaKey||ev.shiftKey)return;
+  var row=ev.target.closest('li'),target;
+  if(ev.key==='ArrowDown')target=row?row.nextElementSibling?.firstElementChild:out.querySelector('.k-note-row');
+  if(row&&ev.key==='ArrowUp')target=row.previousElementSibling?.firstElementChild||queryEl;
+  if(target){ev.preventDefault();target.focus();}
+ }
+ queryEl.addEventListener('keydown',moveFocus);
+ out.addEventListener('keydown',moveFocus);
  draw();
- if(initialTag!==null&&(document.activeElement===document.body||document.activeElement===view))tagSel.focus();
+ if(document.activeElement===document.body||document.activeElement===view){
+  if(resume){
+   var selected=Array.from(out.querySelectorAll('.k-note-row')).find(a=>a.getAttribute('href')===resume.href);
+   view.scrollTop=resume.scroll;
+   (selected||queryEl).focus();
+  }else if(initialTag!==null)tagSel.focus();
+ }
+}
+function actionMenu(button,menu){
+ function close(restore){
+  menu.hidden=true;
+  button.setAttribute('aria-expanded','false');
+  document.removeEventListener('click',outside);
+  if(restore&&button.isConnected)button.focus();
+ }
+ function outside(ev){if(!menu.contains(ev.target)&&!button.contains(ev.target))close(false);}
+ function items(){return Array.from(menu.querySelectorAll('[role="menuitem"]:not([hidden])'));}
+ button.addEventListener('click',()=>{
+  if(!menu.hidden){close(false);return;}
+  menu.hidden=false;
+  button.setAttribute('aria-expanded','true');
+  document.addEventListener('click',outside);
+  items()[0]?.focus();
+ });
+ menu.addEventListener('keydown',ev=>{
+  if(ev.key==='Escape'){ev.preventDefault();ev.stopPropagation();close(true);return;}
+  if(ev.key==='Tab'){close(true);return;}
+  var links=items(),i=links.indexOf(ev.target);
+  if(ev.key==='ArrowDown')i++;
+  else if(ev.key==='ArrowUp')i--;
+  else if(ev.key==='Home')i=0;
+  else if(ev.key==='End')i=links.length-1;
+  else return;
+  ev.preventDefault();
+  links[(i+links.length)%links.length].focus();
+ });
+ return close;
 }
 async function renderNote(id,seq,was,openParams){
  if(!id){location.hash='#browse';return;}
@@ -180,18 +248,10 @@ async function renderNote(id,seq,was,openParams){
   (readonly?readonlyNoticeHtml():'')+
   '<header class="k-note-head">'+
   '<div class="k-note-head-row">'+
-  '<div class="k-note-titles">'+
-  '<h2>'+esc(title)+'</h2>'+
-  '<div class="k-note-sub">'+
   '<code>'+esc(id)+'.md</code>'+
-  (fm.type?' · <span>'+esc(fm.type)+'</span>':'')+
-  (isPrivate?' · <span>private</span>':'')+
-  ' '+badges({status:s.status,trust:s.trust,stale:s.stale,staleAfter:fm.stale_after})+
-  '</div>'+
-  '</div>'+
   '<div class="k-note-actions">'+
-  (readonly?'':'<a href="'+editHref(id)+'" class="link-button primary">Edit</a>')+
-  '<button type="button" id="c-pane-btn" aria-controls="right-pane" aria-expanded="false">'+icon('panel-right')+'<span>Links</span></button>'+
+  (readonly?'':'<a href="'+editHref(id)+'" class="link-button primary">'+icon('edit')+'Edit</a>')+
+  '<button type="button" id="c-pane-btn" aria-controls="right-pane" aria-expanded="false">'+icon('link')+'<span>Links</span></button>'+
   '<div class="k-menu-anchor">'+
   '<button type="button" id="c-menu-btn" aria-label="Note actions" aria-haspopup="menu" aria-expanded="false" aria-controls="c-menu">'+icon('more')+'</button>'+
   '<div id="c-menu" class="k-popover" role="menu" aria-label="Note actions" hidden>'+
@@ -213,7 +273,14 @@ async function renderNote(id,seq,was,openParams){
   '</div>'+
   '</div>'+
   '</div>'+
+  '<h2>'+esc(title)+'</h2>'+
   (fm.description?'<p class="k-note-lead">'+esc(fm.description)+'</p>':'')+
+  '<div class="k-note-sub">'+
+  (fm.type?'<span>'+esc(fm.type)+'</span>':'')+
+  (isPrivate?icon('lock')+'Private':'')+
+  badges({status:s.status,trust:s.trust,stale:s.stale,staleAfter:fm.stale_after})+
+  (tags.length?icon('tag')+tagLinks(tags):'')+
+  '</div>'+
   '<div id="c-msg" class="k-note-status" role="status" aria-live="polite"></div>'+
   '</header>'+
   '<div id="c-suggest"></div>'+
@@ -221,33 +288,29 @@ async function renderNote(id,seq,was,openParams){
   '<article class="k-note-body concept-body md" id="c-body"></article>'+
   (isComputation?'<section id="c-computation"></section>':'')+
  '</div>';
- if(typeof window.renderBody==='function')window.renderBody(_id('c-body'),c.body,id);
+ if(typeof window.renderBody==='function'){
+  var article=_id('c-body');
+  window.renderBody(article,c.body,id);
+  // A plain repeated title adds no content. Keep formatted headings and links intact.
+  var heading=article.firstElementChild;
+  if(heading?.tagName==='H1'&&!heading.childElementCount&&heading.textContent.trim()===title.trim())heading.remove();
+ }
  if(was&&was!==s.trust&&window.Okb)window.Okb.stamp(view.querySelector('.k-note-sub .badge.trust-'+s.trust));
  var sourceHost=_id('c-source'),sourceMounted=false,msgEl=_id('c-msg'),menuBtn=_id('c-menu-btn'),menu=_id('c-menu'),paneBtn=_id('c-pane-btn');
- function closeMenu(restoreFocus){if(!menu||menu.hidden)return;menu.hidden=true;menuBtn.setAttribute('aria-expanded','false');if(restoreFocus&&menuBtn.isConnected)menuBtn.focus();}
- menuBtn.addEventListener('click',(ev=>{
- ev.stopPropagation();
- var opening=menu.hidden;
- menu.hidden=!opening;
- menuBtn.setAttribute('aria-expanded',String(opening));
- if(opening){var first=menu.querySelector('a, button');if(first)first.focus();}
- }));
- function onDocClick(ev){if(!menu.isConnected){document.removeEventListener('click',onDocClick);return;}if(!menu.hidden&&!menu.contains(ev.target)&&ev.target!==menuBtn&&!menuBtn.contains(ev.target))closeMenu(false);}
- document.addEventListener('click',onDocClick);
- menu.addEventListener('keydown',(ev=>{if(ev.key==='Escape'){ev.preventDefault();ev.stopPropagation();closeMenu(true);}}));
+ var closeMenu=actionMenu(menuBtn,menu);
  menu.addEventListener('click',(async ev=>{
  var link=ev.target.closest('a');
  if(link){closeMenu(false);return;}
  var btn=ev.target.closest('button[data-act]');
  if(!btn)return;
  var act=btn.getAttribute('data-act');
- closeMenu(false);
+ closeMenu(true);
  if(act==='suggest'){loadSuggestions(_id('c-suggest'),id,'accept','Link');return;}
  if(act==='toggle-source'){
   if(!sourceMounted){mountMarkdownSource(sourceHost,c.raw);sourceMounted=true;}
   sourceHost.hidden=!sourceHost.hidden;
   var det=sourceHost.querySelector('details');
-  if(det&&!sourceHost.hidden)det.open=true;
+  if(det&&!sourceHost.hidden){det.open=true;det.querySelector('summary').focus();}
   return;
  }
  if(act==='copy-link'){var mdLink='['+title+'](/'+id+'.md)';try{await navigator.clipboard.writeText(mdLink);msgEl.textContent='Copied link '+mdLink;}catch(_){msgEl.textContent=mdLink;}return;}
@@ -506,7 +569,7 @@ function createAskWorkspace(opts){
  var inProgress=false,pendingTurnId=null;
  view.innerHTML=
  '<div class="k-page k-ask">'+
-  '<header class="k-ask-head">'+
+  '<header class="k-ask-head"'+(convId?'':' hidden')+'>'+
   '<h2 data-k-ask-title>'+esc(convTitle)+'</h2>'+
   '<div class="k-ask-head-actions">'+
   '<button type="button" data-k-open-cites aria-controls="right-pane" aria-expanded="false">'+icon('panel-right')+'<span>Citations</span></button>'+
@@ -534,19 +597,10 @@ function createAskWorkspace(opts){
  var menuEl=view.querySelector('[data-k-conv-menu]'),renameBtn=menuEl.querySelector('[data-conv-rename]'),deleteBtn=menuEl.querySelector('[data-conv-delete]');
  var bannerEl=view.querySelector('[data-k-ask-banner]'),emptyEl=view.querySelector('[data-k-ask-empty]'),turnsEl=view.querySelector('[data-k-ask-turns]');
  var liveEl=view.querySelector('[data-k-ask-live]'),composerHost=view.querySelector('[data-k-ask-composer]');
- function closeConvMenu(restore){if(menuEl.hidden)return;menuEl.hidden=true;menuBtn.setAttribute('aria-expanded','false');if(restore&&menuBtn.isConnected)menuBtn.focus();}
- menuBtn.addEventListener('click',(ev=>{
- ev.stopPropagation();
- var opening=menuEl.hidden;
- menuEl.hidden=!opening;
- menuBtn.setAttribute('aria-expanded',String(opening));
- if(opening){var first=menuEl.querySelector('a, button:not([hidden])');if(first)first.focus();}
- }));
- function onDocClick(ev){if(!menuEl.isConnected){document.removeEventListener('click',onDocClick);return;}if(!menuEl.hidden&&!menuEl.contains(ev.target)&&ev.target!==menuBtn&&!menuBtn.contains(ev.target))closeConvMenu(false);}
- document.addEventListener('click',onDocClick);
+ var closeConvMenu=actionMenu(menuBtn,menuEl);
  function syncMenuItems(){var canManage=Boolean(convId&&!readonly&&!inProgress);renameBtn.hidden=!canManage;deleteBtn.hidden=!canManage;}
  renameBtn.addEventListener('click',(async()=>{
- closeConvMenu(false);
+ closeConvMenu(true);
  if(!convId||!current()||inProgress)return;
  var dlg=_el('dialog',{className:'k-dialog',innerHTML:'<form class="k-dialog-body" method="dialog"><h3>Rename conversation</h3>'+
   '<label class="field"><span>Title</span><input name="title" maxlength="100" value="'+esc(convTitle)+'" required></label>'+
@@ -571,7 +625,7 @@ function createAskWorkspace(opts){
  dlg.querySelector('input').select();
  }));
  deleteBtn.addEventListener('click',(async()=>{
- closeConvMenu(false);
+ closeConvMenu(true);
  if(!convId||!current()||inProgress)return;
  var ok=await confirmDialog('Delete conversation?','This removes the saved conversation from this brain.','Delete');
  if(!ok||!current())return;
@@ -666,6 +720,8 @@ function createAskWorkspace(opts){
   var body=_el('div',{className:'md k-answer-body'});
   renderAnswerMarkdown(body,t.result,(idx=>{openCitationsPane(t.result.citations||[],{highlight:idx});}));
   var actions=buildAnswerActions(t.question,t.result,current,(idx=>{openCitationsPane(t.result.citations||[],{highlight:idx});}));
+  var model=[t.result.provider,t.result.model].filter(Boolean).join(' · ');
+  if(model)aEl.appendChild(_el('div',{className:'k-ask-ctx',textContent:model}));
   aEl.append(body,actions);
   box.append(qEl,aEl);
   turnsEl.appendChild(box);
@@ -675,12 +731,20 @@ function createAskWorkspace(opts){
  function showEmptySuggestions(noteCount){
  if(turns.length>0||convId||inProgress||!liveEl.hidden){emptyEl.hidden=true;return;}
  emptyEl.hidden=false;
- if(noteCount===0){emptyEl.innerHTML='<div class="k-state-box"><p>Ask about your notes once you have some.</p>'+'<a class="link-button" href="#add">Add notes</a></div>';return;}
- var prompts=['What have I saved recently?','Which topics are covered in my notes?','Summarize the main points in my sources','Find related notes and explain the links',];
+ if(noteCount===0){emptyEl.innerHTML='<div class="k-state-box"><p>Add notes to give your questions a source.</p>'+'<a class="link-button" href="#add">Add notes</a></div>';return;}
+ var prompts=[['clock','What have I saved recently?'],['tag','Which topics appear in my notes?'],['list','Summarize my sources'],['graph','Find related notes and explain the links']];
  emptyEl.innerHTML='<div class="k-ask-empty"><h3>Ask across your notes</h3>'+
-  '<p class="muted">Answers cite notes in this brain. Select any citation to inspect it.</p>'+
-  '<div class="k-suggestions">'+prompts.map((p=>{return'<button type="button" data-k-suggest="'+esc(p)+'">'+esc(p)+'</button>';})).join('')+'</div></div>';
- emptyEl.querySelectorAll('[data-k-suggest]').forEach((btn=>{btn.addEventListener('click',(()=>{composer.input.value=btn.getAttribute('data-k-suggest');composer.input.focus();}));}));
+  '<p class="muted">Follow citations back to the original notes. Pick a question to edit before sending.</p>'+
+  '<div class="k-suggestions">'+prompts.map(([glyph,p])=>'<button type="button" data-k-suggest="'+esc(p)+'">'+icon(glyph)+'<span>'+esc(p)+'</span>'+icon('arrow-right')+'</button>').join('')+'</div></div>';
+ emptyEl.querySelectorAll('[data-k-suggest]').forEach(btn=>btn.addEventListener('click',()=>{
+  if(composer.form.inert||composer.form.dataset.mode!=='ask')return;
+  var input=composer.input;
+  var next=(input.value.trim()?'\n':'')+btn.dataset.kSuggest;
+  if(input.value.length+next.length>input.maxLength){input.focus();return;}
+  input.value+=next;
+  input.dispatchEvent(new Event('input',{bubbles:true}));
+  input.focus();
+ }));
  }
  if(convId){
  emptyEl.hidden=false;
@@ -696,7 +760,10 @@ function createAskWorkspace(opts){
   syncPreviousControls();
   syncMenuItems();
   drawTurns();
-  if(turns.length)activeCitations=turns[turns.length-1].result.citations||[];
+  if(turns.length){
+   activeCitations=turns[turns.length-1].result.citations||[];
+   turnsEl.lastElementChild.scrollIntoView({block:'start'});
+  }
  }),(err=>{
   if(!current())return;
   ready=true;
@@ -718,6 +785,7 @@ function createAskWorkspace(opts){
  },
  startLive:question=>{
   inProgress=true;
+  titleEl.parentElement.hidden=false;
   syncMenuItems();
   emptyEl.hidden=true;
   liveEl.hidden=false;
@@ -730,6 +798,7 @@ function createAskWorkspace(opts){
   '<div data-live-footer></div>'+
   '</article>';
   composer.setStreaming(true);
+  liveEl.scrollIntoView({block:'start'});
   return{statusEl:liveEl.querySelector('[data-live-status]'),ctxEl:liveEl.querySelector('[data-live-ctx]'),bodyEl:liveEl.querySelector('[data-live-body]'),footerEl:liveEl.querySelector('[data-live-footer]'),};
  },
  finishTurn:(question,result)=>{
@@ -809,7 +878,7 @@ function renderAdd(arg,seq,fromSources){
  var urlPattern=/^https?:\/\/\S+$/i;
  view.innerHTML=
  '<div class="k-page k-add">'+
-  '<header class="k-page-head"><h2>Add</h2></header>'+
+  '<header class="k-page-head"><h2>Add to your brain</h2></header>'+
   (readonly?readonlyNoticeHtml():'')+
   '<section class="k-add-capture" aria-label="Quick add">'+
   '<form id="k-add-form" class="k-add-box">'+
@@ -825,18 +894,40 @@ function renderAdd(arg,seq,fromSources){
   '<label class="k-check-row"><input type="checkbox" id="k-add-autotag"> <span>Suggest tags with AI</span></label></div>'+
   '</div>'+
   '<div class="k-add-bar">'+
-  '<button type="button" id="k-add-toggle-opts" class="k-meta-btn" aria-expanded="false"'+(readonly?' disabled':'')+'>Options</button>'+
-  '<button type="submit" id="k-add-submit" class="primary"'+(readonly?' disabled':'')+'>Save</button>'+
+  '<button type="button" id="k-add-toggle-opts" class="k-meta-btn" aria-expanded="false"'+(readonly?' disabled':'')+'>'+icon('settings')+'Options</button>'+
+  '<button type="submit" id="k-add-submit" class="primary" disabled>Save to inbox</button>'+
   '</div>'+
   '</form>'+
   '<div id="k-add-status" class="k-add-status" role="status" aria-live="polite"></div>'+
   '<div class="k-add-quick-uploads">'+
-  '<button type="button" id="k-upload-files"'+(readonly?' disabled':'')+'>Upload files</button>'+
-  '<button type="button" id="k-upload-folder"'+(readonly?' disabled':'')+'>Upload a folder</button>'+
+  '<button type="button" id="k-upload-files"'+(readonly?' disabled':'')+'>'+icon('add')+'Upload Markdown</button>'+
+  '<button type="button" id="k-upload-folder"'+(readonly?' disabled':'')+'>'+icon('folder')+'Upload a folder</button>'+
   '</div>'+
+  '</section>'+
+  '<section id="add-sources" class="k-sources-section" aria-labelledby="k-sources-heading">'+
+  '<h3 id="k-sources-heading">Sources</h3>'+
+  '<p class="muted">Preview selected items before saving private drafts in <strong>'+esc(name)+'</strong>.</p>'+
+  '<div class="k-source-rows">'+[
+   ['conversations','ask','Conversation exports','ChatGPT or Claude JSON'],
+   ['files','bookmarks','Bookmarks and Markdown','HTML, Markdown files or folders'],
+   ['notion','note','Notion export','Export files or live pages'],
+   ['live','link','Live sources','Google Drive, Slack or Linear'],
+   ['offline','mail','Email and calendar','EML or ICS files'],
+  ].map(([key,glyph,label,hint])=>
+   '<div class="k-source-item" data-src-row="'+key+'">'+
+    '<button type="button" class="k-source-row-bar" data-open-src="'+key+'" aria-controls="k-src-'+key+'" aria-expanded="false">'+
+    icon(glyph)+'<span><strong>'+label+'</strong><span class="muted">'+hint+'</span></span>'+
+    '<span class="k-source-open">'+(key==='live'?'Connect':'Import')+icon('chevron-down')+'</span></button>'+
+    '<div class="k-source-drawer" id="k-src-'+key+'" data-src-panel="'+key+'" hidden></div>'+
+   '</div>').join('')+'</div>'+
+  '<section class="k-connected-section" aria-labelledby="k-connected-heading">'+
+  '<h4 id="k-connected-heading">Connected and recent imports</h4>'+
+  '<div id="source-history" class="k-source-history" aria-live="polite"><p class="muted">Loading sources…</p></div>'+
+  '</section>'+
+  '</section>'+
   '<div class="k-add-tools">'+
-  '<details id="k-tool-bm"><summary>Bookmarklet</summary><div id="bm-out" class="k-tool-body"></div></details>'+
-  '<details id="k-tool-rss"><summary>Pull RSS feeds</summary><div class="k-tool-body">'+
+  '<details id="k-tool-bm"><summary>'+icon('bookmarks')+'Bookmarklet'+icon('chevron-down')+'</summary><div id="bm-out" class="k-tool-body"></div></details>'+
+  '<details id="k-tool-rss"><summary>'+icon('rss')+'Pull RSS feeds'+icon('chevron-down')+'</summary><div class="k-tool-body">'+
   '<form id="rssf" class="stack"><div class="grid">'+
   '<label class="field"><span>Feed URL</span><input id="rss-url" type="url" placeholder="All configured feeds"></label>'+
   '<label class="field"><span>Max new items per feed</span><input id="rss-limit" type="number" min="0" placeholder="Configured default"></label>'+
@@ -846,7 +937,7 @@ function renderAdd(arg,seq,fromSources){
   '<textarea name="feeds" rows="4" spellcheck="false" disabled></textarea></label>'+
   '<div class="row"><button disabled>Save feed URLs</button><span role="status">Loading feed URLs…</span></div></form></details>')+
   '</div></details>'+
-  (readonly?'':'<details id="k-tool-path"><summary>Import from server path</summary><div class="k-tool-body">'+
+  (readonly?'':'<details id="k-tool-path"><summary>'+icon('folder')+'Import from server path'+icon('chevron-down')+'</summary><div class="k-tool-body">'+
   '<form id="impf" class="stack">'+
   '<label class="field"><span>File or folder path on the okbrain server</span><input id="imp-path" required></label>'+
   '<div class="grid"><label class="field"><span>Destination folder</span><input id="imp-dest" placeholder="Brain root by default"></label>'+
@@ -854,52 +945,30 @@ function renderAdd(arg,seq,fromSources){
   '<div class="row"><label class="k-check-row"><input type="checkbox" id="imp-over"> <span>Overwrite existing notes</span></label>'+
   '<button type="submit">Import</button></div></form><div id="imp-out" aria-live="polite"></div></div></details>')+
   '</div>'+
-  '</section>'+
-  '<section id="add-sources" class="k-sources-section" aria-labelledby="k-sources-heading">'+
-  '<h3 id="k-sources-heading">Sources</h3>'+
-  '<div class="k-source-rows">'+
-  '<div class="k-source-item" data-src-row="conversations">'+
-  '<div class="k-source-row-bar"><div><strong>Conversation exports</strong> <span class="muted">ChatGPT, Claude</span></div>'+
-  '<button type="button" data-open-src="conversations" aria-expanded="false">Import</button></div>'+
-  '<div class="k-source-drawer" data-src-panel="conversations" hidden></div>'+
-  '</div>'+
-  '<div class="k-source-item" data-src-row="files">'+
-  '<div class="k-source-row-bar"><div><strong>Bookmarks and Markdown</strong></div>'+
-  '<button type="button" data-open-src="files" aria-expanded="false">Import</button></div>'+
-  '<div class="k-source-drawer" data-src-panel="files" hidden></div>'+
-  '</div>'+
-  '<div class="k-source-item" data-src-row="notion">'+
-  '<div class="k-source-row-bar"><div><strong>Notion export</strong> <span class="muted">Export files or live pages</span></div>'+
-  '<button type="button" data-open-src="notion" aria-expanded="false">Import</button></div>'+
-  '<div class="k-source-drawer" data-src-panel="notion" hidden></div>'+
-  '</div>'+
-  '<div class="k-source-item" data-src-row="live">'+
-  '<div class="k-source-row-bar"><div><strong>Live sources</strong> <span class="muted">Google Drive, Slack, Linear</span></div>'+
-  '<button type="button" data-open-src="live" aria-expanded="false">Connect</button></div>'+
-  '<div class="k-source-drawer" data-src-panel="live" hidden></div>'+
-  '</div>'+
-  '<div class="k-source-item" data-src-row="offline">'+
-  '<div class="k-source-row-bar"><div><strong>Email and calendar</strong> <span class="muted">.eml and .ics files</span></div>'+
-  '<button type="button" data-open-src="offline" aria-expanded="false">Import</button></div>'+
-  '<div class="k-source-drawer" data-src-panel="offline" hidden></div>'+
-  '</div>'+
-  '</div>'+
-  '<section class="k-connected-section" aria-labelledby="k-connected-heading">'+
-  '<h4 id="k-connected-heading">Connected and recent imports</h4>'+
-  '<div id="source-history" class="k-source-history" aria-live="polite"><p class="muted">Loading sources…</p></div>'+
-  '</section>'+
-  '</section>'+
  '</div>';
  var addInput=_id('k-add-input'),addSubmit=_id('k-add-submit'),addToggle=_id('k-add-toggle-opts'),noteOpts=_id('k-add-note-opts');
- var urlOpts=_id('k-add-url-opts'),addStatus=_id('k-add-status'),optsOpen=false;
+ var urlOpts=_id('k-add-url-opts'),addStatus=_id('k-add-status'),optsOpen=false,saving=false,revision=0;
  function isUrlInput(){return urlPattern.test(addInput.value.trim());}
- function syncAddForm(){var isUrl=isUrlInput();addSubmit.textContent=isUrl?'Clip':'Save';noteOpts.hidden=!optsOpen||isUrl;urlOpts.hidden=!optsOpen||!isUrl;}
- addInput.addEventListener('input',syncAddForm);
+ function syncAddForm(){
+  var isUrl=isUrlInput();
+  addSubmit.disabled=readonly||saving||!addInput.value.trim();
+  addSubmit.textContent=isUrl?'Clip page':'Save to inbox';
+  addToggle.setAttribute('aria-controls',isUrl?urlOpts.id:noteOpts.id);
+  noteOpts.hidden=!optsOpen||isUrl;
+  urlOpts.hidden=!optsOpen||!isUrl;
+ }
+ syncAddForm();
+ addInput.form.addEventListener('input',()=>{revision++;syncAddForm();});
+ addInput.addEventListener('keydown',ev=>{
+  if((ev.metaKey||ev.ctrlKey)&&ev.key==='Enter'&&!ev.isComposing){ev.preventDefault();addInput.form.requestSubmit();}
+ });
  addToggle.addEventListener('click',(()=>{optsOpen=!optsOpen;addToggle.setAttribute('aria-expanded',String(optsOpen));syncAddForm();}));
  _id('k-add-form').addEventListener('submit',(async ev=>{
  ev.preventDefault();
  var val=addInput.value.trim();
- if(!val||readonly)return;
+ if(!val||readonly||saving)return;
+ saving=true;
+ var savedRevision=revision;
  addSubmit.disabled=true;
  var isUrl=isUrlInput();
  addStatus.textContent=isUrl?'Clipping page…':'Saving note…';
@@ -914,10 +983,12 @@ function renderAdd(arg,seq,fromSources){
   }else{var capParams={text:val},t=_id('k-add-title').value.trim(),tg=_id('k-add-tags').value.trim();if(t)capParams.title=t;if(tg)capParams.tags=tg;r=await api('capture',capParams);}
   if(stale(seq)||brain!==BRAIN)return;
   await refreshStatus(true);
-  addInput.value='';
-  syncAddForm();
-  addStatus.innerHTML=(isUrl?'Clipped. ':'Note saved. ')+conceptLink(r.id,'Open note');
- }catch(err){if(!stale(seq))addStatus.innerHTML=errorBox(err);}finally{addSubmit.disabled=readonly;}
+  if(stale(seq)||brain!==BRAIN)return;
+  if(revision===savedRevision)addInput.form.reset();
+  var message=isUrl?'Clipped. ':'Note saved. ';
+  if(isUrl&&r.deduped)message=r.appended?'Highlight added. ':'Already clipped. ';
+  addStatus.innerHTML=message+conceptLink(r.id,'Open note');
+ }catch(err){if(!stale(seq))addStatus.innerHTML=errorBox(err);}finally{saving=false;syncAddForm();}
  }));
  var bmDetails=_id('k-tool-bm');
  bmDetails.addEventListener('toggle',(()=>{if(bmDetails.open&&!_id('bm-out').hasChildNodes())showBookmarklet();}));
@@ -1033,18 +1104,20 @@ function renderAdd(arg,seq,fromSources){
  confirmBtn.addEventListener('click',(()=>{void run(true);}));
  }
  function ensureFilesFormIn(drawerKey,format){
- var drawer=view.querySelector('[data-src-panel="'+drawerKey+'"]'),existing=_id('source-files-form')?.closest('section');
+ var drawer=view.querySelector('[data-src-panel="'+drawerKey+'"]'),existing=_id('source-files')?.closest('section');
+ if(existing&&drawer.contains(existing)&&!format)return;
+ var next=format||({files:'bookmarks',notion:'notion',offline:'email'})[drawerKey];
  if(!existing){
-  drawer.innerHTML=sourceFilesPanel(name,readonly,format||'bookmarks');
-  var previewBtn=drawer.querySelector('#source-files-preview');
-  if(previewBtn)previewBtn.classList.remove('primary');
+  drawer.innerHTML=sourceFilesPanel(name,readonly,next);
   if(!readonly)repeatFiles=setupSourceFiles(seq,brain,afterImport);
- }else{if(!drawer.contains(existing))drawer.prepend(existing);var kindSel=_id('source-kind');if(format&&kindSel&&kindSel.value!==format){kindSel.value=format;kindSel.dispatchEvent(new Event('change'));}}
+ }else if(!drawer.contains(existing))drawer.prepend(existing);
+ var kindSel=_id('source-kind');
+ if(kindSel&&kindSel.value!==next){kindSel.value=next;kindSel.dispatchEvent(new Event('change'));}
  }
  async function mountLiveDrawer(key){
  var drawer=view.querySelector('[data-src-panel="'+key+'"]');
  if(key==='notion'){
-  ensureFilesFormIn('notion','notion');
+  ensureFilesFormIn('notion');
   if(!mounted.notion){
   mounted.notion=true;
   var notionHost=_el('div',{id:'source-notion',innerHTML:'<p class="muted">Loading live Notion connector…</p>'});
@@ -1076,14 +1149,15 @@ function renderAdd(arg,seq,fromSources){
  var panel=view.querySelector('[data-src-panel="'+key+'"]');
  if(!panel||panel.hidden)return;
  if(key==='conversations')mountConversationsDrawer(panel);
- else if(key==='files')ensureFilesFormIn('files',format||'bookmarks');
- else if(key==='offline')ensureFilesFormIn('offline',format||'email');
+ else if(key==='files'||key==='offline')ensureFilesFormIn(key,format);
  else if(key==='notion')void mountLiveDrawer('notion');
  else if(key==='live')void mountLiveDrawer('live');
+ panel.parentElement.scrollIntoView({block:'nearest'});
  }
  view.querySelectorAll('[data-open-src]').forEach((btn=>{btn.addEventListener('click',(()=>{openSourceDrawer(btn.dataset.openSrc);}));}));
- _id('k-upload-files').addEventListener('click',(()=>{openSourceDrawer('files','markdown');var pick=_id('source-pick-files');if(pick)pick.click();}));
- _id('k-upload-folder').addEventListener('click',(()=>{openSourceDrawer('files','markdown');var pick=_id('source-pick-folder');if(pick)pick.click();}));
+ function pickMarkdown(id){openSourceDrawer('files','markdown');var pick=_id(id);if(pick){pick.focus();pick.click();}}
+ _id('k-upload-files').addEventListener('click',()=>pickMarkdown('source-pick-files'));
+ _id('k-upload-folder').addEventListener('click',()=>pickMarkdown('source-pick-folder'));
  function refreshHistory(){
  void showSourceHistory(seq,brain,readonly?null:(item=>{
   if(item.kind==='chatgpt'||item.kind==='claude'){openSourceDrawer('conversations',item.kind);var prov=_id('source-provider');if(prov)prov.value=item.kind;}else if(item.kind==='notion-live'){openSourceDrawer('notion','notion');if(repeatNotion)repeatNotion(item.source);}else if(item.kind==='drive'||item.kind==='slack'||item.kind==='linear'){openSourceDrawer('live');if(repeatConnected)repeatConnected(item.kind,item.source);}else{var targetDrawer=item.kind==='email'||item.kind==='calendar'?'offline':item.kind==='notion'?'notion':'files';openSourceDrawer(targetDrawer,item.kind);if(repeatFiles)repeatFiles(item);}

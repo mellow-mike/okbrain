@@ -24,7 +24,7 @@ var MODES=[
  {id:'ask',label:'Ask',desc:'Reads and answers. Changes nothing.'},
 ];
 var POLICIES=[
- {id:'ask',label:'Ask before commands',desc:'Edits stay in the isolated copy. Every command waits.'},
+ {id:'ask',label:'Ask before commands',desc:'Ask each time, except for commands you always allow.'},
  {id:'approved',label:'Allow approved commands',desc:'Commands you approved run without asking, on this computer.'},
  {id:'automatic',label:'Automatic',desc:'Commands run in a container without asking. Needs the container worker.'},
 ];
@@ -58,12 +58,14 @@ var state={
  filterText:'',
  renaming:null,
  composerText:'',
+ drafts:new Map(),
  mode:'agent',
  policy:'ask',
  provider:'openai',
  model:'',
  thinking:'medium',
  folders:['.'],
+ viewed:new Set(),
  lineComments:[],
  activeCommentSlot:null,
  applyState:null,
@@ -120,7 +122,7 @@ function api(path,data){return rawApi('/api/coding'+path,data);}
 function activeProject(){return state.projects.find((proj=>{return proj.id===state.activeProjectId;}))||null;}
 function currentSessions(workspace){return state.sessionsByWorkspace[workspace]||[];}
 function activeSessionSummary(){
- if(state.stream.summary&&state.stream.summary.session===state.activeSessionName)return state.stream.summary;
+ if(state.stream.summary&&state.stream.summary.session===state.activeSessionName&&state.stream.summary.workspace===activeProject()?.workspace)return state.stream.summary;
  var proj=activeProject();
  if(!proj||!state.activeSessionName)return null;
  return currentSessions(proj.workspace).find((sess=>{return sess.session===state.activeSessionName;}))||null;
@@ -222,7 +224,7 @@ function applyAgentEvents(events){
 }
 function updateSessionSummary(summary){
  if(!summary)return;
- if(summary.session===state.activeSessionName){
+ if(summary.session===state.activeSessionName&&summary.workspace===activeProject()?.workspace){
  state.stream.summary=summary;
  state.mode=summary.mode||state.mode;
  if(summary.provider)state.provider=summary.provider;
@@ -307,8 +309,11 @@ async function refreshChanges(){
  var proj=activeProject();
  if(!proj||!state.activeSessionName){state.stream.changes=null;return;}
  try{
- var res=await api('/agent/changes?workspace='+encodeURIComponent(proj.workspace)+'&session='+encodeURIComponent(state.activeSessionName));
- if(!alive())return;
+ var session=state.activeSessionName;
+ var res=await api('/agent/changes?workspace='+encodeURIComponent(proj.workspace)+'&session='+encodeURIComponent(session));
+ if(!alive()||activeProject()!==proj||state.activeSessionName!==session)return;
+ if(state.stream.changes?.diff===res.diff&&!res.truncated)return;
+ state.viewed.clear();
  state.stream.changes=res;
  scheduleThreadFlush();
  }catch(_){}
@@ -370,14 +375,32 @@ function openPopover(trigger,renderFn,label){
  var first=box.querySelector('button:not(:disabled), a');
  if(first)first.focus();
 }
-function parseUnifiedDiff(diffText){
- if(!diffText)return[];
- var files=[],lines=diffText.split('\n'),current=null,oldLine=0,newLine=0;
- for(var index=0;index<lines.length;index++){
- var line=lines[index];
- if(line.startsWith('diff --git ')){var match=/^diff --git a\/(.+?) b\/(.+)$/.exec(line);current={path:match?match[2]:line.slice(11),rows:[],additions:0,deletions:0};files.push(current);}else if(!current)continue;else if(line.startsWith('+++ b/'))current.path=line.slice(6);else if(line.startsWith('--- ')||line.startsWith('+++ ')||line.startsWith('index ')||line.startsWith('new file')||line.startsWith('deleted file')||line.startsWith('similarity ')||line.startsWith('rename '))continue;else if(line.startsWith('@@')){var hunk=/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(line);if(hunk){oldLine=Number(hunk[1]);newLine=Number(hunk[2]);}current.rows.push({kind:'hunk',text:line});}else if(line.startsWith('+')){current.additions++;current.rows.push({kind:'add',oldNum:'',newNum:newLine++,text:line.slice(1)});}else if(line.startsWith('-')){current.deletions++;current.rows.push({kind:'del',oldNum:oldLine++,newNum:'',text:line.slice(1)});}else if(line.startsWith(' ')){current.rows.push({kind:'ctx',oldNum:oldLine++,newNum:newLine++,text:line.slice(1)});}
+// Git produces the patch and the unquoted numstat paths in the same order.
+// Inside a hunk even lines like "+++ b/path" can be ordinary source.
+function parseUnifiedDiff(diffText,files){
+ var parts=[],current=null,oldLine=0,newLine=0;
+ for(const line of diffText.split('\n')){
+ if(line.startsWith('diff --git ')){
+  current={...files[parts.length],rows:[]};
+  parts.push(current);
+  continue;
  }
- return files;
+ if(!current)continue;
+ var hunk=/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+ if(hunk){
+  oldLine=Number(hunk[1]);
+  newLine=Number(hunk[2]);
+  current.rows.push({kind:'hunk',text:line});
+ }else if(current.rows.length){
+  if(line.startsWith('+'))current.rows.push({kind:'add',oldNum:'',newNum:newLine++,text:line.slice(1)});
+  else if(line.startsWith('-'))current.rows.push({kind:'del',oldNum:oldLine++,newNum:'',text:line.slice(1)});
+  else if(line.startsWith(' '))current.rows.push({kind:'ctx',oldNum:oldLine++,newNum:newLine++,text:line.slice(1)});
+  else if(line)current.rows.push({kind:'hunk',text:line});
+ }else if(line&&!line.startsWith('index ')&&!line.startsWith('--- ')&&!line.startsWith('+++ ')){
+  (current.metadata||=[]).push(line);
+ }
+ }
+ return parts;
 }
 function extractThreadItems(){
  var entries=state.stream.entries||[],toolResults=Object.create(null);
@@ -529,12 +552,27 @@ function buildToolDetailNode(item){
 function renderSidebar(){
  var listHost=_id('work-sidebar-list'),filterInput=_id('work-session-filter');
  if(!listHost)return;
- if(filterInput&&filterInput.value!==state.filterText)filterInput.value=state.filterText;
+ if(filterInput){
+ filterInput.value=state.filterText;
+ filterInput.parentElement.hidden=!state.projects.length&&!state.quickSessions.length;
+ }
+ var newBtn=_id('work-new-session-btn');
+ if(newBtn){
+ newBtn.querySelector('span:last-child').textContent=state.projects.length?'New session':'New project';
+ newBtn.hidden=!state.projects.length&&state.readonly;
+ newBtn.classList.remove('active');
+ newBtn.removeAttribute('aria-current');
+ }
  listHost.replaceChildren();
  var query=state.filterText.trim().toLowerCase(),hasArchived=false;
+ if(state.projects.length){
+ var heading=_el('div',{className:'work-proj-head work-section-label',textContent:'Projects'});
+ if(!state.readonly)heading.appendChild(_el('button',{type:'button',className:'shell-icon-btn',innerHTML:icon('plus'),title:'New project',onclick:()=>openNewProjectDialog('local'),_a:[['aria-label','New project']]}));
+ listHost.appendChild(heading);
+ }
  state.projects.forEach((proj=>{
  var group=_el('section',{className:'work-proj-group',_a:[['aria-label',proj.title]]}),head=_el('div',{className:'work-proj-head'});
- var titleBtn=_el('button',{type:'button',className:'work-proj-title',textContent:proj.title});
+ var titleBtn=_el('button',{type:'button',className:'work-proj-title',title:proj.title,innerHTML:icon('folder')+'<span>'+esc(proj.title)+'</span>'});
  if(proj.id===state.activeProjectId&&!state.activeSessionName)titleBtn.setAttribute('aria-current','true');
  titleBtn.addEventListener('click',(()=>{selectProject(proj.id,null);}));
  var menuBtn=_el('button',{type:'button',className:'shell-icon-btn',innerHTML:icon('more'),onclick:ev=>{ev.stopPropagation();openProjectMenu(menuBtn,proj);},_a:[['aria-label','Project actions for '+proj.title],['aria-haspopup','menu'],['aria-expanded','false']]});
@@ -567,8 +605,9 @@ function renderSidebar(){
   setTimeout((()=>{if(input.isConnected){input.focus();input.select();}}),0);
   }else{
   var top=_el('div',{className:'work-sess-row-top'});
-  top.appendChild(_el('button',{type:'button',className:'work-sess-name',textContent:sess.title,onclick:()=>{selectProject(proj.id,sess.session);}}));
+  top.appendChild(_el('button',{type:'button',className:'work-sess-name',title:sess.title,textContent:sess.title}));
   row.appendChild(top);
+  row.addEventListener('click',()=>selectProject(proj.id,sess.session));
   }
   var meta=_el('div',{className:'work-sess-meta'}),st=STATUS_META[sess.status]||STATUS_META.done;
   var stSpan=_el('span',{className:'work-sess-status '+st.cls,innerHTML:icon(st.icon)+'<span>'+esc(st.label)+'</span>'});
@@ -585,7 +624,7 @@ function renderSidebar(){
  }));
  var quickRows=(state.quickSessions||[]).filter((qs=>{if(!query)return true;return String(qs.session||'').toLowerCase().indexOf(query)!==-1;}));
  var qGroup=_el('section',{className:'work-proj-group',_a:[['aria-label','Quick sessions']]}),qHead=_el('div',{className:'work-proj-head'});
- qHead.appendChild(_el('button',{type:'button',className:'work-proj-title',textContent:'Quick sessions',onclick:()=>{location.hash='#coding/standalone';}}));
+ qHead.appendChild(_el('button',{type:'button',className:'work-proj-title',innerHTML:icon('terminal')+'<span>Quick sessions</span>',onclick:()=>{location.hash='#coding/standalone';}}));
  qGroup.appendChild(qHead);
  quickRows.slice(0,5).forEach((qs=>{
  qGroup.appendChild(_el('a',{className:'work-sess-row',href:'#coding/standalone',innerHTML:'<span class="work-sess-name">'+esc(qs.session)+'</span>'+
@@ -607,10 +646,10 @@ function openProjectMenu(trigger,proj){
  openPopover(trigger,((box,close)=>{
  var items=[
   {label:'New session',run:()=>{selectProject(proj.id,null);}},
-  {label:'Project settings',run:()=>{selectProject(proj.id,state.activeSessionName);openMoreItem('project-settings');}},
-  {label:'Code map',run:()=>{selectProject(proj.id,state.activeSessionName);openMoreItem('code-map');}},
-  {label:'GitHub',run:()=>{selectProject(proj.id,state.activeSessionName);openMoreItem('github');}},
-  {label:'Team access',run:()=>{selectProject(proj.id,state.activeSessionName);openMoreItem('team-access');}},
+  {label:'Project settings',run:()=>{selectProject(proj.id,proj.id===state.activeProjectId?state.activeSessionName:null);openMoreItem('project-settings');}},
+  {label:'Code map',run:()=>{selectProject(proj.id,proj.id===state.activeProjectId?state.activeSessionName:null);openMoreItem('code-map');}},
+  {label:'GitHub',run:()=>{selectProject(proj.id,proj.id===state.activeProjectId?state.activeSessionName:null);openMoreItem('github');}},
+  {label:'Team access',run:()=>{selectProject(proj.id,proj.id===state.activeProjectId?state.activeSessionName:null);openMoreItem('team-access');}},
  ];
  if(!state.readonly)items.push({label:'New project…',run:()=>{openNewProjectDialog('github');}});
  items.forEach((item=>{box.appendChild(_el('button',{type:'button',className:'work-popover-item',textContent:item.label,onclick:()=>{close();item.run();},_a:[['role','menuitem']]}));}));
@@ -642,33 +681,53 @@ function renderMain(){
  renderComposerBar();
 }
 function renderNoProject(wrap){
- var box=_el('div',{className:'work-empty-wrap'}),h1=_el('h1',{textContent:'Start with a project'}),grid=_el('div',{className:'work-choice-grid'});
- var ghCard=_el('section',{className:'work-choice-card',innerHTML:'<h2>From GitHub</h2><p>Pick one of your repositories. okbrain keeps a private copy.</p>'});
- ghCard.appendChild(_el('button',{type:'button',className:'work-btn primary',textContent:'Choose a repository',disabled:state.readonly,onclick:()=>{openNewProjectDialog('github');}}));
- var localCard=_el('section',{className:'work-choice-card',innerHTML:'<h2>Local folder</h2><p>Use a folder on this computer. Your folder changes only when you apply a reviewed diff.</p>'});
- localCard.appendChild(_el('button',{type:'button',className:'work-btn',textContent:'Choose a folder',disabled:state.readonly,onclick:()=>{openNewProjectDialog('local');}}));
- grid.append(ghCard,localCard);
- var foot=_el('p',{className:'work-choice-foot',textContent:state.readonly?'This server is read-only. Open Settings to choose a writable brain.':'Manual context, quick sessions and team access are under More.'});
- box.append(h1,grid,foot);
+ var box=_el('div',{className:'work-empty-wrap'});
+ box.innerHTML='<div class="work-intro"><div><h1>Start with a project</h1>'+
+ '<p>Give the agent a task in an isolated copy. Review the diff before you apply changes or open a pull request.</p></div>'+
+ window.okbIcons.plates()+'</div>';
+ function choice(tab,symbol,title,description,label){
+ var row=_el('section',{className:'work-choice',innerHTML:icon(symbol)+'<div><h2>'+title+'</h2><p>'+description+'</p></div>'});
+ row.appendChild(_el('button',{type:'button',className:tab==='local'?'work-btn primary':'work-btn',textContent:label,disabled:state.readonly,onclick:()=>openNewProjectDialog(tab)}));
+ box.appendChild(row);
+ }
+ choice('local','folder','Local folder','Use a Git repository on this computer.','Choose a folder');
+ choice('github','branch','From GitHub','Pick a repository or paste a public URL.','Choose a repository');
+ box.appendChild(_el('p',{className:'work-choice-foot',innerHTML:state.readonly
+ ?'This server is read-only. <a href="#settings">Open settings</a>'
+ :'Already started in the CLI? <a href="#coding/standalone">Open quick sessions</a>'}));
  wrap.appendChild(box);
 }
 function renderNewSessionScreen(wrap,proj){
  var center=_el('div',{className:'work-centered'}),title=_el('h1',{className:'work-centered-title',textContent:proj.title});
- var composerHost=_el('div',{id:'work-composer-shell'});
- center.append(title,composerHost);
+ var head=_el('div',{className:'work-title-row'}),composerHost=_el('div',{id:'work-composer-shell'});
+ head.appendChild(title);
+ head.appendChild(_el('button',{type:'button',className:'work-text-action',innerHTML:icon('library')+'Manual context',onclick:()=>openMoreItem('manual-context')}));
+ center.append(head,composerHost);
  if(!state.readonly&&anyProviderKey()){
- var suggs=_el('div',{className:'work-suggestions'});
+ var suggs=_el('div',{className:'work-suggestions',_a:[['role','group'],['aria-label','Task templates']]});
+ suggs.appendChild(_el('div',{className:'work-section-label',textContent:'Start from a template'}));
  [
-  {label:'Explain this codebase',mode:'ask',prompt:'Explain how this codebase is organised and where the main entry points live.'},
-  {label:'Fix a failing test',mode:'agent',prompt:'Find any failing test in this project, diagnose the root cause, fix it, and verify.'},
-  {label:'Review my last change',mode:'ask',prompt:'Review my last change using the last commit and point out any bugs, missing tests, or edge cases.'},
- ].forEach((chip=>{var btn=_el('button',{type:'button',className:'work-btn sm',textContent:chip.label,onclick:()=>{state.mode=chip.mode;state.composerText=chip.prompt;void submitComposer('followUp');}});suggs.appendChild(btn);}));
+  {label:'Explain this codebase',mode:'ask',icon:'ask',prompt:'Explain how this codebase is organised and where the main entry points live.'},
+  {label:'Plan a change',mode:'plan',icon:'library',prompt:'Propose a plan and list the files and tests involved in this change: '},
+  {label:'Fix a failing test',mode:'agent',icon:'terminal',prompt:'Find any failing test in this project, diagnose the root cause, fix it, and verify.'},
+  {label:'Review my last change',mode:'ask',icon:'diff',prompt:'Review my last change using the last commit and point out any bugs, missing tests, or edge cases.'},
+ ].forEach((task=>{
+  var label=MODES.find(m=>m.id===task.mode).label;
+  suggs.appendChild(_el('button',{type:'button',className:'work-template',innerHTML:icon(task.icon)+'<span>'+task.label+'</span><small>'+label+'</small>'+icon('arrow-right'),onclick:()=>draftTask(task.mode,task.prompt)}));
+ }));
  center.appendChild(suggs);
  }
- var consentInfo=state.consentByWorkspace[proj.workspace];
- if(consentInfo&&consentInfo.uncommittedChanges){var note=_el('p',{className:'work-uncommitted-note',textContent:'Your checkout has uncommitted changes. They are not in the isolated copy.'});center.appendChild(note);}
  wrap.appendChild(center);
  renderComposerBar();
+}
+function draftTask(mode,prompt){
+ closeAutocomplete();
+ state.mode=mode;
+ const draft=state.composerText;
+ state.composerText=draft.trim()?prompt.trimEnd()+'\n'+draft:prompt;
+ renderComposerBar();
+ var ta=_id('work-composer-input');
+ if(ta){ta.focus();ta.setSelectionRange(ta.value.length,ta.value.length);}
 }
 function renderHeader(){
  var host=_id('work-thread-header'),summary=activeSessionSummary();
@@ -679,11 +738,11 @@ function renderHeader(){
  host.dataset.hk=hk;
  host.innerHTML='';
  var header=_el('header',{className:'work-header'}),main=_el('div',{className:'work-header-main'}),row1=_el('div',{className:'work-header-title-row'});
- var h1=_el('h1',{className:'work-header-title',textContent:summary.title}),st=STATUS_META[summary.status]||STATUS_META.done;
+ var h1=_el('h1',{className:'work-header-title',title:summary.title,textContent:summary.title}),st=STATUS_META[summary.status]||STATUS_META.done;
  var pill=_el('span',{className:'work-status-pill '+st.cls,innerHTML:icon(st.icon)+'<span>'+esc(st.label)+'</span>'});
- row1.append(h1,pill);
+ row1.appendChild(h1);
  var row2=_el('div',{className:'work-header-sub'});
- row2.appendChild(_el('span',{textContent:'Isolated copy · '+summary.branch}));
+ row2.append(pill,_el('span',{className:'work-branch-name',title:'Isolated copy · '+summary.branch,innerHTML:icon('branch')+'<span>'+esc(summary.branch)+'</span>'}));
  if(ch&&ch.files&&ch.files.length){
  row2.appendChild(_el('button',{type:'button',className:'work-chip',innerHTML:'<span class="work-diff-add">+'+ch.insertions+'</span><span class="work-diff-del">−'+ch.deletions+'</span>',onclick:()=>{openInspector('changes');},_a:[['aria-label','Open Changes: +'+ch.insertions+' -'+ch.deletions]]}));
  }
@@ -692,7 +751,7 @@ function renderHeader(){
  ['normal','detailed'].forEach((mode=>{
  seg.appendChild(_el('button',{type:'button',textContent:mode==='normal'?'Normal':'Detailed',onclick:()=>{state.viewMode=mode;renderHeader();renderThreadArea();},_a:[['aria-pressed',String(state.viewMode===mode)]]}));
  }));
- var paneBtn=_el('button',{type:'button',className:'work-btn sm',textContent:'Pane',onclick:()=>{toggleInspector(state.paneTab||'changes');},_a:[['aria-expanded',String(paneOpen)]]});
+ var paneBtn=_el('button',{type:'button',className:'work-btn sm',innerHTML:icon('panel-right')+'Review',onclick:()=>{toggleInspector(state.paneTab||'changes');},_a:[['aria-expanded',String(paneOpen)]]});
  var moreBtn=_el('button',{type:'button',className:'shell-icon-btn',innerHTML:icon('more'),onclick:ev=>{ev.stopPropagation();openSessionMenu(moreBtn,summary);},_a:[['aria-label','Session actions'],['aria-haspopup','menu'],['aria-expanded','false']]});
  actions.append(seg,paneBtn,moreBtn);
  header.append(main,actions);
@@ -724,12 +783,22 @@ function threadItemKey(item){
  var txt=item.text||'';
  return item.kind+':'+item.id+':'+txt.length+':'+txt.slice(-16)+':'+(item.streaming?'1':'0');
 }
+function renderAgentBody(text){
+ // Parse in an inert template. A transcript must never fetch embedded media.
+ var body=_el('div',{className:'work-msg-body'}),template=document.createElement('template');
+ try{
+ template.innerHTML=window.okbMarkdown(text);
+ template.content.querySelectorAll('img').forEach(img=>img.replaceWith(img.alt));
+ template.content.querySelectorAll('a').forEach(a=>{a.target='_blank';a.rel='noopener noreferrer';});
+ body.appendChild(template.content);
+ }catch(_){body.textContent=text;}
+ return body;
+}
 function buildThreadItemNode(item){
- if(item.kind==='user'){var uDiv=_el('article',{className:'work-msg',innerHTML:'<div class="work-msg-role">You</div><div class="work-msg-body"></div>'});uDiv.querySelector('.work-msg-body').textContent=item.text;return uDiv;}
+ if(item.kind==='user'){var uDiv=_el('article',{className:'work-msg work-user',innerHTML:'<div class="work-msg-role">You</div><div class="work-msg-body"></div>'});uDiv.querySelector('.work-msg-body').textContent=item.text;return uDiv;}
  if(item.kind==='assistant'){
- var aDiv=_el('article',{className:'work-msg'}),body=_el('div',{className:'work-msg-body'});
- if(window.okbSafeMarkdown&&window.marked)body.innerHTML=window.okbSafeMarkdown.render(item.text);else{body.textContent=item.text;}
- aDiv.appendChild(body);
+ var aDiv=_el('article',{className:'work-msg'});
+ aDiv.append(_el('div',{className:'work-msg-role',textContent:'Agent'}),renderAgentBody(item.text));
  return aDiv;
  }
  if(item.kind==='thinking')return _el('div',{className:'work-thought-row',textContent:'Thought · '+Math.max(1,Math.round(item.text.length/400))+' s'});
@@ -783,16 +852,15 @@ function renderThreadArea(){
  var tailFrag=document.createDocumentFragment();
  if(planObj&&planObj.plan&&planObj.approved){
   var checklist=_el('section',{className:'work-plan-list',innerHTML:'<h3>Plan</h3>'});
-  checklist.appendChild(_el('div',{className:'work-msg-body',innerHTML:window.okbSafeMarkdown?window.okbSafeMarkdown.render(planObj.plan):esc(planObj.plan)}));
+  checklist.appendChild(renderAgentBody(planObj.plan));
   tailFrag.appendChild(checklist);
  }
  if(pendingApprovals.length&&!state.readonly)tailFrag.appendChild(buildApprovalCard(pendingApprovals[0]));else if(summary&&planObj&&planObj.plan&&!planObj.approved&&summary.mode==='plan'&&!state.readonly)tailFrag.appendChild(buildPlanCard(planObj));else if(summary&&summary.status==='interrupted')tailFrag.appendChild(buildInterruptedCard(summary));else if(state.stream.error){tailFrag.appendChild(buildErrorCard(state.stream.error));}else if(summary&&summary.status==='ready-for-review'&&ch&&ch.files&&ch.files.length){
   var fin=_el('div',{className:'work-actions-row'});
-  var chip=_el('button',{type:'button',className:'work-chip',innerHTML:'<span class="work-diff-add">+'+ch.insertions+'</span>'+
+  var chip=_el('button',{type:'button',className:'work-chip work-review-link',innerHTML:'Review changes <span class="work-diff-add">+'+ch.insertions+'</span>'+
   '<span class="work-diff-del">−'+ch.deletions+'</span>'+
   '<span>· '+ch.files.length+(ch.files.length===1?' file':' files')+'</span>',onclick:()=>{openInspector('changes');}});
-  var stSpan=_el('span',{className:'work-status-pill work-st-ready-for-review',innerHTML:icon('diff')+'<span>Ready for review</span>'});
-  fin.append(chip,stSpan);
+  fin.appendChild(chip);
   tailFrag.appendChild(fin);
  }
  tailBox.replaceChildren(tailFrag);
@@ -833,7 +901,7 @@ function buildApprovalCard(approval){
 }
 function buildPlanCard(plan){
  var card=_el('section',{className:'work-inline-card',innerHTML:'<div class="work-inline-head">Proposed plan</div>'});
- var body=_el('div',{className:'work-msg-body',innerHTML:window.okbSafeMarkdown?window.okbSafeMarkdown.render(plan.plan):esc(plan.plan)});
+ var body=renderAgentBody(plan.plan);
  var actions=_el('div',{className:'work-actions-row'});
  var approveBtn=_el('button',{type:'button',className:'work-btn primary',textContent:'Approve plan and run',onclick:async()=>{
  var proj=activeProject();
@@ -904,11 +972,12 @@ function renderComposerBar(){
  (state.stream.inbox||[]).map((it=>it.id)).join(','),
  working0?'1':'0',state.activeSessionName||'',proj.id,proj.title,
  summary0?summary0.branch:'',state.mode,state.policy,shownModel0,shownThinking0,
+ Boolean(state.consentByWorkspace[proj.workspace]?.uncommittedChanges),
  ctx0.pct,suppress0?'1':'0',
  ].join('|');
  var activeTa=host.querySelector('textarea'),hadFocus=activeTa&&document.activeElement===activeTa,selStart=hadFocus?activeTa.selectionStart:null;
  if(host.dataset.ck===ck&&host.firstChild&&(!anyKey0&&!state.activeSessionName||state.readonly||activeTa)){
- if(activeTa&&activeTa.value!==state.composerText)activeTa.value=state.composerText;
+ if(activeTa&&activeTa.value!==state.composerText){activeTa.value=state.composerText;syncComposerActions(activeTa);}
  return;
  }
  host.dataset.ck=ck;
@@ -943,23 +1012,25 @@ function renderComposerBar(){
  var ta=_el('textarea',{id:'work-composer-input',rows:2,value:state.composerText,placeholder:working
  ?'Steer with Enter, or queue with Alt+Enter'
  :(state.activeSessionName?'Reply to the agent, or type @ for files and / for commands':'Ask for a change, an investigation or a review'),_a:[['aria-label','Message for the coding agent']]});
- ta.addEventListener('input',(()=>{state.composerText=ta.value;updateAutocomplete(ta,inner);}));
+ ta.addEventListener('input',(()=>{state.composerText=ta.value;syncComposerActions(ta);updateAutocomplete(ta,inner);}));
  ta.addEventListener('keydown',(ev=>{
+ if(ev.isComposing)return;
  if(state.acOpen&&handleAutocompleteKey(ev,ta,inner))return;
  if(ev.key==='Enter'&&!ev.shiftKey){if(ev.altKey&&working){ev.preventDefault();void submitComposer('followUp');}else if(ev.metaKey||ev.ctrlKey||!ev.altKey){ev.preventDefault();void submitComposer(working?'steer':'followUp');}}
  }));
  var controls=_el('div',{className:'work-control-row'}),left=_el('div',{className:'work-control-left'}),right=_el('div',{className:'work-control-right'});
- var branchBtn=_el('button',{type:'button',className:'work-menu-trigger',innerHTML:icon('branch')+'<span>'+esc(proj.title+' · '+(summary?summary.branch:'new branch'))+'</span>'+icon('chevron-down'),onclick:ev=>{ev.stopPropagation();openBranchPopover(branchBtn,proj,summary);},_a:[['aria-haspopup','menu'],['aria-expanded','false']]});
+ var branchBtn=_el('button',{type:'button',title:proj.title,className:'work-menu-trigger',innerHTML:icon('branch')+'<span>'+esc(summary?'Isolated copy · '+proj.title:'New isolated copy')+'</span>'+icon('chevron-down'),onclick:ev=>{ev.stopPropagation();openBranchPopover(branchBtn,proj,summary);},_a:[['aria-haspopup','menu'],['aria-expanded','false']]});
  var modeObj=MODES.find((m=>{return m.id===state.mode;}))||MODES[0];
- var modeBtn=_el('button',{type:'button',className:'work-menu-trigger',innerHTML:'<span>'+esc(modeObj.label)+'</span>'+icon('chevron-down'),onclick:ev=>{ev.stopPropagation();openModePopover(modeBtn);},_a:[['aria-haspopup','menu'],['aria-expanded','false']]});
+ var modeBtn=_el('button',{type:'button',className:'work-menu-trigger work-mode',innerHTML:'<span>'+esc(modeObj.label)+'</span>'+icon('chevron-down'),onclick:ev=>{ev.stopPropagation();openModePopover(modeBtn);},_a:[['aria-haspopup','menu'],['aria-expanded','false']]});
  var polObj=POLICIES.find((p=>{return p.id===state.policy;}))||POLICIES[0];
- var polBtn=_el('button',{type:'button',className:'work-menu-trigger',innerHTML:'<span>'+esc(polObj.label)+'</span>'+icon('chevron-down'),onclick:ev=>{ev.stopPropagation();openPolicyPopover(polBtn,proj);},_a:[['aria-haspopup','menu'],['aria-expanded','false']]});
+ var polBtn=_el('button',{type:'button',className:'work-menu-trigger',innerHTML:icon('terminal')+'<span>'+esc(polObj.label)+'</span>'+icon('chevron-down'),onclick:ev=>{ev.stopPropagation();openPolicyPopover(polBtn,proj);},_a:[['aria-haspopup','menu'],['aria-expanded','false']]});
  var bound=boundSessionModel(summary),shownModel=bound?bound.model:(state.model||proj.model),shownThinking=bound?bound.thinking:state.thinking;
  var mRec=modelRecord(bound?bound.provider:(state.provider||proj.provider),shownModel);
  var supportedLevels=(mRec&&Array.isArray(mRec.thinkingLevels))?mRec.thinkingLevels:[];
  var activeThink=supportedLevels.includes(shownThinking)?THINKING.find((t=>{return t.id===shownThinking;})):null;
- var modBtn=_el('button',{type:'button',className:'work-menu-trigger',innerHTML:'<span>'+esc(shownModel+(activeThink?' · '+activeThink.label:''))+'</span>'+icon('chevron-down'),onclick:ev=>{ev.stopPropagation();openModelPopover(modBtn,proj,bound);},_a:[['aria-haspopup','menu'],['aria-expanded','false']]});
- left.append(branchBtn,modeBtn,polBtn,modBtn);
+ var modBtn=_el('button',{type:'button',title:shownModel,className:'work-menu-trigger',innerHTML:'<span>'+esc(shownModel+(activeThink?' · '+activeThink.label:''))+'</span>'+icon('chevron-down'),onclick:ev=>{ev.stopPropagation();openModelPopover(modBtn,proj,bound);},_a:[['aria-haspopup','menu'],['aria-expanded','false']]});
+ var fileBtn=_el('button',{type:'button',className:'work-menu-trigger work-mention',textContent:'@',title:'Mention a file (Cmd/Ctrl+P)',onclick:openFileFilter,_a:[['aria-label','Mention a file']]});
+ left.append(fileBtn,modeBtn,modBtn);
  var ctx=contextPercent();
  var ringBtn=_el('button',{type:'button',className:'work-menu-trigger',_a:[['aria-haspopup','menu'],['aria-expanded','false'],['aria-label',ctx.pct+'% of context window']]});
  var circ=2*Math.PI*6,dash=(ctx.pct/100)*circ;
@@ -968,20 +1039,29 @@ function renderComposerBar(){
  '<circle class="work-ring-fg" cx="8" cy="8" r="6" stroke-dasharray="'+dash.toFixed(1)+' '+circ.toFixed(1)+'"/>'+
  '</svg><span>'+ctx.pct+'%</span>';
  ringBtn.addEventListener('click',(ev=>{ev.stopPropagation();openContextRingPopover(ringBtn,ctx);}));
- var actionBtn=_el('button',{type:'button'}),suppressPrimary=hasHigherPriorityPrimary();
- if(working){actionBtn.className=suppressPrimary?'work-btn sm':'work-btn sm';actionBtn.innerHTML=icon('stop')+'<span>Stop</span>';actionBtn.addEventListener('click',(()=>{void stopActiveRun();}));}else{
- actionBtn.className=suppressPrimary?'work-btn sm':'work-btn primary sm';
- actionBtn.innerHTML=icon('arrow-up')+'<span>Send</span>';
- actionBtn.disabled=state.stream.offline;
- actionBtn.addEventListener('click',(()=>{void submitComposer('followUp');}));
+ var actionBtn=_el('button',{type:'button',className:hasHigherPriorityPrimary()?'work-btn sm':'work-btn primary sm',
+ innerHTML:icon('arrow-up')+'<span>'+(working?'Steer':'Send')+'</span>',onclick:()=>submitComposer(working?'steer':'followUp'),_a:[['data-work-submit','']]});
+ if(working){
+ right.append(_el('button',{type:'button',className:'work-btn sm',innerHTML:icon('stop')+'Stop',onclick:stopActiveRun}),
+ _el('button',{type:'button',className:'work-btn sm',textContent:'Queue',title:'Queue a follow-up (Alt+Enter)',onclick:()=>submitComposer('followUp'),_a:[['data-work-submit','']]}));
  }
- right.append(ringBtn,actionBtn);
+ right.appendChild(actionBtn);
  controls.append(left,right);
  box.append(ta,controls);
- inner.appendChild(box);
+ var settings=_el('div',{className:'work-control-left work-run-settings'});
+ settings.append(branchBtn,polBtn);
+ if(state.activeSessionName)settings.appendChild(ringBtn);
+ inner.append(box,settings);
+ if(!state.activeSessionName&&state.consentByWorkspace[proj.workspace]?.uncommittedChanges)inner.appendChild(_el('p',{className:'work-uncommitted-note',textContent:'Uncommitted changes in your checkout stay out of this copy.'}));
  host.replaceChildren(inner);
+ syncComposerActions(ta);
  if(hadFocus){ta.focus();if(selStart!==null)ta.setSelectionRange(selStart,selEnd);}
  if(state.acOpen&&state.acItems.length)renderAutocomplete(ta,inner);
+}
+function syncComposerActions(ta){
+ var filled=Boolean(ta.value.trim());
+ ta.closest('.work-composer-box').querySelectorAll('[data-work-submit]').forEach(btn=>{btn.disabled=!filled||state.stream.offline;});
+ if(!state.activeSessionName)document.querySelectorAll('.work-template').forEach(btn=>{btn.disabled=filled;});
 }
 function openBranchPopover(trigger,proj,summary){
  var consentInfo=state.consentByWorkspace[proj.workspace];
@@ -1097,10 +1177,10 @@ function updateAutocomplete(ta,inner){
  if(atMatch){
  var proj=activeProject(),qFile=atMatch[2].toLowerCase();
  void ensureProjectFiles(proj).then((paths=>{
-  if(!alive())return;
+  if(!alive()||activeProject()!==proj)return;
   var liveTa=_id('work-composer-input'),liveInner=liveTa&&liveTa.closest('.work-composer-inner');
   if(!liveTa||!liveInner)return;
-  var livePos=liveTa.selectionStart||liveTa.value.length,liveMatch=/(^|\s)@([^\s]*)$/.exec(liveTa.value.slice(0,livePos));
+  var livePos=liveTa.selectionStart,liveMatch=/(^|\s)@([^\s]*)$/.exec(liveTa.value.slice(0,livePos));
   if(!liveMatch)return;
   var liveQuery=liveMatch[2].toLowerCase();
   var filtered=paths.filter((p=>{return!liveQuery||p.toLowerCase().indexOf(liveQuery)!==-1;})).slice(0,12);
@@ -1122,10 +1202,12 @@ function renderAutocomplete(ta,inner){
  state.acItems.forEach(((item,idx)=>{
  var opt=_el('button',{type:'button',className:'work-popover-item',_a:[['role','option'],['aria-selected',String(idx===state.acIndex)]]});
  if(state.acOpen==='slash'){opt.innerHTML='<div class="work-popover-item-row"><span>'+esc(item.cmd)+'</span><span class="work-popover-desc">'+esc(item.desc)+'</span></div>';}else{opt.textContent=item.path;}
- opt.addEventListener('mousedown',(ev=>{ev.preventDefault();applyAutocomplete(idx,ta,inner);}));
+ opt.addEventListener('mousedown',ev=>ev.preventDefault());
+ opt.addEventListener('click',()=>applyAutocomplete(idx,ta,inner));
  list.appendChild(opt);
  }));
  inner.appendChild(list);
+ list.children[state.acIndex].scrollIntoView({block:'nearest'});
 }
 function handleAutocompleteKey(ev,ta,inner){
  if(ev.key==='ArrowDown'){ev.preventDefault();state.acIndex=(state.acIndex+1)%state.acItems.length;renderAutocomplete(ta,inner);return true;}
@@ -1139,19 +1221,21 @@ function applyAutocomplete(index,ta,inner){
  closeAutocomplete(inner);
  if(!item)return;
  if(kind==='slash'){
- state.composerText='';
- ta.value='';
+ state.composerText=ta.value.slice(ta.selectionEnd).trimStart();
+ ta.value=state.composerText;
+ syncComposerActions(ta);
  if(item.cmd==='/plan'){state.mode='plan';renderComposerBar();}
  else if(item.cmd==='/ask'){state.mode='ask';renderComposerBar();}
  else if(item.cmd==='/compact')void runCompact();
  else if(item.cmd==='/reset')void runReset();
  else if(item.cmd==='/manual')openMoreItem('manual-context');
- else if(item.cmd==='/review'){state.mode='ask';state.composerText='Review my last change using the last commit.';void submitComposer('followUp');}
+ else if(item.cmd==='/review')draftTask('ask','Review my last change using the last commit.');
  return;
  }
- var pos=ta.selectionStart||ta.value.length,before=ta.value.slice(0,pos).replace(/@[^\s]*$/,'@'+item.path+' '),after=ta.value.slice(pos);
+ var pos=ta.selectionStart,before=ta.value.slice(0,pos).replace(/@[^\s]*$/,'@'+item.path+' '),after=ta.value.slice(pos);
  ta.value=before+after;
  state.composerText=ta.value;
+ syncComposerActions(ta);
  ta.focus();
  ta.setSelectionRange(before.length,before.length);
 }
@@ -1159,10 +1243,11 @@ function openFileFilter(){
  var ta=_id('work-composer-input');
  if(!ta)return;
  ta.focus();
- var pos=ta.selectionStart||ta.value.length,prefix=ta.value.slice(0,pos),needsSpace=prefix.length&&!/\s$/.test(prefix);
+ var pos=ta.selectionStart,prefix=ta.value.slice(0,pos),needsSpace=prefix.length&&!/\s$/.test(prefix);
  var inserted=(needsSpace?' ':'')+'@';
  ta.value=prefix+inserted+ta.value.slice(pos);
  state.composerText=ta.value;
+ syncComposerActions(ta);
  var nextPos=prefix.length+inserted.length;
  ta.setSelectionRange(nextPos,nextPos);
  var inner=ta.closest('.work-composer-inner');
@@ -1170,8 +1255,10 @@ function openFileFilter(){
 }
 async function submitComposer(whenBusy,agreedConsent){
  var proj=activeProject(),text=state.composerText.trim();
- if(!proj||!text||state.readonly)return;
+ if(!proj||!text||state.readonly||state.stream.offline)return;
  if(!state.activeSessionName){
+ if(state.starting===proj)return;
+ state.starting=proj;
  var startProvider=state.provider||proj.provider,startModel=state.model||proj.model,rec=modelRecord(startProvider,startModel);
  var allowedThinking=rec&&Array.isArray(rec.thinkingLevels)&&rec.thinkingLevels.includes(state.thinking)?state.thinking:undefined;
  var payload={
@@ -1187,7 +1274,14 @@ async function submitComposer(whenBusy,agreedConsent){
  };
  try{
   var started=await api('/agent/start',payload);
-  state.composerText='';
+  if(!alive()||activeProject()!==proj||state.activeSessionName){
+  var key=draftKey(proj.id,null);
+  if(state.drafts.get(key)?.text.trim()===text)state.drafts.delete(key);
+  if(alive())updateSessionSummary(started);
+  return;
+  }
+  if(state.composerText.trim()===text)state.composerText='';
+  closeAutocomplete();
   state.activeSessionName=started.session;
   state.stream.summary=started;
   state.stream.entries=[];
@@ -1203,7 +1297,8 @@ async function submitComposer(whenBusy,agreedConsent){
   renderSidebar();
   connectStream(0);
  }catch(err){
-  if(err.code==='consent_required'){
+  if(!alive()||activeProject()!==proj||state.activeSessionName)return;
+  if(err.code==='consent_required'&&state.composerText.trim()===text){
   openConsentDialog(proj,err.requested||payload,err.changes||['first run'],(confirmed=>{
   state.provider=confirmed.provider;
   state.model=confirmed.model;
@@ -1212,15 +1307,22 @@ async function submitComposer(whenBusy,agreedConsent){
   void submitComposer('followUp',true);
   }));
   }else{state.stream.error=err.message;renderComposerBar();announce(err.message);}
- }
+ }finally{if(state.starting===proj)state.starting=null;}
  return;
  }
+ var session=state.activeSessionName;
  try{
  state.composerText='';
+ closeAutocomplete();
  renderComposerBar();
  var res=await api('/agent/message',{workspace:proj.workspace,session:state.activeSessionName,message:text,mode:state.mode,whenBusy:whenBusy==='steer'?'steer':'followUp',});
  updateSessionSummary(res);
- }catch(err){state.composerText=text;state.stream.error=err.message;scheduleThreadFlush();}
+ }catch(err){
+ if(activeProject()!==proj||state.activeSessionName!==session)return;
+ state.composerText=text+(state.composerText?'\n'+state.composerText:'');
+ state.stream.error=err.message;
+ scheduleThreadFlush();
+ }
 }
 async function stopActiveRun(){
  var proj=activeProject();
@@ -1279,18 +1381,13 @@ function buildInspectorHeader(){
  var select=_el('select',{className:'work-pane-mobile-select',_a:[['aria-label','Inspector section']]});
  tabs.forEach((pair=>{var opt=_el('option',{value:pair[0],textContent:pair[1]});opt.selected=state.paneTab===pair[0];select.appendChild(opt);}));
  select.addEventListener('change',(()=>{openInspector(select.value);}));
- var holder=document.createElement('div');
- holder.style.display='flex';
- holder.style.alignItems='center';
- holder.style.gap='6px';
- holder.style.flex='1';
- holder.style.minWidth='0';
+ var holder=_el('div',{className:'work-tab-holder'});
  holder.append(wrap,select);
  return holder;
 }
 function renderInspectorBody(targetEl){
  var body=targetEl||_id('shell-pane-body');
- if(!body||state.moreView)return;
+ if(!body||!state.paneTab||state.moreView||(!targetEl&&!window.okbShell.pane.isOpen('work-inspector')))return;
  body.replaceChildren();
  var stack=_el('div',{className:'work-pane-stack'});
  if(state.paneTab==='changes')renderChangesPane(stack);
@@ -1299,55 +1396,104 @@ function renderInspectorBody(targetEl){
  else if(state.paneTab==='context')renderContextPane(stack);
  body.appendChild(stack);
 }
+function confirmDiscard(proj,summary,path){
+ var dlg=_el('dialog',{className:'work-dialog',_a:[['aria-label','Discard changes']]});
+ var inner=_el('div',{className:'work-dialog-inner',innerHTML:'<h2>Discard changes to this file?</h2><code>'+esc(path)+'</code>'+
+ '<p>This resets the file in the isolated copy and removes its pending comments. A newly added file will be deleted.</p>'});
+ var cancel=_el('button',{type:'button',className:'work-btn',textContent:'Cancel',onclick:()=>dlg.close()});
+ var discard=_el('button',{type:'button',className:'work-btn danger',textContent:'Discard changes',onclick:async()=>{
+ if(!alive()||activeProject()!==proj||summary.session!==state.activeSessionName){dlg.close();return;}
+ discard.disabled=true;
+ cancel.disabled=true;
+ try{
+ var ch=await api('/agent/discard',{workspace:proj.workspace,session:summary.session,path});
+ dlg.close();
+ if(!alive()||activeProject()!==proj||summary.session!==state.activeSessionName)return;
+ state.stream.changes=ch;
+ state.applyState=null;
+ state.publishState=null;
+ state.viewed.clear();
+ state.lineComments=state.lineComments.filter(c=>c.path!==path);
+ if(state.activeCommentSlot?.path===path)state.activeCommentSlot=null;
+ void refreshProjectSessions(proj.workspace);
+ scheduleThreadFlush();
+ }catch(err){
+ cancel.disabled=false;
+ discard.disabled=false;
+ inner.appendChild(_el('p',{className:'work-st-interrupted',textContent:err.message,_a:[['role','alert']]}));
+ }
+ }});
+ var row=_el('div',{className:'work-dialog-foot'});
+ row.append(cancel,discard);
+ inner.appendChild(row);
+ dlg.appendChild(inner);
+ dlg.addEventListener('close',()=>dlg.remove());
+ document.body.appendChild(dlg);
+ dlg.showModal();
+}
 function renderChangesPane(stack){
  var proj=activeProject(),summary=activeSessionSummary(),ch=state.stream.changes;
- if(!summary||!proj){stack.innerHTML='<p class="muted">No changes yet.</p>';return;}
+ if(!summary||!proj){stack.innerHTML='<p class="muted">Start or open a session to review its changes.</p>';return;}
  if(!ch){stack.innerHTML='<p class="muted">Loading changes…</p>';return;}
- if(!ch.files||!ch.files.length){stack.innerHTML='<p class="muted">No changes yet.</p>';return;}
+ if(!ch.files||!ch.files.length){stack.innerHTML='<p class="muted">No changes in the isolated copy.</p>';return;}
  var head=_el('div',{className:'work-actions-row',innerHTML:'<strong>'+ch.files.length+(ch.files.length===1?' file':' files')+'</strong>'+
  '<span class="work-diff-add">+'+ch.insertions+'</span><span class="work-diff-del">−'+ch.deletions+'</span>'});
+ var progress=_el('span',{className:'muted'});
+ function updateViewed(){progress.textContent=state.viewed.size+' of '+ch.files.length+' viewed';}
+ updateViewed();
+ if(ch.files.length>1)head.appendChild(progress);
  stack.appendChild(head);
+ if(ch.truncated)stack.appendChild(_el('div',{className:'work-banner warn',textContent:'The diff is truncated. Inspect the complete changes in the isolated copy before applying or publishing.'}));
  if(summary.applyReceipt){stack.appendChild(_el('div',{className:'work-banner',textContent:'Applied at '+new Date(summary.applyReceipt.appliedAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})+'. Receipt under Details.'}));}
  if(summary.pullRequest&&summary.pullRequest.pullNumber){
  stack.appendChild(_el('div',{className:'work-banner',innerHTML:'<span>Pull request #'+summary.pullRequest.pullNumber+' opened.</span>'+
   (summary.pullRequest.url?'<a class="work-btn sm" href="'+esc(summary.pullRequest.url)+'" target="_blank" rel="noopener noreferrer">Open</a>':'')}));
  }
  if(!state.readonly){
- var hasComments=state.lineComments.length>0,actionRow=_el('div',{className:'work-actions-row'});
- var applyBtn=_el('button',{type:'button',className:(hasComments||state.applyState||state.publishState)?'work-btn sm':'work-btn primary sm',textContent:'Apply to my checkout',disabled:summary.status==='working'||state.stream.offline,onclick:()=>{void startApplyPreview();}});
- var prBtn=_el('button',{type:'button',className:'work-btn sm',textContent:'Create pull request',disabled:summary.status==='working'||state.stream.offline,onclick:()=>{void startPublishInspect();}});
+ var actionRow=_el('div',{className:'work-actions-row'});
+ var applyBtn=_el('button',{type:'button',className:'work-btn sm',textContent:'Preview apply',disabled:summary.status==='working'||state.stream.offline,onclick:()=>{void startApplyPreview();}});
+ var prBtn=_el('button',{type:'button',className:'work-btn sm',textContent:'Prepare pull request',disabled:summary.status==='working'||state.stream.offline,onclick:()=>{void startPublishInspect();}});
  actionRow.append(applyBtn,prBtn);
  stack.appendChild(actionRow);
  }
  if(state.applyState)stack.appendChild(buildApplyCard(proj,summary,ch));
  if(state.publishState)stack.appendChild(buildPublishCard(proj,summary));
+ var parsed=parseUnifiedDiff(ch.diff,ch.files);
+ if(ch.files.length>1){
  var fileList=_el('div',{className:'work-file-list'});
  ch.files.forEach(((file,idx)=>{
- var jump=_el('button',{type:'button',className:'work-file-jump',innerHTML:'<span>'+esc(file.path)+'</span><span><span class="work-diff-add">+'+(file.insertions||0)+'</span> <span class="work-diff-del">−'+(file.deletions||0)+'</span></span>',onclick:()=>{var target=stack.querySelector('[data-diff-file="'+idx+'"]');if(target)target.scrollIntoView({behavior:'auto',block:'start'});}});
+ var jump=_el('button',{type:'button',className:'work-file-jump',title:file.path,disabled:idx>=parsed.length,innerHTML:'<span>'+esc(file.path)+'</span><span><span class="work-diff-add">+'+(file.insertions||0)+'</span> <span class="work-diff-del">−'+(file.deletions||0)+'</span></span>',onclick:()=>{
+ var target=stack.querySelector('[data-diff-file="'+idx+'"]');
+ target.focus({preventScroll:true});
+ target.scrollIntoView({block:'start'});
+ }});
  fileList.appendChild(jump);
  }));
  stack.appendChild(fileList);
- var parsed=parseUnifiedDiff(ch.diff);
+ }
  parsed.forEach(((fileDiff,idx)=>{
- var card=_el('section',{className:'work-diff-file'});
+ var card=_el('section',{className:'work-diff-file',tabIndex:-1,_a:[['aria-label',fileDiff.path]]});
  card.dataset.diffFile=String(idx);
  var fHead=_el('div',{className:'work-diff-head'});
  fHead.appendChild(_el('span',{textContent:fileDiff.path}));
- if(!state.readonly&&summary.status!=='working'){
-  var discBtn=_el('button',{type:'button',className:'work-btn sm',textContent:'Discard',onclick:async()=>{
-  discBtn.disabled=true;
-  try{
-  state.stream.changes=await api('/agent/discard',{workspace:proj.workspace,session:summary.session,path:fileDiff.path});
-  state.applyState=null;
-  state.publishState=null;
-  void refreshProjectSessions(proj.workspace);
-  renderInspectorBody();
-  renderHeader();
-  }catch(err){state.stream.error=err.message;scheduleThreadFlush();}
-  }});
-  fHead.appendChild(discBtn);
+ var fileActions=_el('div',{className:'work-actions-row'});
+ if(ch.files.length>1){
+ var viewed=_el('label',{className:'work-viewed',innerHTML:'<input type="checkbox">Viewed'});
+ var check=viewed.firstChild;
+ check.checked=state.viewed.has(fileDiff.path);
+ check.setAttribute('aria-label','Viewed '+fileDiff.path);
+ check.onchange=()=>{
+ if(check.checked)state.viewed.add(fileDiff.path);else state.viewed.delete(fileDiff.path);
+ updateViewed();
+ };
+ fileActions.appendChild(viewed);
  }
+ if(!state.readonly&&summary.status!=='working'){
+ fileActions.appendChild(_el('button',{type:'button',className:'work-btn sm',textContent:'Discard',onclick:()=>confirmDiscard(proj,summary,fileDiff.path)}));
+ }
+ if(fileActions.firstChild)fHead.appendChild(fileActions);
  card.appendChild(fHead);
+ if(fileDiff.metadata)card.appendChild(_el('pre',{textContent:fileDiff.metadata.join('\n')}));
  var table=_el('table',{className:'work-diff-table'}),tbody=document.createElement('tbody');
  fileDiff.rows.forEach((row=>{
   var tr=document.createElement('tr');
@@ -1362,15 +1508,15 @@ function renderChangesPane(stack){
   tbody.appendChild(tr);
   return;
   }
-  var lineNum=row.newNum||row.oldNum,tdAct=_el('td',{className:'work-diff-act'});
+  var lineNum=row.newNum||row.oldNum,removed=row.kind==='del',tdAct=_el('td',{className:'work-diff-act'});
   if(!state.readonly&&lineNum){
-  tdAct.appendChild(_el('button',{type:'button',className:'work-diff-comment-btn',textContent:'+',onclick:()=>{state.activeCommentSlot={path:fileDiff.path,line:lineNum};renderInspectorBody();},_a:[['aria-label','Comment on '+fileDiff.path+' line '+lineNum]]}));
+  tdAct.appendChild(_el('button',{type:'button',className:'work-diff-comment-btn',textContent:'+',onclick:()=>{state.activeCommentSlot={path:fileDiff.path,line:lineNum,removed,text:''};renderInspectorBody();},_a:[['aria-label','Comment on '+fileDiff.path+(removed?' removed line ':' line ')+lineNum]]}));
   }
   var tdOld=_el('td',{className:'work-diff-ln',textContent:row.oldNum}),tdNew=_el('td',{className:'work-diff-ln',textContent:row.newNum});
   var tdCode=_el('td',{className:'work-diff-code',textContent:(row.kind==='add'?'+ ':row.kind==='del'?'− ':'  ')+row.text});
   tr.append(tdAct,tdOld,tdNew,tdCode);
   tbody.appendChild(tr);
-  state.lineComments.filter((c=>{return c.path===fileDiff.path&&c.line===lineNum;})).forEach((comment=>{
+  state.lineComments.filter((c=>{return c.path===fileDiff.path&&c.line===lineNum&&c.removed===removed;})).forEach((comment=>{
   var cTr=document.createElement('tr'),cTd=document.createElement('td');
   cTd.colSpan=4;
   var cBox=_el('div',{className:'work-line-comment',innerHTML:'<strong>Line '+comment.line+'</strong><span>'+esc(comment.text)+'</span>'});
@@ -1379,20 +1525,22 @@ function renderChangesPane(stack){
   cTr.appendChild(cTd);
   tbody.appendChild(cTr);
   }));
-  if(state.activeCommentSlot&&state.activeCommentSlot.path===fileDiff.path&&state.activeCommentSlot.line===lineNum){
+  if(state.activeCommentSlot&&state.activeCommentSlot.path===fileDiff.path&&state.activeCommentSlot.line===lineNum&&state.activeCommentSlot.removed===removed){
   var eTr=document.createElement('tr'),eTd=document.createElement('td');
   eTd.colSpan=4;
   var eBox=_el('div',{className:'work-line-comment',innerHTML:'<label class="work-field"><span>Comment on line '+lineNum+'</span><textarea rows="2" placeholder="Write a review comment. Enter adds the comment."></textarea></label>'});
-  var cTa=eBox.querySelector('textarea');
+  var cTa=eBox.querySelector('textarea'),slot=state.activeCommentSlot;
+  cTa.value=slot.text;
+  cTa.oninput=()=>{slot.text=cTa.value;};
   var addComment=()=>{
   var val=cTa.value.trim();
   if(!val)return;
-  state.lineComments.push({id:String(Date.now())+Math.random(),path:fileDiff.path,line:lineNum,text:val});
+  state.lineComments.push({id:String(Date.now())+Math.random(),path:fileDiff.path,line:lineNum,removed,text:val});
   state.activeCommentSlot=null;
   renderInspectorBody();
   renderComposerBar();
   };
-  cTa.addEventListener('keydown',(ev=>{if(ev.key==='Enter'&&!ev.shiftKey){ev.preventDefault();addComment();}else if(ev.key==='Escape'){ev.preventDefault();state.activeCommentSlot=null;renderInspectorBody();}}));
+  cTa.addEventListener('keydown',(ev=>{if(ev.isComposing)return;if(ev.key==='Enter'&&!ev.shiftKey){ev.preventDefault();addComment();}else if(ev.key==='Escape'){ev.preventDefault();state.activeCommentSlot=null;renderInspectorBody();}}));
   var cRow=_el('div',{className:'work-actions-row'}),saveC=_el('button',{type:'button',className:'work-btn sm',textContent:'Add comment',onclick:addComment});
   var cancelC=_el('button',{type:'button',className:'work-btn sm',textContent:'Cancel',onclick:()=>{state.activeCommentSlot=null;renderInspectorBody();}});
   cRow.append(saveC,cancelC);
@@ -1400,7 +1548,7 @@ function renderChangesPane(stack){
   eTd.appendChild(eBox);
   eTr.appendChild(eTd);
   tbody.appendChild(eTr);
-  setTimeout((()=>{if(cTa.isConnected)cTa.focus();}),0);
+  setTimeout((()=>{if(cTa.isConnected&&!slot.focused){cTa.focus();slot.focused=true;}}),0);
   }
  }));
  table.appendChild(tbody);
@@ -1420,20 +1568,30 @@ async function sendLineComments(){
  var proj=activeProject();
  if(!proj||!state.activeSessionName)return;
  var message='Please address these review comments on your changes:\n\n'+
- state.lineComments.map((c=>{return'- '+c.path+':'+c.line+' — '+c.text;})).join('\n');
+ state.lineComments.map((c=>{return'- '+c.path+':'+c.line+(c.removed?' (removed)':'')+' — '+c.text;})).join('\n');
+ var pending=state.lineComments,session=state.activeSessionName;
  state.lineComments=[];
  renderInspectorBody();
  renderComposerBar();
- try{var res=await api('/agent/message',{workspace:proj.workspace,session:state.activeSessionName,message,whenBusy:'followUp'});updateSessionSummary(res);}catch(err){state.stream.error=err.message;scheduleThreadFlush();}
+ try{var res=await api('/agent/message',{workspace:proj.workspace,session,message,whenBusy:'followUp'});updateSessionSummary(res);}catch(err){
+ if(alive()&&activeProject()===proj&&state.activeSessionName===session){state.lineComments.unshift(...pending);state.stream.error=err.message;scheduleThreadFlush();}
+ }
 }
 async function startApplyPreview(){
  var proj=activeProject(),summary=activeSessionSummary();
  if(!proj||!summary)return;
  state.publishState=null;
- state.applyState={loading:true};
+ var request=state.applyState={loading:true};
  renderInspectorBody();
  renderComposerBar();
- try{var preview=await api('/agent/apply',{workspace:proj.workspace,session:summary.session,approved:false});state.applyState={loading:false,preview,error:null};}catch(err){state.applyState={loading:false,preview:null,error:err.message};}
+ try{
+ var preview=await api('/agent/apply',{workspace:proj.workspace,session:summary.session,approved:false});
+ if(state.applyState!==request)return;
+ state.applyState={loading:false,preview,error:null};
+ }catch(err){
+ if(state.applyState!==request)return;
+ state.applyState={loading:false,preview:null,error:err.message};
+ }
  renderInspectorBody();
 }
 function buildApplyCard(proj,summary,ch){
@@ -1456,16 +1614,17 @@ function buildApplyCard(proj,summary,ch){
  '<dt>Check</dt><dd>Applies cleanly</dd></dl>'+
  '<p class="muted">Apply leaves uncommitted changes in your folder and never commits.</p>';
  var row=_el('div',{className:'work-actions-row'});
- var confirmBtn=_el('button',{type:'button',className:'work-btn primary sm',textContent:'Apply',onclick:async()=>{
+ var confirmBtn=_el('button',{type:'button',className:'work-btn primary sm',textContent:'Apply to my checkout',onclick:async()=>{
  confirmBtn.disabled=true;
  try{
   await api('/agent/apply',{workspace:proj.workspace,session:summary.session,approved:true,previewId:preview.previewId});
-  state.applyState=null;
   var fresh=await api('/agent/session?workspace='+encodeURIComponent(proj.workspace)+'&session='+encodeURIComponent(summary.session));
   updateSessionSummary(fresh);
+  if(state.applyState?.preview!==preview)return;
+  state.applyState=null;
   renderInspectorBody();
   renderComposerBar();
- }catch(err){state.applyState={loading:false,preview:null,error:err.message};renderInspectorBody();}
+ }catch(err){if(state.applyState?.preview!==preview)return;state.applyState={loading:false,preview:null,error:err.message};renderInspectorBody();}
  }});
  var cancelBtn=_el('button',{type:'button',className:'work-btn sm',textContent:'Cancel',onclick:()=>{state.applyState=null;renderInspectorBody();renderComposerBar();}});
  row.append(confirmBtn,cancelBtn);
@@ -1476,11 +1635,12 @@ async function startPublishInspect(){
  var proj=activeProject(),summary=activeSessionSummary();
  if(!proj||!summary)return;
  state.applyState=null;
- state.publishState={loading:true};
+ var request=state.publishState={loading:true};
  renderInspectorBody();
  renderComposerBar();
  try{
  var info=await api('/agent/publish',{workspace:proj.workspace,session:summary.session,action:'inspect'});
+ if(state.publishState!==request)return;
  state.publishState={
   loading:false,
   info,
@@ -1492,7 +1652,7 @@ async function startPublishInspect(){
   preview:null,
   error:null,
  };
- }catch(err){state.publishState={loading:false,error:err.message};}
+ }catch(err){if(state.publishState!==request)return;state.publishState={loading:false,error:err.message};}
  renderInspectorBody();
 }
 function buildPublishCard(proj,summary){
@@ -1523,22 +1683,33 @@ function buildPublishCard(proj,summary){
  '<label class="work-field"><span>Description</span><textarea rows="3" data-pr-body>'+esc(pub.body)+'</textarea></label>'+
  '<label class="work-field"><span>Commit message</span><input type="text" data-pr-commit value="'+esc(pub.commitMessage)+'"></label>';
  var titleIn=card.querySelector('[data-pr-title]'),bodyIn=card.querySelector('[data-pr-body]'),commitIn=card.querySelector('[data-pr-commit]');
- var syncFields=()=>{pub.title=titleIn.value;pub.body=bodyIn.value;pub.commitMessage=commitIn.value;pub.preview=null;};
+ var syncFields=()=>{
+ pub.title=titleIn.value;pub.body=bodyIn.value;pub.commitMessage=commitIn.value;
+ if(pub.preview){
+  pub.preview=null;
+  card.querySelector('.work-banner')?.remove();
+  createBtn.replaceWith(previewButton());
+ }
+ };
  titleIn.addEventListener('input',syncFields);
  bodyIn.addEventListener('input',syncFields);
  commitIn.addEventListener('input',syncFields);
  if(pub.preview){card.appendChild(_el('div',{className:'work-banner',textContent:'Preview ready: '+pub.preview.files.length+' files on '+pub.preview.head+' from base '+pub.preview.baseSha.slice(0,7)+'.'}));}
  var row=_el('div',{className:'work-actions-row'});
- if(!pub.preview){
+ function previewButton(){
  var prevBtn=_el('button',{type:'button',className:'work-btn primary sm',textContent:'Preview',onclick:async()=>{
   prevBtn.disabled=true;
   try{
-  pub.preview=await api('/agent/publish',{workspace:proj.workspace,session:summary.session,action:'preview',repository:info.repository,base:pub.base,head:pub.head,title:pub.title,body:pub.body,commitMessage:pub.commitMessage,});
+  var params={workspace:proj.workspace,session:summary.session,action:'preview',repository:info.repository,base:pub.base,head:pub.head,title:pub.title,body:pub.body,commitMessage:pub.commitMessage};
+  var preview=await api('/agent/publish',params);
+  if(state.publishState!==pub)return;
+  if(params.title===pub.title&&params.body===pub.body&&params.commitMessage===pub.commitMessage)pub.preview=preview;
   renderInspectorBody();
-  }catch(err){pub.error=err.message;renderInspectorBody();}
+  }catch(err){if(state.publishState!==pub)return;pub.error=err.message;renderInspectorBody();}
  }});
- row.appendChild(prevBtn);
- }else{
+ return prevBtn;
+ }
+ if(!pub.preview)row.appendChild(previewButton());else{
  var createBtn=_el('button',{type:'button',className:'work-btn primary sm',textContent:'Create pull request',onclick:async()=>{
   createBtn.disabled=true;
   try{
@@ -1548,12 +1719,13 @@ function buildPublishCard(proj,summary){
   title:pub.title,body:pub.body,commitMessage:pub.commitMessage,
   approval:pub.preview.approval,approved:true,
   });
-  state.publishState=null;
   var fresh=await api('/agent/session?workspace='+encodeURIComponent(proj.workspace)+'&session='+encodeURIComponent(summary.session));
   updateSessionSummary(fresh);
+  if(state.publishState!==pub)return;
+  state.publishState=null;
   renderInspectorBody();
   renderComposerBar();
-  }catch(err){pub.error=err.message;renderInspectorBody();}
+  }catch(err){if(state.publishState!==pub)return;pub.error=err.message;renderInspectorBody();}
  }});
  row.appendChild(createBtn);
  }
@@ -1656,10 +1828,16 @@ function openNewProjectDialog(initialTab,preselectedPath){
  };
  var inner=_el('div',{className:'work-dialog-inner'});
  dlg.appendChild(inner);
+ function updateAdd(){
+ var add=inner.querySelector('.work-dialog-foot .primary');
+ if(!add)return;
+ var ready=tab==='local'?draft.localPath:draft.ghStatus&&(draft.ghStatus.saved&&!draft.publicMode?draft.selectedRepo:draft.publicUrl&&draft.publicBranch);
+ add.disabled=draft.busy||!ready;
+ }
  function renderDlg(){
  inner.innerHTML='';
  var h2=_el('h2',{textContent:'New project'}),tabs=_el('div',{className:'work-tabs',_a:[['role','tablist']]});
- [['github','From GitHub'],['local','Local folder']].forEach((pair=>{tabs.appendChild(_el('button',{type:'button',className:'work-tab-btn',textContent:pair[1],onclick:()=>{tab=pair[0];draft.error='';renderDlg();},_a:[['role','tab'],['aria-selected',String(tab===pair[0])]]}));}));
+ [['local','Local folder'],['github','From GitHub']].forEach((pair=>{tabs.appendChild(_el('button',{type:'button',className:'work-tab-btn',disabled:draft.busy,textContent:pair[1],onclick:()=>{tab=pair[0];draft.error='';renderDlg();inner.querySelector('[aria-selected=true]').focus();},_a:[['role','tab'],['aria-selected',String(tab===pair[0])]]}));}));
  var body=_el('div',{className:'work-pane-stack'});
  if(tab==='github')renderGitHubTab(body);
  else renderLocalTab(body);
@@ -1668,6 +1846,7 @@ function openNewProjectDialog(initialTab,preselectedPath){
  var addBtn=_el('button',{type:'button',className:'work-btn primary',textContent:draft.busy?'Adding project…':'Add project',disabled:draft.busy,onclick:()=>{void submitNewProject(dlg,draft,tab,renderDlg);}});
  foot.append(cancelBtn,addBtn);
  inner.append(h2,tabs,body,foot);
+ updateAdd();
  }
  function renderGitHubTab(body){
  if(draft.ghStatus===null){
@@ -1675,9 +1854,9 @@ function openNewProjectDialog(initialTab,preselectedPath){
   void rawApi('/api/github-token').then((st=>{
   draft.ghStatus=st||{saved:false};
   if(draft.ghStatus.saved){
-  return rawApi('/api/github-token/repos').then((r=>{draft.repos=(r&&r.repositories)||[];if(draft.repos.length&&!draft.selectedRepo){draft.selectedRepo=draft.repos[0].fullName;draft.selectedBranch=draft.repos[0].defaultBranch||'main';}}));
+  return rawApi('/api/github-token/repos').then((r=>{draft.repos=(r&&r.repositories)||[];}));
   }
-  })).catch((err=>{draft.ghStatus={saved:false};draft.error=err.message;})).finally((()=>{if(dlg.open)renderDlg();}));
+  })).catch((err=>{draft.ghStatus={saved:false};draft.error=err.message;})).finally((()=>{if(dlg.open&&tab==='github')renderDlg();}));
   return;
  }
  if(!draft.ghStatus.saved||draft.publicMode){
@@ -1687,28 +1866,24 @@ function openNewProjectDialog(initialTab,preselectedPath){
   body.appendChild(noTok);
   }
   var urlField=_el('label',{className:'work-field',innerHTML:'<span>Public repository URL</span><input type="url" placeholder="https://github.com/owner/repo" value="'+esc(draft.publicUrl)+'">'});
-  urlField.querySelector('input').addEventListener('input',(ev=>{draft.publicUrl=ev.target.value.trim();}));
+  urlField.querySelector('input').addEventListener('input',(ev=>{draft.publicUrl=ev.target.value.trim();updateAdd();}));
   var brField=_el('label',{className:'work-field',innerHTML:'<span>Branch</span><input type="text" value="'+esc(draft.publicBranch)+'">'});
-  brField.querySelector('input').addEventListener('input',(ev=>{draft.publicBranch=ev.target.value.trim()||'main';}));
+  brField.querySelector('input').addEventListener('input',(ev=>{draft.publicBranch=ev.target.value.trim();updateAdd();}));
   body.append(urlField,brField);
   if(draft.ghStatus.saved){body.appendChild(_el('button',{type:'button',className:'work-btn sm',textContent:'Pick from your repositories instead',onclick:()=>{draft.publicMode=false;renderDlg();}}));}
   return;
  }
  var search=_el('input',{type:'search',placeholder:'Search your repositories',value:draft.repoQuery,_a:[['aria-label','Search your repositories']]});
- search.style.minHeight='32px';
- search.style.padding='4px 8px';
- search.style.border='1px solid var(--line)';
- search.style.borderRadius='var(--radius-sm)';
- search.style.background='var(--surface)';
- search.style.color='var(--ink)';
  search.addEventListener('input',(()=>{draft.repoQuery=search.value;renderRepoRows();}));
  body.appendChild(search);
  var list=_el('div',{className:'work-browser-list'});
  body.appendChild(list);
  var brField2=_el('label',{className:'work-field',innerHTML:'<span>Branch</span><select></select>'}),brSel=brField2.querySelector('select');
  function setBranchOptions(branches){
+  brField2.hidden=!draft.selectedRepo;
+  brField2.querySelector('span').textContent='Branch in '+draft.selectedRepo;
   brSel.innerHTML='';
-  var opts=branches&&branches.length?branches:[draft.selectedBranch||'main'];
+  var opts=new Set([draft.selectedBranch,...(branches||[])]);
   opts.forEach((name=>{var opt=_el('option',{value:name,textContent:name});opt.selected=name===draft.selectedBranch;brSel.appendChild(opt);}));
  }
  setBranchOptions([draft.selectedBranch]);
@@ -1727,8 +1902,9 @@ function openNewProjectDialog(initialTab,preselectedPath){
   radio.addEventListener('change',(()=>{
   draft.selectedRepo=repo.fullName;
   draft.selectedBranch=repo.defaultBranch||'main';
+  updateAdd();
   setBranchOptions([draft.selectedBranch]);
-  void rawApi('/api/github-token/branches?repo='+encodeURIComponent(repo.fullName)).then((res=>{if(res&&Array.isArray(res.branches))setBranchOptions(res.branches);})).catch((()=>{}));
+  void rawApi('/api/github-token/branches?repo='+encodeURIComponent(repo.fullName)).then((res=>{if(draft.selectedRepo===repo.fullName&&Array.isArray(res?.branches))setBranchOptions(res.branches);})).catch((()=>{}));
   }));
   var nameSpan=_el('span',{textContent:repo.fullName});
   left.append(radio,nameSpan);
@@ -1759,7 +1935,7 @@ function openNewProjectDialog(initialTab,preselectedPath){
   showBrainTag:false,
   drillOnNonGit:true,
   getSelected:()=>draft.localPath,
-  onSelect:(path,display)=>{draft.localPath=path;draft.localDisplay=display;selectedP.textContent='Selected '+display;},
+  onSelect:(path,display)=>{draft.localPath=path;draft.localDisplay=display;selectedP.textContent='Selected '+display;updateAdd();},
  });
  }
  document.body.appendChild(dlg);
@@ -1811,7 +1987,7 @@ function openConsentDialog(proj,requested,changes,onAllow){
  inner.appendChild(_el('h2',{textContent:'Before the agent works on '+proj.title}));
  if(changes&&changes.length&&changes[0]!=='first run')inner.appendChild(_el('div',{className:'work-banner warn',textContent:'Changed: '+changes.join(', ')+'.'}));
  var whereSec=_el('div',{className:'work-pane-stack'});
- var keyText=providerHasKey(form.provider)?'with the key saved in okbrain.':'— no key saved for this provider yet.';
+ var keyText=providerHasKey(form.provider)?'using your configured API key.':'— no API key available for this provider.';
  whereSec.innerHTML='<div class="work-actions-row" style="justify-content:space-between"><strong>Where your code goes</strong>'+
   '<button type="button" class="work-btn sm" data-toggle-provider>Change</button></div>'+
   '<p class="muted" style="margin:0">Files the agent reads, and your messages, go to '+esc(providerLabel(form.provider))+' ('+esc(form.model)+') '+esc(keyText)+'</p>';
@@ -1844,7 +2020,7 @@ function openConsentDialog(proj,requested,changes,onAllow){
  var cmdSec=_el('div',{className:'work-pane-stack',innerHTML:'<strong>Commands</strong>'});
  var checksText=((consentInfo.recordedChecks||[]).map((c=>c.command)).slice(0,3).join(' and '))||'Recorded checks';
  [
-  {id:'ask',title:'Ask before commands',desc:'Every command waits for your answer.'},
+  {id:'ask',title:'Ask before commands',desc:'Ask each time, except for commands you always allow.'},
   {id:'approved',title:'Allow approved commands',desc:checksText+' run without asking. They run project code that the agent can change. Other commands wait for you.'},
  ].forEach((opt=>{
   var lbl=_el('label',{className:'work-radio-opt'}),rad=_el('input',{type:'radio',name:'consent-policy',checked:form.policy===opt.id});
@@ -1875,6 +2051,7 @@ function openConsentDialog(proj,requested,changes,onAllow){
   try{
   var updated=await api('/agent/consent',{workspace:proj.workspace,provider:form.provider,model:form.model,folders:form.folders,policy:form.policy,consent:true,});
   state.consentByWorkspace[proj.workspace]=updated;
+  if(!alive()||activeProject()!==proj||!dlg.open)return;
   state.provider=form.provider;
   state.model=form.model;
   state.folders=form.folders;
@@ -1904,13 +2081,11 @@ function openDeleteDialog(workspace,summary){
  try{
   await api('/agent/delete',{workspace,session:summary.session});
   dlg.close();
-  if(state.activeSessionName===summary.session){
-  stopStream();
-  state.activeSessionName=null;
-  state.stream.summary=null;
-  state.stream.entries=[];
-  state.stream.changes=null;
-  if(window.okbShell&&window.okbShell.pane.isOpen('work-inspector'))window.okbShell.pane.close();
+  if(state.activeSessionName===summary.session&&activeProject()?.workspace===workspace){
+  state.composerText='';
+  resetSession(activeProject(),null);
+  updateHash(state.activeProjectId,null);
+  connectStream(0);
   }
   await refreshProjectSessions(workspace);
   renderMain();
@@ -2026,36 +2201,50 @@ function updateHash(projectId,sessionName){
  if(projectId){next+='/'+encodeURIComponent(projectId);if(sessionName)next+='?agent='+encodeURIComponent(sessionName);}
  if(location.hash!==next)history.replaceState(null,'',next);
 }
-function selectProject(projectId,sessionName){
- var proj=state.projects.find((p=>{return p.id===projectId;}));
- if(!proj)return;
- state.activeProjectId=proj.id;
- state.activeSessionName=sessionName||null;
+// Keep unsent text in this tab only. A draft or review from one project
+// must never become a message or approval for another.
+function draftKey(projectId,session){return JSON.stringify([projectId,session]);}
+function resetSession(proj,session){
+ var prev=draftKey(state.activeProjectId,state.activeSessionName);
+ if(state.composerText)state.drafts.set(prev,{text:state.composerText,mode:state.mode});
+ stopStream();
+ closeAutocomplete();
+ if(window.okbShell.pane.isOpen('work-inspector')||window.okbShell.pane.isOpen('work-more'))window.okbShell.pane.close();
+ state.activeProjectId=proj?.id||null;
+ state.activeSessionName=session||null;
+ var next=draftKey(state.activeProjectId,state.activeSessionName),draft=state.drafts.get(next);
+ state.drafts.delete(next);
+ state.composerText=draft?.text||'';
+ state.mode=draft?.mode||activeSessionSummary()?.mode||'agent';
  state.applyState=null;
  state.publishState=null;
  state.lineComments=[];
  state.activeCommentSlot=null;
+ state.viewed.clear();
  state.denyOpenId=null;
- state.stream.error=null;
- state.stream.summary=null;
- state.stream.entries=[];
- state.stream.tools=[];
- state.stream.approvals=[];
- state.stream.plan=null;
- state.stream.checks=[];
- state.stream.inbox=[];
- state.stream.changes=null;
- var consentInfo=state.consentByWorkspace[proj.workspace];
- state.provider=(consentInfo&&consentInfo.consent&&consentInfo.consent.provider)||proj.provider;
- state.model=(consentInfo&&consentInfo.consent&&consentInfo.consent.model)||proj.model;
- state.policy=(consentInfo&&consentInfo.consent&&consentInfo.consent.policy)||'ask';
- state.folders=(consentInfo&&consentInfo.consent&&consentInfo.consent.folders)||proj.scopes||['.'];
+ Object.assign(state.stream,{error:null,summary:null,entries:[],tools:[],approvals:[],plan:null,checks:[],
+ inbox:[],changes:null,loading:Boolean(session),offline:false,usage:null,generation:null,compactions:[]});
+ if(!proj)return;
+ var consent=state.consentByWorkspace[proj.workspace]?.consent;
+ state.provider=consent?.provider||proj.provider;
+ state.model=consent?.model||proj.model;
+ state.policy=consent?.policy||'ask';
+ state.folders=consent?.folders||proj.scopes||['.'];
+}
+function selectProject(projectId,sessionName){
+ var proj=state.projects.find((p=>{return p.id===projectId;}));
+ if(!proj)return;
+ if(proj.id===state.activeProjectId&&state.activeSessionName===sessionName&&_id('work-composer-shell')){
+ if(window.innerWidth<800)window.okbShell.drawer.close();
+ _id('work-composer-input')?.focus();
+ return;
+ }
+ resetSession(proj,sessionName);
  updateHash(proj.id,state.activeSessionName);
  syncWindowTitle();
  renderSidebar();
  renderMain();
  connectStream(0);
- if(!sessionName&&window.okbShell&&window.okbShell.pane.isOpen('work-inspector'))window.okbShell.pane.close();
  if(window.okbShell&&window.innerWidth<800)window.okbShell.drawer.close();
 }
 function parseRoute(arg){
@@ -2067,16 +2256,16 @@ function bindSidebarControls(){
  var newBtn=_id('work-new-session-btn');
  if(newBtn&&!newBtn.dataset.workBound){
  newBtn.dataset.workBound='1';
- newBtn.addEventListener('click',(ev=>{ev.preventDefault();if(!state.projects.length)openNewProjectDialog('github');else selectProject(state.activeProjectId||state.projects[0].id,null);}));
+ newBtn.addEventListener('click',(ev=>{ev.preventDefault();if(!state.projects.length)openNewProjectDialog('local');else selectProject(state.activeProjectId||state.projects[0].id,null);}));
  }
  var filterIn=_id('work-session-filter');
  if(filterIn&&!filterIn.dataset.workBound){filterIn.dataset.workBound='1';filterIn.addEventListener('input',(()=>{state.filterText=filterIn.value;renderSidebar();}));}
 }
 document.addEventListener('click',(ev=>{if(state.popover&&!state.popover.el.contains(ev.target)&&ev.target!==state.popover.trigger&&!state.popover.trigger.contains(ev.target))closePopover(false);}));
 document.addEventListener('keydown',(ev=>{
- if(!state.mounted)return;
+ if(!state.mounted||document.querySelector('dialog[open]'))return;
  if(ev.key==='Escape'&&state.popover){ev.preventDefault();ev.stopPropagation();closePopover(true);}
- if((ev.metaKey||ev.ctrlKey)&&ev.key==='Enter'&&state.lineComments.length&&state.paneTab==='changes'&&
+ if((ev.metaKey||ev.ctrlKey)&&ev.key==='Enter'&&!state.activeCommentSlot&&state.lineComments.length&&state.paneTab==='changes'&&
   window.okbShell&&window.okbShell.pane.isOpen('work-inspector')&&
   (!document.activeElement||document.activeElement.id!=='work-composer-input')){ev.preventDefault();void sendLineComments();}
 }),true);
@@ -2102,7 +2291,7 @@ async function mount(container,arg,staleFn,readonly){
   return false;
  }));
  window.okbShell.setWorkHooks({
-  newSession:()=>{if(!state.projects.length)openNewProjectDialog('github');else selectProject(state.activeProjectId||state.projects[0].id,null);},
+  newSession:()=>{if(!state.projects.length)openNewProjectDialog('local');else selectProject(state.activeProjectId||state.projects[0].id,null);},
   openNewProject:()=>{openNewProjectDialog('github');},
   togglePane:tab=>{toggleInspector(tab||'changes');},
   openFileFilter,
@@ -2114,21 +2303,22 @@ async function mount(container,arg,staleFn,readonly){
  }
  var parsed=parseRoute(arg);
  if(parsed.parts[0]==='standalone'){
+ resetSession(null,null);
  container.innerHTML='<div class="shell-loading-view">Loading Quick sessions…</div>';
  try{
   await window.okbLoader.ensure('work-more');
-  if(!alive())return;
+  if(staleFn()||!alive())return;
   var host=_el('div',{className:'stack'});
   host.style.padding='var(--space-5)';
   container.replaceChildren(host);
-  await window.okbCodingStandalone.mount(host,{coding:api,readonly:state.readonly,detached:()=>!alive(),});
+  await window.okbCodingStandalone.mount(host,{coding:api,readonly:state.readonly,detached:()=>staleFn()||!alive(),});
  }catch(_){if(alive())window.okbLoader.renderError(container,(()=>{void mount(container,arg,staleFn,readonly);}));}
  return;
  }
  container.innerHTML='<div class="shell-loading-view">Loading Work…</div>';
  try{
  var results=await Promise.all([api('/projects'),api('/models').catch((()=>[])),rawApi('/api/provider-keys').catch((()=>[])),]);
- if(!alive())return;
+ if(staleFn()||!alive())return;
  state.projects=Array.isArray(results[0])?results[0]:[];
  state.models=Array.isArray(results[1])?results[1]:[];
  state.providerKeys=Array.isArray(results[2])?results[2]:[];
@@ -2137,25 +2327,17 @@ async function mount(container,arg,staleFn,readonly){
   ?parsed.pathPart.slice('workspace='.length)
   :null;
  var requestedProject=state.projects.find((p=>{return p.id===parsed.parts[0];}))||state.projects[0]||null;
- state.activeProjectId=requestedProject?requestedProject.id:null;
  var requestedAgent=parsed.query.get('agent'),forceNew=parsed.query.get('new')==='1';
- state.activeSessionName=(requestedProject&&requestedAgent)?requestedAgent:null;
- if(requestedProject){
-  var ciInit=state.consentByWorkspace[requestedProject.workspace];
-  state.provider=(ciInit&&ciInit.consent&&ciInit.consent.provider)||requestedProject.provider;
-  state.model=(ciInit&&ciInit.consent&&ciInit.consent.model)||requestedProject.model;
-  state.policy=(ciInit&&ciInit.consent&&ciInit.consent.policy)||'ask';
-  state.folders=(ciInit&&ciInit.consent&&ciInit.consent.folders)||requestedProject.scopes||['.'];
- }
+ resetSession(requestedProject,requestedProject?requestedAgent:null);
  syncWindowTitle();
  renderSidebar();
  renderMain();
  connectStream(0);
  void Promise.all(state.projects.map((p=>Promise.all([refreshProjectSessions(p.workspace),refreshProjectConsent(p.workspace)])))).then((()=>{
   if(!alive())return;
-  if(requestedProject&&!state.activeSessionName&&!forceNew&&!parsed.query.get('session')&&!parsed.parts[1]&&!state.composerText.trim()){
+  if(requestedProject&&activeProject()===requestedProject&&!state.activeSessionName&&!forceNew&&!parsed.query.get('session')&&!parsed.parts[1]&&!state.composerText.trim()){
   var projSessions=currentSessions(requestedProject.workspace).filter((s=>!s.archived));
-  if(projSessions.length){state.activeSessionName=projSessions[0].session;updateHash(requestedProject.id,state.activeSessionName);renderMain();connectStream(0);}
+  if(projSessions.length){resetSession(requestedProject,projSessions[0].session);updateHash(requestedProject.id,state.activeSessionName);renderMain();connectStream(0);}
   }
   renderSidebar();
   renderComposerBar();
@@ -2167,7 +2349,7 @@ async function mount(container,arg,staleFn,readonly){
 window.okbWork={
  mount,
  unmount,
- newSession:()=>{if(!state.projects.length)openNewProjectDialog('github');else selectProject(state.activeProjectId||state.projects[0].id,null);},
+ newSession:()=>{if(!state.projects.length)openNewProjectDialog('local');else selectProject(state.activeProjectId||state.projects[0].id,null);},
  openNewProject:()=>{openNewProjectDialog('github');},
  openMore:openMoreItem,
  subscribeProject:fn=>{state.projectListeners.add(fn);return()=>{state.projectListeners.delete(fn);};},

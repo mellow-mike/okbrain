@@ -20,6 +20,7 @@ import type { AskResult } from "../src/core/retrieval/ask.ts";
 import { usabilityStorePath, type UsabilityExport } from "../src/core/usability.ts";
 import type { VizGraph } from "../src/core/viz/export.ts";
 import { buildMonorepo } from "../tests/fixtures/monorepo.ts";
+import { interfaceBudgets } from "./interface-budgets.ts";
 import { githubBranchBrowserFixture } from "./github-branch-browser-fixture.ts";
 
 const root = await mkdtemp(join(tmpdir(), "okbrain-browser-smoke-"));
@@ -54,6 +55,7 @@ const server = createApiServer({
     if (pathname === "/repos/fixture/private-project/branches") return Response.json([{ name: "release" }]);
     return new Response(null, { status: 404 });
   } },
+  agentCoding: { stateDir: join(root, "coding-agent"), models: projectModels },
   coding: { stateDir: join(root, "coding-projects"), models: projectModels, githubFetch: githubFixture.fetch },
   standaloneCoding: { stateDir: standaloneState, models: standaloneModels },
   liveSources: { directory: join(root, "source-credentials"), fetch: async (url, request) => {
@@ -203,6 +205,19 @@ try {
   const nav = page.getByRole("navigation", { name: "okbrain" });
   const homeComposer = page.locator("#h-composer .k-composer-input");
   await homeComposer.waitFor();
+  // Keep the first screen small even when secondary views grow.
+  const homeAssets = await page.evaluate(async () => {
+    await document.fonts.ready;
+    const files = performance.getEntriesByType("resource") as PerformanceResourceTiming[];
+    return files.filter((file) => /\.(js|css|woff2)$/.test(file.name))
+      .map((file) => ({ path: new URL(file.name).pathname, bytes: file.decodedBodySize }));
+  });
+  assert.ok(homeAssets.some((asset) => asset.path === "/gui/app.js" && asset.bytes > 0));
+  assert.ok(!homeAssets.some((asset) => asset.path === "/gui/settings.js"));
+  const jsBytes = homeAssets.filter((file) => file.path.endsWith(".js")).reduce((n, file) => n + file.bytes, 0);
+  assert.ok(jsBytes <= interfaceBudgets.homeScripts, `Home loaded ${jsBytes} script bytes`);
+  const assetBytes = homeAssets.reduce((n, file) => n + file.bytes, 0);
+  assert.ok(assetBytes <= interfaceBudgets.homeScriptsStylesFonts, `Home loaded ${assetBytes} asset bytes`);
   // At phone width the top bar stays compact and the sidebar stays closed as a drawer.
   assert.ok((await page.locator(".shell-bar").boundingBox())!.height < 80);
   assert.equal(await nav.isVisible(), false);
@@ -211,6 +226,14 @@ try {
   assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Skip to content");
   await page.keyboard.press("Enter");
   assert.equal(await page.evaluate(() => document.activeElement?.id), "view");
+  // On a phone the inspector replaces the drawer. One Escape exits and restores focus.
+  await page.locator("#shell-drawer-toggle").click();
+  await nav.getByRole("button", { name: "More", exact: true }).click();
+  await page.locator('#more-menu [data-shell-action="shortcuts"]').click();
+  await page.locator("#right-pane").waitFor();
+  assert.equal(await nav.isVisible(), false);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "shell-drawer-toggle");
   await page.locator("summary", { hasText: "Start with a template" }).click();
   assert.equal(await page.getByRole("button", { name: "Create starter guide" }).isDisabled(), true);
   await page.locator("summary", { hasText: "Start with a template" }).click();
@@ -296,6 +319,12 @@ try {
     await readonlySearch.getByText(/This read-only brain has no local search index\./).waitFor();
     assert.equal(await readonlySearch.locator("#brain").inputValue(), readonlyBrain);
     assert.equal(await readonlySearch.getByRole("button", { name: "Build index and search", exact: true }).count(), 0);
+    for (const queue of ["review", "inbox"]) {
+      await readonlySearch.goto(server.url + "#" + queue);
+      await readonlySearch.getByRole("heading", { name: new RegExp(queue, "i") }).waitFor();
+      await readonlySearch.getByText(/This read-only brain has no local search index/).waitFor();
+      assert.equal(await readonlySearch.getByRole("button", { name: "Build index" }).count(), 0);
+    }
     await openShellNav(readonlySearch, "Focused map");
     await readonlySearch.locator('.k-view-switch a[aria-current="page"]', { hasText: "Focused map" }).waitFor();
     await readonlySearch.getByText(/This read-only brain has no local search index\./).waitFor();
@@ -458,7 +487,7 @@ try {
     return { x, width };
   }));
   assert.equal(knowledgeColumns.length, 3);
-  assert.equal(knowledgeColumns[0]!.width, 260);
+  assert.equal(knowledgeColumns[0]!.width, 244);
   assert.ok(knowledgeColumns[1]!.width >= 480 && knowledgeColumns[2]!.width >= 300);
   assert.ok(knowledgeColumns.every((panel, index) => index === 0 || panel.x > knowledgeColumns[index - 1]!.x));
   await page.evaluate(() => { (window as unknown as { okbShell?: { pane?: { close?: () => void } } }).okbShell?.pane?.close?.(); });
@@ -466,6 +495,9 @@ try {
 
   await openShellNav(page, "Review");
   await page.getByRole("button", { name: /Reviewed/ }).first().waitFor();
+  await page.locator("#rlist .queue-preview summary").first().click();
+  await page.locator("#rlist .queue-preview pre").first().getByText(/orchid/i).waitFor();
+  await page.locator(".queue-options summary").click();
   // A checkbox keeps its place beside the first line of its label when the words wrap at this width.
   assert.equal(await page.locator("#rgarnish").evaluate((box) => {
     const words = document.createRange();
@@ -1197,6 +1229,15 @@ try {
   assert.ok(Math.round(graphView.y + graphView.height) <= windowHeight);
   assert.ok(hintBox.y + hintBox.height <= windowHeight);
   assert.equal(await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight), 0);
+  const graphSearch = page.locator("#gsearch");
+  await graphSearch.fill("Watched field note");
+  await graphSearch.press("Enter");
+  await page.locator("#gdetail").getByRole("heading", { name: "Watched field note" }).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Open");
+  await page.locator("#gdetail").getByRole("button", { name: "Results" }).click();
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "gsearch");
+  assert.equal(await page.locator("#gdetail [data-node]").count(), 1);
+  await graphSearch.fill("");
   await selectGraphNote(page, "external");
   await page.locator("#gdetail").getByRole("heading", { name: "Watched field note" }).waitFor();
   await page.locator("#gdetail").getByRole("link", { name: "Open", exact: true }).click();
@@ -1225,6 +1266,7 @@ try {
   const browseTag = page.getByRole("combobox", { name: "Filter by tag", exact: true });
   const browseType = page.getByRole("combobox", { name: "Filter by type", exact: true });
   const browseQuery = page.locator("#b-q");
+  const browseSort = page.getByRole("combobox", { name: "Sort notes", exact: true });
   const browseResults = page.locator("#b-out");
   const exactNote = browseResults.getByRole("link", { name: /Field tag example/ });
   const similarTag = browseResults.getByRole("link", { name: /Field tag extension/ });
@@ -1234,6 +1276,7 @@ try {
   assert.equal(await browseType.inputValue(), "conversation");
   await browseQuery.click();
   await browseQuery.fill("Field");
+  await browseSort.selectOption("title");
   await similarTag.waitFor();
   await incidentalTitle.waitFor();
   await browseTag.selectOption({ label: exactTag });
@@ -1245,7 +1288,9 @@ try {
   assert.equal(await similarTag.count(), 0);
   assert.equal(await incidentalTitle.count(), 0);
   assert.equal(await otherType.count(), 0);
-  await exactNote.click();
+  await browseQuery.press("ArrowDown");
+  assert.equal(await exactNote.evaluate((link) => document.activeElement === link), true);
+  await page.keyboard.press("Enter");
   await page.locator("#c-pane-btn").click();
   const readTag = page.locator("#right-pane").getByRole("link", { name: "Browse notes tagged " + exactTag, exact: true });
   await readTag.waitFor();
@@ -1253,6 +1298,9 @@ try {
   await page.goBack();
   assert.equal(page.url(), selectedTagUrl);
   await exactNote.waitFor();
+  assert.equal(await browseQuery.inputValue(), "Field");
+  assert.equal(await browseSort.inputValue(), "title");
+  assert.equal(await exactNote.evaluate((link) => document.activeElement === link), true);
   assert.equal(await browseTag.inputValue(), exactTag);
   assert.equal(await browseType.inputValue(), "conversation");
   await page.goForward();
@@ -1510,6 +1558,11 @@ try {
   assert.deepEqual(feedRequests, [{ limit: 2 }]);
 
   await page.evaluate(() => { location.hash = "#sources"; });
+  // Opening the file picker via a category must select its actual format on first use.
+  await page.locator('[data-open-src="offline"]').click();
+  assert.equal(await page.locator("#source-kind").inputValue(), "email");
+  await page.locator('[data-open-src="notion"]').click();
+  assert.equal(await page.locator("#source-kind").inputValue(), "notion");
   await page.locator('[data-open-src="live"]').click();
   const driveConnection = page.locator("#source-connections > details").filter({ has: page.getByText("Google Drive", { exact: true }) });
   await driveConnection.locator("summary").first().click();
@@ -1668,12 +1721,28 @@ try {
   await mkdir(join(bundle, "data"), { recursive: true });
   await writeFile(join(bundle, "data", "revenue.csv"), localCsv);
   await page.evaluate(() => { location.hash = "#editor"; });
-  await page.getByRole("heading", { name: "New concept", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "New note", exact: true }).waitFor();
   const noteEditor = page.locator("#edf");
   await noteEditor.getByLabel("Type", { exact: true }).fill("Attested Computation");
   await noteEditor.getByLabel("Title", { exact: true }).fill("Reviewed CSV revenue");
   await noteEditor.getByLabel("Description", { exact: true }).fill("Aggregate the reviewed fixture.");
-  await noteEditor.getByRole("button", { name: "Save", exact: true }).click();
+  const markdownDraft = noteEditor.locator("#ed-body");
+  const previewDraft = "**Summary** ![local only](https://example.invalid/preview.png) <i>literal</i>";
+  await markdownDraft.fill(previewDraft);
+  await noteEditor.getByRole("button", { name: "Preview", exact: true }).click();
+  assert.equal(await noteEditor.locator("#ed-preview strong").textContent(), "Summary");
+  assert.equal(await noteEditor.locator("#ed-preview img, #ed-preview i").count(), 0);
+  await noteEditor.getByRole("button", { name: "Write", exact: true }).click();
+  assert.equal(await markdownDraft.inputValue(), previewDraft);
+  const customId = noteEditor.locator("#ed-id");
+  await customId.fill("external");
+  await noteEditor.locator("#ed-save").click();
+  await noteEditor.locator("#ed-msg.error", { hasText: "That ID is in use" }).waitFor();
+  assert.match(await Bun.file(join(bundle, "external.md")).text(), /Watched field note/);
+  assert.equal(await markdownDraft.inputValue(), previewDraft);
+  await customId.fill("");
+  await markdownDraft.fill("");
+  await page.keyboard.press(modShortcut + "+Enter");
   await page.getByRole("heading", { name: "Reviewed CSV revenue", exact: true }).waitFor();
   const computation = page.locator("#c-computation");
   await computation.getByRole("button", { name: "Save CSV contract", exact: true }).click();
@@ -2248,6 +2317,7 @@ try {
   await page.locator("#more-menu").getByRole("menuitem", { name: "Manual context", exact: true }).click();
   await page.locator("#right-pane:not([hidden])").waitFor();
   await page.locator("#right-pane [data-mc-source]").selectOption("files");
+  assert.ok(await page.locator("#right-pane [data-mc-files]").isVisible());
   await page.locator("#right-pane summary", { hasText: "Scope and budget" }).click();
   await page.locator("#right-pane [data-mc-files]").fill("browser.ts");
   await page.locator("#right-pane").getByRole("button", { name: "Preview context", exact: true }).click();
@@ -2583,6 +2653,59 @@ try {
         await page.locator("#right-pane").getByRole("heading", { name, exact: true }).waitFor();
       }
       await page.evaluate(() => { (window as unknown as { okbShell?: { pane?: { close?: () => void } } }).okbShell?.pane?.close?.(); });
+
+    // Task templates only draft. Run against the isolated fixture to check the review boundary.
+    const path = "packages/auth/src/session.ts";
+    const original = await Bun.file(join(monoWorkspace, path)).text();
+    projectFaux.setResponses([
+      () => fauxAssistantMessage([fauxToolCall("edit", {
+        path, edits: [{ oldText: "Session lifecycle for signed-in customers.", newText: "Account sessions." }],
+      }, { id: "session-doc" })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage([fauxToolCall("write", {
+        path: "packages/auth/README.md", content: "++ b/this is source text, not a patch header\n",
+      }, { id: "session-notes" })], { stopReason: "toolUse" }),
+      () => fauxAssistantMessage("Updated `session.ts`. ![example](https://example.invalid/agent.png)"),
+    ]);
+    const task = page.locator("#work-composer-input");
+    await task.fill("Look first at the session tests.");
+    const fixTemplate = page.getByRole("button", { name: "Fix a failing test" });
+    assert.ok(await fixTemplate.isDisabled());
+    await task.press("Home");
+    await task.pressSequentially("/review");
+    await page.getByRole("listbox", { name: "Commands" }).waitFor();
+    await task.press("Enter");
+    assert.match(await task.inputValue(), /^Review my last change.*\nLook first at the session tests\.$/);
+    await task.fill("");
+    await fixTemplate.click();
+    assert.match(await task.inputValue(), /^Find any failing test/);
+    assert.equal(await page.locator("dialog[open]").count(), 0);
+    await task.fill("Update the session documentation.");
+    await task.press("Enter");
+    await page.getByRole("button", { name: "Allow and start", exact: true }).click();
+    await page.locator(".work-thread-tail").getByRole("button", { name: /Review changes/ }).click();
+    const changes = page.locator("#right-pane");
+    await page.locator(".work-msg-body code").getByText("session.ts", { exact: true }).waitFor();
+    assert.equal(await page.locator(".work-msg-body img").count(), 0);
+    await changes.getByText(/this is source text, not a patch header/).waitFor();
+    await changes.getByRole("checkbox", { name: "Viewed " + path, exact: true }).check();
+    await changes.getByText("1 of 2 viewed", { exact: true }).waitFor();
+    await changes.getByRole("button", { name: "Comment on " + path + " line 1", exact: true }).click();
+    // A replacement has old and new lines numbered 1. Only the selected side gets the editor.
+    const comment = changes.locator(".work-line-comment textarea");
+    await comment.fill("Explain why the terminology changed.");
+    await comment.press("Enter");
+    assert.equal(await changes.locator(".work-line-comment").count(), 1);
+    await changes.locator(".work-diff-file", { hasText: path }).getByRole("button", { name: "Discard", exact: true }).click();
+    await page.getByRole("dialog", { name: "Discard changes" }).getByRole("button", { name: "Cancel" }).click();
+    assert.equal(await changes.locator(".work-diff-file").count(), 2);
+    assert.equal(await Bun.file(join(monoWorkspace, path)).text(), original);
+    await page.locator("#shell-pane-close").click();
+    await task.fill("Unsent review draft");
+    await page.locator("#work-new-session-btn").click();
+    assert.equal(await task.inputValue(), "");
+    await nav.getByRole("button", { name: "Update the session documentation.", exact: true }).click();
+    assert.equal(await task.inputValue(), "Unsent review draft");
+    await task.fill("");
   }
 
   {
@@ -2744,6 +2867,15 @@ try {
     await page.locator("#shell-palette-list [role=option]", { hasText: "Fix the flaky date test" }).first().waitFor();
     assert.ok(paletteSessionWorkspaces.length > 0 && paletteSessionWorkspaces.every((ws) => ws.startsWith("/") || /^[a-z]:/i.test(ws)));
     assert.deepEqual(paletteBadSessions, []);
+    await paletteInput.fill("#inbox");
+    await page.locator("#shell-palette-list [role=option]", { hasText: "#inbox" }).first().waitFor();
+    await page.keyboard.press("Tab");
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "shell-palette-close");
+    await page.keyboard.press("Tab");
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "shell-palette-input");
+    await page.keyboard.press("Escape");
+    await paletteInput.waitFor({ state: "hidden" });
+    await page.keyboard.press(modKey + "+k");
     await paletteInput.fill("Run setup");
     await page.keyboard.press("Enter");
   } finally {
@@ -2755,6 +2887,10 @@ try {
   const setupBrainDir = join(root, "setup-chosen-brain");
   await page.getByRole("button", { name: "Change…", exact: true }).click();
   await page.locator("#setup-brain-path-input").fill(setupBrainDir);
+  await page.locator('input[name="brain-mode"][value="open"]').check();
+  assert.notEqual(await page.locator("#setup-brain-path-input").inputValue(), setupBrainDir);
+  await page.locator('input[name="brain-mode"][value="create"]').check();
+  assert.equal(await page.locator("#setup-create-path").textContent(), setupBrainDir);
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await page.getByRole("heading", { name: "How should okbrain reach an AI model?", exact: true }).waitFor();
   assert.equal(await page.locator("#brain").inputValue(), "setup-chosen-brain");
@@ -2835,12 +2971,48 @@ try {
   await page.getByRole("button", { name: "Save a note", exact: true }).click();
   await page.locator("#h-composer [data-k-mode='note']").click();
   await page.locator("#h-composer .k-composer-input").fill("Saved into setup chosen brain");
+  // The response to saving the previous draft must never clear the next one.
+  await page.route("**/api/op/capture", async (request) => {
+    await homeComposer.fill("Next unsaved draft");
+    await request.continue();
+  }, { times: 1 });
   await page.locator("#h-composer .k-send-btn").click();
   await page.getByRole("link", { name: "Open saved note" }).waitFor();
+  assert.equal(await homeComposer.inputValue(), "Next unsaved draft");
   assert.ok(existsSync(join(setupBrainDir, "inbox")));
 
   await page.evaluate(() => { location.hash = "#settings/overview"; });
-  await page.getByRole("link", { name: "Run setup again", exact: true }).waitFor();
+  // A local brain can open immediately after the folder decision. Unsubmitted credentials stay unsaved.
+  await page.getByRole("link", { name: "Run setup again", exact: true }).click();
+  await page.setViewportSize({ width: 375, height: 700 });
+  await page.locator("#setup-skip").waitFor();
+  await page.keyboard.press(modKey + "+/");
+  assert.equal(await page.locator("#shell-backdrop").isVisible(), false);
+  await page.locator("#setup-skip").click();
+  const finishSetup = page.getByRole("button", { name: "Finish setup and open Knowledge" });
+  await finishSetup.waitFor();
+  assert.equal(await page.locator("#view").evaluate((view) => view.scrollWidth <= view.clientWidth), true);
+  assert.equal(loadConfig().setup?.step, 2);
+  const setupWrites: string[] = [];
+  const recordSetup = (request: BrowserRequest) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() === "POST" && ["/api/setup", "/api/provider-keys", "/api/op/init"].includes(path))
+      setupWrites.push(path === "/api/setup" ? request.postDataJSON().action : path);
+  };
+  page.on("request", recordSetup);
+  await page.locator('input[name="ai-mode"][value="key"]').check();
+  await page.locator("#setup-ai-provider").selectOption("openai");
+  await page.locator("#setup-ai-key").fill("provider-specific-key");
+  await page.locator("#setup-ai-provider").selectOption("anthropic");
+  assert.equal(await page.locator("#setup-ai-key").inputValue(), "");
+  await page.locator("#setup-ai-key").fill("unsubmitted-key");
+  await finishSetup.press("Enter");
+  await page.locator("#h-composer .k-composer-input").waitFor();
+  page.off("request", recordSetup);
+  assert.deepEqual(setupWrites, ["progress"]);
+  assert.equal(loadConfig().setup?.status, "completed");
+  assert.equal(await page.locator("#brain").inputValue(), "setup-chosen-brain");
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.evaluate(() => { location.hash = "#settings/connections"; });
   await page.locator("#user-github-token").getByRole("heading", { name: "GitHub token", exact: true }).waitFor();
   await page.keyboard.press(modKey + "+/");

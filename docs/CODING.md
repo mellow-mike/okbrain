@@ -20,20 +20,24 @@ See also [recovery](#resume-or-follow-up), [GitHub](#review-a-project-on-github)
    Review the provider, model and folders. The owner can use a key saved in
    **Settings → AI providers** or the provider's environment variable.
    **More → Project settings** lets you override it with a project key.
-2. Describe a task. Type `@` to reference a tracked file. Pick **Ask** for
-   read-only answers, **Plan** to approve steps before editing, or **Agent**
-   for edits and checks. Review the consent dialog before starting.
-3. Watch the thread in **Normal** or **Detailed** view. Review commands
-   inline. During generation, press Enter to steer, Alt+Enter to queue a
-   follow-up, or Esc to stop. Start a new session to switch models.
-4. Open **Changes** (Cmd/Ctrl+Shift+D) and review the diff. Comment on lines
-   and send the comments together, or discard unwanted changes in the copy.
-   **Checks** identifies who ran each check. **Commands** shows the log and
-   **Context** shows files read, map facts and session details.
-5. **Apply to my checkout** previews a local change and leaves it uncommitted.
-   **Create pull request** separately previews a remote commit and PR.
-   Review and approve the action you want. Publishing supports added and
-   modified files only. Handle renames and deletions in your own Git workflow.
+2. Describe a task. Templates and `/review` fill an editable draft. Use `@`
+   or `Cmd/Ctrl+P` to reference a tracked file. Choose **Ask** for read-only
+   answers, **Plan** to approve steps before editing or **Agent** for edits
+   and checks. Choose **Send** and review any consent request.
+3. Review command requests in the thread. During generation, **Steer**
+   (Enter) sends guidance to the active run. **Queue** (Alt+Enter) adds a
+   follow-up. Esc stops the run. Switching sessions keeps unsent text with
+   each session in this tab's memory. Reloading clears those drafts.
+4. Open **Changes** (`Cmd/Ctrl+Shift+D`). Jump to a file, comment on lines
+   and send the comments together. **Viewed** tracks your place until the
+   diff or session changes. It grants no approval. **Discard** asks before
+   changing the isolated copy. **Checks** identifies who ran each check.
+   **Commands** shows the log and **Context** shows what the agent read.
+5. For a local change, choose **Preview apply**. Check the diff and then
+   **Apply to my checkout** to leave the changes uncommitted. To publish,
+   choose **Prepare pull request**, check **Preview** and approve **Create
+   pull request** separately. Publishing supports additions and modifications.
+   Handle renames and deletions in your own Git workflow.
 
 A session starts on a new `okb/` branch from the current commit. The repository
 needs at least one commit. Uncommitted changes stay out of the copy. The
@@ -47,7 +51,8 @@ project's current consent no longer covers the session model.
 Save a fine-grained GitHub token in **Settings → Connections** or **Setup**
 to browse repositories and branches. For private checkouts grant **Contents**
 read access to the selected repository. You can also enter a public GitHub.com
-HTTPS URL. Confirm the repository and branch before preparing the checkout.
+HTTPS URL. Select the repository and confirm its branch before preparing
+the checkout.
 
 The host needs Git. okbrain keeps the shallow checkout in private application
 data. Reopening the same repository and branch preserves local edits. Register
@@ -119,7 +124,8 @@ completion, 1 for failure or stop, and 2 for usage errors.
 
 Open **Work → More → Manual context** or type `/manual`. Choose tracked
 excerpts, explicit files, a code map, a package review or an orchestrated
-plan. Enter the task and search terms. Check **Scope and budget** and choose
+plan. Enter the task and search terms or list the explicit files in the
+form. Check **Scope and budget** and choose
 **Preview context**. Review each excerpt, map line, fact, deferred excerpt
 and proposed work order before approving and sending. If the source or options
 change, preview again. Normal requests also carry active conversation history.
@@ -706,8 +712,8 @@ recorded state, inspect the affected files before proceeding.
 
 ## Review a project on GitHub
 
-For an agent session use **Changes → Create pull request**. The agent never
-receives your GitHub token. Project tokens take precedence over saved user
+For an agent session use [Changes → Prepare pull request](#work-in-the-app).
+The agent never receives your GitHub token. Project tokens take precedence over saved user
 tokens. The following steps cover the separate **More → GitHub** workflow
 for accepted project requests.
 

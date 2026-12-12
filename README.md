@@ -36,10 +36,11 @@ Keep the executable (`okb.exe` on Windows) beside the `vec0` library. Add
 
 ## Save a note and find it again
 
-In **Knowledge**, choose **Note** on Home, save a thought, then press `/`
-to find it in Library. The app builds the first local search index for you.
-Use **Add → Sources** to preview imports. Use `Cmd/Ctrl+K` to jump to a
-view and `Cmd/Ctrl+/` to see shortcuts.
+In **Knowledge → Home**, type a thought and press `Cmd/Ctrl+Enter` to save
+it to Inbox. Press `/` outside the text field to find it in Library. The
+app builds the first local search index for you.
+Use **Add → Sources** to preview imports. Press `Cmd/Ctrl+K` to jump to a
+note, tag, session or command and `Cmd/Ctrl+/` to see shortcuts.
 
 For the same workflow from a terminal, start in a new directory.
 

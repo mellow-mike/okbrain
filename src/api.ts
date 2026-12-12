@@ -83,6 +83,7 @@ import renderJs from "./core/viz/render.js" with { type: "text" };
 import safeMarkdownJs from "./core/viz/safe-markdown.js" with { type: "text" };
 import tokensCss from "./core/viz/tokens.css" with { type: "text" };
 import guiAppJs from "./gui/app.js" with { type: "text" };
+import guiSettingsJs from "./gui/settings.js" with { type: "text" };
 import guiAdvancedSettingsJs from "./gui/advanced-settings.js" with { type: "text" };
 import guiComputationJs from "./gui/computation.js" with { type: "text" };
 import guiMcpSettingsJs from "./gui/mcp-settings.js" with { type: "text" };
@@ -131,6 +132,7 @@ const CSS = "text/css; charset=utf-8";
  */
 const GUI_ASSETS: Record<string, readonly [string | Blob, string]> = {
   "/gui/app.js": [guiAppJs, JS],
+  "/gui/settings.js": [guiSettingsJs, JS],
   "/gui/advanced-settings.js": [guiAdvancedSettingsJs, JS],
   "/gui/computation.js": [guiComputationJs, JS],
   "/gui/mcp-settings.js": [guiMcpSettingsJs, JS],

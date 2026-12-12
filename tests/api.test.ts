@@ -165,6 +165,7 @@ describe("request guards", () => {
     const page = await (await fetch(base)).text();
     expect(page).toContain('src="/gui/loader.js"');
     expect(page).toContain('src="/gui/shell.js"');
+    expect(page).not.toContain('src="/gui/settings.js"');
     expect(page).not.toContain('src="/gui/advanced-settings.js"');
     const advancedAsset = await fetch(base + "gui/advanced-settings.js");
     expect(advancedAsset.status).toBe(200);
@@ -311,6 +312,7 @@ describe("request guards", () => {
       ["gui/loader.js", "application/javascript", "okbLoader"],
       ["gui/shell.js", "application/javascript", "okbShell"],
       ["gui/shell.css", "text/css", "workspace-switch"],
+      ["gui/settings.js", "application/javascript", "renderSettings"],
       ["gui/setup.js", "application/javascript", "okbSetup"],
       ["gui/setup.css", "text/css", "setup-frame"],
       ["gui/knowledge-views.js", "application/javascript", "okbKnowledgeViews"],
@@ -453,6 +455,21 @@ describe("op routes", () => {
     const r = await post("read_concept", { id: "notes/via-api" });
     const { result } = (await r.json()) as { result: { raw: string } };
     expect(result.raw).toContain("title: Via API");
+  });
+
+  test("new_concept saves provenance on creation and refuses to replace a note", async () => {
+    const id = "notes/field-study";
+    const source = { id: "trip", resource: "https://example.org/observations", title: "Field trip" };
+    const params = {
+      id, type: "note", title: "Field study", description: "Observations",
+      sources: JSON.stringify([source]), "stale-after": "2027-01-15T00:00:00Z",
+    };
+    expect((await post("new_concept", params)).status).toBe(200);
+    const note = () => readFileSync(join(bundle, id + ".md"), "utf8");
+    const first = note();
+    expect(parse(first).frontmatter).toMatchObject({ sources: [source], stale_after: params["stale-after"] });
+    expect((await post("new_concept", { ...params, title: "Another note" })).ok).toBe(false);
+    expect(note()).toBe(first);
   });
 
   test("graph_data returns the live graph for the GUI", async () => {

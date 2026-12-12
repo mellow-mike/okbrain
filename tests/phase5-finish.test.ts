@@ -95,13 +95,13 @@ describe("Phase 5 interface regressions", () => {
 
   test("Work incremental streaming keeps composer mounted, preserves @ autocomplete, and Settings polls pause when hidden", () => {
     const workJs = readGui("work.js");
-    const appJs = readGui("app.js");
+    const settingsJs = readGui("settings.js");
     const swift = readFileSync(join(ROOT, "packaging", "macos", "Okbrain.swift"), "utf8");
 
     expect(workJs).toContain("threadItemKey");
     expect(workJs).toContain("host.dataset.ck===ck");
     expect(workJs).toContain("if(state.acOpen&&state.acItems.length)renderAutocomplete(ta,inner);");
-    expect(appJs).toContain("!document.hidden");
+    expect(settingsJs).toContain("!document.hidden");
     expect(swift).toContain("#h-composer .k-composer-input");
     expect(swift).toContain(".work-empty-wrap, #work-composer-shell");
   });
