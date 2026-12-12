@@ -83,6 +83,26 @@ describe("parseAction", () => {
 });
 
 describe("runEnrich loop", () => {
+  test("enrichment can neither read nor overwrite a private note", async () => {
+    const root = tempBundle();
+    const id = "notes/topic";
+    try {
+      await writeConcept(root, { id, type: "note", title: "Topic", description: "d", body: "sensitive", extra: { db_only: true } });
+      const { observations, chat } = scripted([
+        act({ action: "read_concept", id }),
+        act({ action: "write_concept", id, body: "replacement" }),
+        act({ action: "done", summary: "" }),
+      ]);
+      const result = await runEnrich(root, "t", [], defaultLimits([]), deps(chat, undefined));
+      expect(result.written).toEqual([]);
+      expect(observations.slice(1).every((text) => text.includes("unavailable to enrichment"))).toBe(true);
+      expect(observations.join("")).not.toContain("sensitive");
+      expect(await readFile(join(root, "notes/topic.md"), "utf8")).toContain("sensitive");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("full pass: fetch seed + discovered link, mint a cited reference", async () => {
     const root = tempBundle();
     const f = fakeFetcher();

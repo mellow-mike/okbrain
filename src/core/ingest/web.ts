@@ -11,8 +11,7 @@
 
 import { parseHTML } from "linkedom";
 import type { ChatMessage } from "../ai/gateway.ts";
-import { readConceptPermissive } from "../okf/bundle.ts";
-import { isPrivateConceptAt } from "../okf/privacy.ts";
+import { readPublicConcept } from "../okf/privacy.ts";
 import { fmSources, type SourceEntry } from "../okf/document.ts";
 import { idToAbsPath, validateId, InvalidIdError } from "../okf/paths.ts";
 import { OkfWriteError, writeConcept } from "../okf/write.ts";
@@ -217,7 +216,8 @@ export async function runEnrich(
       throw new WebPassError((e as InvalidIdError).message);
     }
     const exists = existsSync(idToAbsPath(root, id));
-    if (exists && await isPrivateConceptAt(root, id)) throw new WebPassError("The selected note is unavailable to enrichment.");
+    const current = exists ? await readPublicConcept(root, id) : null;
+    if (exists && !current) throw new WebPassError("The selected note is unavailable to enrichment.");
     if (!exists && !id.startsWith("references/"))
       throw new WebPassError(
         `new concepts must live under references/ (got ${id}); existing concepts may be enriched in place`,
@@ -225,7 +225,7 @@ export async function runEnrich(
     // Provenance: merge onto what the concept already cites (never shrink), and
     // a minted reference must cite at least one source.
     const given = sourcesArg(a.sources);
-    const have = exists ? fmSources((await readConceptPermissive(root, id)).doc.frontmatter) : [];
+    const have = current ? fmSources(current.frontmatter) : [];
     const known = new Set(have.map((s) => s.resource));
     const sources = [...have, ...given.filter((s) => !known.has(s.resource))];
     if (!exists && sources.length === 0)
@@ -284,8 +284,8 @@ export async function runEnrich(
           case "read_concept": {
             const id = String(action.id ?? "");
             validateId(id);
-            if (await isPrivateConceptAt(root, id)) throw new WebPassError("The selected note is unavailable to enrichment.");
-            const { doc } = await readConceptPermissive(root, id);
+            const doc = await readPublicConcept(root, id);
+            if (!doc) throw new WebPassError("The selected note is unavailable to enrichment.");
             observation = { id, frontmatter: doc.frontmatter, body: doc.body };
             break;
           }
