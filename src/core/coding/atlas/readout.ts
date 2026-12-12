@@ -65,7 +65,7 @@ export interface ReadoutOptions {
   /** The task, or a narrower search text. */
   query: string;
   tokenBudget?: number;
-  /** Workspace-relative directories to read from. Defaults to everything imported. */
+  /** Workspace-relative paths to read from. Defaults to everything imported. */
   projects?: string[];
   exclude?: string[];
   slots?: number;
@@ -183,18 +183,18 @@ function underScope(path: string, directory: string): boolean {
 function searchScope(scopes: readonly string[], excluded: readonly string[]) {
   const params: string[] = [];
   const within = (directories: readonly string[]) => directories.includes(".") ? "1" : directories.map((directory) => {
-    params.push(`${directory}/`, `${directory}0`);
-    return "(f.path >= ? AND f.path < ?)";
+    params.push(directory, `${directory}/`, `${directory}0`);
+    return "(f.path = ? OR (f.path >= ? AND f.path < ?))";
   }).join(" OR ");
   const include = scopes.length && !scopes.includes(".") ? ` AND (${within(scopes)})` : "";
   const exclude = excluded.length ? ` AND NOT (${within(excluded)})` : "";
   return { sql: `${include}${exclude}`, params };
 }
 
-/** File ids under a directory, using the path index as a range scan. */
+/** Match the scope itself and its descendants, just like underScope and searchScope. */
 function filesUnder(atlas: Atlas, directory: string): number[] {
   if (directory === ".") return atlas.all<{ id: number }>("SELECT id FROM files").map(({ id }) => id);
-  return atlas.all<{ id: number }>("SELECT id FROM files WHERE path >= ? AND path < ?", `${directory}/`, `${directory}0`).map(({ id }) => id);
+  return atlas.all<{ id: number }>("SELECT id FROM files WHERE path = ? OR (path >= ? AND path < ?)", directory, `${directory}/`, `${directory}0`).map(({ id }) => id);
 }
 
 function chunked<T>(values: readonly T[], size: number): T[][] {

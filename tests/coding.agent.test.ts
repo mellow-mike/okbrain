@@ -432,6 +432,37 @@ test("a waiting approval survives a restart, and Always allow saves the exact co
   }
 });
 
+test("a denial on recovery wins over another session's later project-wide approval", async () => {
+  const { models } = scripted([
+    { tool: "bash", args: { command: "echo ran > marker.txt" } },
+    { text: "Result:", echo: true },
+  ]);
+  const first = runtime(models);
+  let waiting: AgentRunResult;
+  try {
+    waiting = await start(first, "Run the first command");
+    expect(waiting.outcome).toBe("needs-approval");
+  } finally {
+    await first.close();
+  }
+
+  const second = runtime(models);
+  try {
+    const other = await start(second, "Run the same command in another copy");
+    const allowed = await second.decide({ workspace: checkout, session: other.session,
+      approval: other.approvals[0]!.id, decision: "allow-always" }, { wait: true });
+    expect(allowed.outcome).toBe("done");
+    expect(existsSync(join(other.worktree, "marker.txt"))).toBe(true);
+
+    const denied = await second.decide({ workspace: checkout, session: waiting.session,
+      approval: waiting.approvals[0]!.id, decision: "deny" }, { wait: true });
+    expect(existsSync(join(waiting.worktree, "marker.txt"))).toBe(false);
+    expect(denied.text).toContain("The user denied this command.");
+  } finally {
+    await second.close();
+  }
+});
+
 test("consent is asked on first use and again when the provider, model, folders, or a looser policy change", async () => {
   const { models } = scripted([]);
   const agent = runtime(models);
@@ -456,6 +487,13 @@ test("consent is asked on first use and again when the provider, model, folders,
     expect(await consentFor({ folders: ["src"] })).toEqual(["folders"]);
     expect(await consentFor({ model: "faux-model-2" })).toEqual(["model"]);
     await expect(agent.start({ workspace: checkout, message: "Inspect", folders: ["../outside"], consent: true })).rejects.toThrow(AgentError);
+    await agent.updateConsent(checkout, { folders: ["src"] }, true);
+    for (const folder of ["", "  ", "/", "\\"]) {
+      await expect(agent.updateConsent(checkout, { folders: ["src", folder] }, true)).rejects.toThrow(AgentError);
+    }
+    expect((await agent.consent(checkout)).consent?.folders).toEqual(["src"]);
+    await agent.updateConsent(checkout, { folders: ["./"] }, true);
+    expect((await agent.consent(checkout)).consent?.folders).toEqual(["."]);
   } finally {
     await agent.close();
   }

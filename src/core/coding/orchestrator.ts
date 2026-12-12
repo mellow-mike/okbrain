@@ -184,8 +184,35 @@ function underScope(path: string, scope: string): boolean {
 /** Files a report proposes to change, from the unified diff headers in it. */
 export function changedPaths(report: string): string[] {
   const paths = new Set<string>();
-  for (const match of report.matchAll(/^\+\+\+ (?:b\/)?(\S+)$/gmu)) if (match[1] !== "/dev/null") paths.add(match[1]!);
-  for (const match of report.matchAll(/^--- (?:a\/)?(\S+)$/gmu)) if (match[1] !== "/dev/null") paths.add(match[1]!);
+  const lines = report.split(/\r?\n/u);
+  let removed = 0;
+  let added = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/u.exec(line);
+    if (hunk) {
+      removed = Number(hunk[1] ?? 1);
+      added = Number(hunk[2] ?? 1);
+      continue;
+    }
+    // A changed line of source can itself look like a file header.
+    if (removed > 0 || added > 0) {
+      if (line.startsWith("\\ No newline")) continue;
+      if (/^[ +\-]/u.test(line)) {
+        if (line[0] !== "+") removed--;
+        if (line[0] !== "-") added--;
+        continue;
+      }
+      removed = added = 0;
+    }
+    const next = lines[i + 1];
+    if (!line.startsWith("--- ") || !next?.startsWith("+++ ")) continue;
+    for (const header of [line, next]) {
+      const path = header.slice(4).split("\t", 1)[0]!.replace(header === line ? /^a\//u : /^b\//u, "");
+      if (path && path !== "/dev/null") paths.add(path);
+    }
+    i++;
+  }
   return [...paths].sort();
 }
 
@@ -645,7 +672,7 @@ export function orchestrationReceipt(outcome: TaskOutcome<OrchestrationResult>) 
     ?? (reports.length === 1 && orchestration.orders.length === 1 ? reports[0]!.report! : reports.map(({ scope, report }) => `## ${scope}\n\n${report}`).join("\n\n"));
   if (orchestration.synthesis && !orchestration.synthesis.text) notes.push("The reports could not be combined by a model, so they are shown as each worker wrote them.");
   const text = notes.length ? `${body}\n\n---\nHarness notes:\n${notes.map((note) => `- ${note}`).join("\n")}` : body;
-  const stopReason = orchestration.synthesis?.stopReason ?? (reports.some((order) => order.stopReason === "length") ? "length" : "stop");
+  const stopReason = reports.some((order) => order.stopReason === "length") ? "length" : orchestration.synthesis?.stopReason ?? "stop";
   return { status: "done" as const, text, usage, stopReason, orchestration };
 }
 

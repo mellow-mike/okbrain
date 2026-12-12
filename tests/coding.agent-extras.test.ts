@@ -334,17 +334,27 @@ test("confined work-order orchestration runs each worker in its own isolated cop
   expect(plan.mode).toBe("fan-out");
   expect(plan.orders.length).toBe(2);
 
+  await expect(prepareAgentOrchestration({
+    workspace: mono,
+    session: "orch-restricted",
+    stateDir,
+    input,
+    permittedFolders: ["packages/alpha"],
+  })).rejects.toThrow(/permitted folders/);
+
   const prepared = await prepareAgentOrchestration({
     workspace: mono,
     session: "orch-sess",
     stateDir,
     input,
+    permittedFolders: ["packages"],
   });
   expect(prepared.workOrders.length).toBe(2);
   expect(prepared.workOrders[0]!.agentScope.worktreePath).not.toBe(prepared.workOrders[1]!.agentScope.worktreePath);
 
   const { models, faux } = makeProvider();
   const refusedErrors: string[] = [];
+  const commits = new Map<string, string>();
   const handler = (ctx: TranscriptContext) => {
     const firstUser = ctx.messages.find((m) => m.role === "user");
     const content = typeof firstUser?.content === "string" ? firstUser.content : "";
@@ -357,12 +367,15 @@ test("confined work-order orchestration runs each worker in its own isolated cop
       const ownFile = isAlpha ? "packages/alpha/auth.ts" : "packages/beta/cache.ts";
       const foreignFile = isAlpha ? "packages/beta/cache.ts" : "packages/alpha/auth.ts";
       return fauxAssistantMessage([
+        fauxToolCall("last_commit", {}, { id: `commit-${parsed.workOrder.id}` }),
         fauxToolCall("write", { path: foreignFile, content: "forbidden\n" }, { id: `cross-${parsed.workOrder.id}` }),
         fauxToolCall("write", { path: ownFile, content: `// updated ${ownFile}\n` }, { id: `own-${parsed.workOrder.id}` }),
       ], { stopReason: "toolUse" });
     }
     for (const r of results) {
-      if (r.isError) refusedErrors.push(r.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join(""));
+      const text = r.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("");
+      if (r.isError) refusedErrors.push(text);
+      if (r.toolName === "last_commit") commits.set(parsed.workOrder.scope, text);
     }
     return fauxAssistantMessage(`Completed ${parsed.workOrder.scope}.`);
   };
@@ -379,6 +392,10 @@ test("confined work-order orchestration runs each worker in its own isolated cop
     });
     expect(out.receipt.status).toBe("done");
     expect(refusedErrors.length).toBe(2);
+    expect(commits.get("packages/alpha")).toContain("packages/alpha/auth.ts");
+    expect(commits.get("packages/alpha")).not.toContain("packages/beta/");
+    expect(commits.get("packages/beta")).toContain("packages/beta/cache.ts");
+    expect(commits.get("packages/beta")).not.toContain("packages/alpha/");
     expect(refusedErrors.every((msg) => /folder|permitted|refused/i.test(msg))).toBe(true);
     const changedPaths = Object.values(out.diffs).flatMap((d) => d.files.map((f) => f.path)).sort();
     expect(changedPaths).toEqual(["packages/alpha/auth.ts", "packages/beta/cache.ts"]);

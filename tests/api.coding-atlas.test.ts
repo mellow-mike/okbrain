@@ -120,6 +120,12 @@ test("a project imports its map, previews a selection, runs it, and learns from 
   expect(preview.sourceManifest).toMatchObject({ source: "atlas", id: preview.manifest.id });
   expect(JSON.stringify(preview.sourceManifest)).not.toContain("AUTH_REFRESH");
   expect(JSON.stringify(preview.sourceManifest)).not.toContain(prompt);
+  // An exact file exclusion applies to every retrieval lane, including lookup candidates.
+  const excluded = await call<Preview>(path + "/preview", { ...selection, prompt, exclude: ["packages/auth/src/session.ts"], deferred: true }, member.token);
+  expect(JSON.stringify(excluded)).not.toContain("packages/auth/src/session.ts");
+  expect(excluded.excerpts.some(({ path }) => path === "packages/auth/tests/session.test.ts")).toBe(true);
+  const exact = await call<Preview>(path + "/preview", { ...selection, prompt, projects: ["packages/auth/src/session.ts"] }, member.token);
+  expect(exact.excerpts.map(({ path }) => path)).toEqual(["packages/auth/src/session.ts"]);
   // The map never reads outside the project's permitted directories.
   expect((await request(path + "/preview", { ...selection, prompt, projects: ["."] })).status).toBe(403);
   expect((await request(path + "/preview", { ...selection, prompt, projects: ["../elsewhere"] })).status).toBe(400);

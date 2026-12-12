@@ -151,8 +151,11 @@ export function normaliseFolders(folders: readonly string[]): string[] {
   if (!folders.length) throw new PathRefusedError("folder", "Choose at least one folder the agent can use.", "");
   const result = new Set<string>();
   for (const folder of folders) {
-    const value = folder.trim().replaceAll("\\", "/").replace(/^\.\/+/u, "").replace(/\/+$/u, "") || ".";
-    if (value !== "." && (value.startsWith("/") || /^[a-z]:/iu.test(value) || value.split("/").some((part) => part === "" || part === "." || part === "..")))
+    const path = folder.trim().replaceAll("\\", "/");
+    if (!path || path.startsWith("/"))
+      throw new PathRefusedError("folder", "Choose a folder inside the project, or enter . for the whole project.", folder);
+    const value = path.replace(/^\.\/+/u, "").replace(/\/+$/u, "") || ".";
+    if (value !== "." && (/^[a-z]:/iu.test(value) || value.split("/").some((part) => part === "" || part === "." || part === "..")))
       throw new PathRefusedError("folder", `The folder ${folder} must be a path inside the project, such as src or packages/web.`, folder);
     result.add(value);
   }

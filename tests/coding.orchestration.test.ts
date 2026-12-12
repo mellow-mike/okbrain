@@ -145,6 +145,19 @@ test("the harness reports overlapping and out-of-scope proposals without a model
   ])).toEqual({ conflicts: ["packages/shared/y.ts"], outOfScope: [{ order: "w1", path: "packages/shared/y.ts" }, { order: "w2", path: "packages/shared/y.ts" }] });
 });
 
+test("review finds paths with spaces and ignores apparent file headers inside a hunk", () => {
+  const path = "packages/shared/a file.ts";
+  const report = [
+    "---", "A comment", "--- a/" + path + "\t", "+++ b/" + path + "\t", "@@ -1 +1 @@",
+    "--- a/not-a-file", "+++ b/not-a-file", "--- a/removed.ts", "+++ /dev/null", "",
+  ].join("\r\n");
+  expect(changedPaths(report)).toEqual([path, "removed.ts"]);
+  expect(reconcile([
+    { id: "w1", scope: ".", report },
+    { id: "w2", scope: "other", report: "--- /dev/null\n+++ b/" + path + "\n" },
+  ])).toEqual({ conflicts: [path], outOfScope: [{ order: "w2", path }] });
+});
+
 test("a deferred excerpt is saved whole and leaves this computer as a pointer", () => {
   const saved = JSON.stringify({ task: "t", excerpts: [{ path: "a.ts", startLine: 1, endLine: 2, content: "sent" }, { path: "b.ts", startLine: 5, endLine: 9, content: "held back", deferred: true }],
     repositoryContext: { id: "x" }, approvedSourceLookup: true });
@@ -418,6 +431,7 @@ test("the routed model owns its context budget and the full truncated-provider a
   expect(combining.every(({ report, excerpted }) => report.length === 6000 && excerpted)).toBe(true);
   expect(receipt.orchestration?.orders.map(({ report, stopReason }) => [report, stopReason])).toEqual([[report, "length"], [report, "length"]]);
   expect(receipt.orchestration?.conflicts).toEqual([path]);
+  expect(receipt).toMatchObject({ stopReason: "length" });
 });
 
 test("a routed request requires credentials for its calls, regardless of the session's provider", async () => {
