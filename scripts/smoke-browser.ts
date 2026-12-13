@@ -1720,6 +1720,26 @@ try {
   const localCsv = "year,cents\n2026,100\n2025,10\n2026,25\n";
   await mkdir(join(bundle, "data"), { recursive: true });
   await writeFile(join(bundle, "data", "revenue.csv"), localCsv);
+  // A suggested link goes into the draft. Only Save writes the note.
+  const watchedNote = await Bun.file(join(bundle, "external.md")).text();
+  const draftWrites: string[] = [];
+  const recordDraftWrite = (request: BrowserRequest) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/op/write_concept") draftWrites.push(request.url());
+  };
+  await page.route("**/api/op/link_suggest", (route) => route.fulfill({
+    json: { result: [{ id: "notes/suggested", title: "Suggested note", score: 0.5, reasons: ["shared tag"] }] },
+  }), { times: 1 });
+  await page.evaluate(() => { location.hash = "#edit/external"; });
+  await page.getByRole("heading", { name: "Edit note", exact: true }).waitFor();
+  page.on("request", recordDraftWrite);
+  await page.locator("#ed-suggest").click();
+  await page.locator("#ed-sugg").getByRole("button", { name: "Insert", exact: true }).click();
+  await page.locator("#ed-sugg").getByRole("button", { name: "inserted ✓", exact: true }).waitFor();
+  assert.match(await page.locator("#ed-body").inputValue(), /\[suggested\]\(\/notes\/suggested\.md\)/);
+  assert.equal(await page.locator("#ed-save").isEnabled(), true);
+  page.off("request", recordDraftWrite);
+  assert.deepEqual(draftWrites, []);
+  assert.equal(await Bun.file(join(bundle, "external.md")).text(), watchedNote);
   await page.evaluate(() => { location.hash = "#editor"; });
   await page.getByRole("heading", { name: "New note", exact: true }).waitFor();
   const noteEditor = page.locator("#edf");
@@ -2693,6 +2713,20 @@ try {
     // A replacement has old and new lines numbered 1. Only the selected side gets the editor.
     const comment = changes.locator(".work-line-comment textarea");
     await comment.fill("Explain why the terminology changed.");
+    // The thread keeps updating while a comment is typed. A redraw leaves the caret in the field.
+    projectFaux.setResponses([() => fauxAssistantMessage("Noted the review.")]);
+    const followUp = await fetch(new URL("api/coding/agent/message", server.url), {
+      method: "POST", headers: { "x-okb-token": server.token, "content-type": "application/json" },
+      body: JSON.stringify({
+        workspace: monoWorkspace, session: new URLSearchParams(page.url().split("?")[1]).get("agent"),
+        message: "Keep the notes file.", whenBusy: "followUp",
+      }),
+    });
+    assert.equal(followUp.status, 200);
+    await page.locator(".work-msg-body").getByText("Noted the review.", { exact: true }).waitFor();
+    assert.equal(await comment.evaluate((field) => document.activeElement === field), true);
+    await page.keyboard.type(" Thanks.");
+    assert.equal(await comment.inputValue(), "Explain why the terminology changed. Thanks.");
     await comment.press("Enter");
     assert.equal(await changes.locator(".work-line-comment").count(), 1);
     await changes.locator(".work-diff-file", { hasText: path }).getByRole("button", { name: "Discard", exact: true }).click();

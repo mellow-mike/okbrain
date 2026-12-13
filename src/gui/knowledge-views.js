@@ -116,8 +116,10 @@ async function renderLibrary(filters,seq){
  list.sort(((a,b)=>{
   if(sort==='title')return(a.title||a.id).localeCompare(b.title||b.id);
   if(sort==='type')return(a.type||'').localeCompare(b.type||'')||a.id.localeCompare(b.id);
-  if(!a.updated||!b.updated)return Number(!a.updated)-Number(!b.updated)||a.id.localeCompare(b.id);
-  return (Date.parse(a.updated)-Date.parse(b.updated))*(sort==='oldest'?1:-1)||a.id.localeCompare(b.id);
+  // Notes with a missing or unreadable date sort last in either direction.
+  var at=Date.parse(a.updated),bt=Date.parse(b.updated);
+  if(isNaN(at)||isNaN(bt))return isNaN(at)-isNaN(bt)||a.id.localeCompare(b.id);
+  return(at-bt)*(sort==='oldest'?1:-1)||a.id.localeCompare(b.id);
  }));
  countEl.textContent=(list.length===rows.length?'':list.length+' of ')+rows.length+(rows.length===1?' note':' notes');
  if(!list.length){

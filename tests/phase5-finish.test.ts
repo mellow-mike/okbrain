@@ -105,4 +105,17 @@ describe("Phase 5 interface regressions", () => {
     expect(swift).toContain("#h-composer .k-composer-input");
     expect(swift).toContain(".work-empty-wrap, #work-composer-shell");
   });
+
+  test("editor suggestions never submit, failed actions stay recoverable and review redraws keep the caret", () => {
+    const appJs = readGui("app.js");
+    const workJs = readGui("work.js");
+    const shellJs = readGui("shell.js");
+
+    // The suggestion list sits inside the editor form. An untyped button there saves the note.
+    expect(appJs).toContain(`'<button type="button" class="small" data-act="'+act+'">'`);
+    expect(appJs).toContain("delete excerpt.dataset.read;");
+    expect(appJs).toContain("if(document.activeElement===document.body&&editor.contains(focused))focused.focus();");
+    expect(workJs).toContain("field.focus({preventScroll:true});field.setSelectionRange(caret[0],caret[1]);");
+    expect(shellJs).toContain("onclick:()=>{void load(opened);}");
+  });
 });

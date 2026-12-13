@@ -208,7 +208,7 @@ try{
  el.innerHTML=ss.length
  ?ss.map((s=>{
   return'<div class="row suggestion" data-target="'+esc(s.id)+'">'+
-  '<button class="small" data-act="'+act+'">'+actLabel+'</button>'+
+  '<button type="button" class="small" data-act="'+act+'">'+actLabel+'</button>'+
   '<span>'+conceptLink(s.id,s.title)+
   ' <span class="muted">('+s.score.toFixed(2)+'; '+esc(s.reasons.join('; '))+')</span></span></div>';
   })).join('')
@@ -234,14 +234,19 @@ function wireCards(listEl,handle){
   const details=event.target;
   if(!details.matches('details.queue-preview')||!details.open||brain!==BRAIN)return;
   const excerpt=details.querySelector('pre');
-  if(excerpt.textContent)return;
+  if(excerpt.dataset.read)return;
+  excerpt.dataset.read='1';
   const card=details.closest('[data-id]');
   excerpt.textContent='Loading…';
   try{
    const note=await api('read_concept',{id:card.dataset.id,via:listEl.dataset.via,rank:Number(card.dataset.rank)});
    if(!card.isConnected||brain!==BRAIN)return;
    excerpt.textContent=note.body.trim()||note.frontmatter.description||'No body text.';
-  }catch(error){excerpt.textContent=error.message;}
+  }catch(error){
+   // Reopening the preview tries again.
+   excerpt.textContent=error.message;
+   delete excerpt.dataset.read;
+  }
  },true);
 listEl.addEventListener('click',(async e=>{
  var btn=e.target.closest('button[data-act]');
@@ -444,6 +449,8 @@ editor.addEventListener('submit',(async e=>{
  save.disabled=true;
  msgEl.className='';
  const controls=Array.from(editor.querySelectorAll('input:enabled,textarea:enabled,select:enabled,button:enabled'));
+ // Disabling a control drops its focus. Return it if the save fails.
+ const focused=document.activeElement;
  controls.forEach(control=>{control.disabled=true;});
  var val=n=>_id('ed-'+n).value.trim(),params={body:bodyEl.value,tags:val('tags'),status:val('status')};
  ['type','title','description'].forEach((n=>{if(val(n))params[n]=val(n);}));
@@ -470,7 +477,11 @@ editor.addEventListener('submit',(async e=>{
   const duplicate=!exists&&err.message.startsWith('concept exists:');
   msgEl.textContent=duplicate?'That ID is in use. Choose another ID or change the title.':err.message;
   if(duplicate&&!stale(seq))requestAnimationFrame(()=>editor.querySelector('#ed-id')?.focus());
- }finally{controls.forEach(control=>{control.disabled=false;});save.disabled=false;}
+ }finally{
+  controls.forEach(control=>{control.disabled=false;});
+  save.disabled=false;
+  if(document.activeElement===document.body&&editor.contains(focused))focused.focus();
+ }
 }));
 }
 async function renderGraph(focusId,seq){

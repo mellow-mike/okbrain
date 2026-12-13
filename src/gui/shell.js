@@ -165,7 +165,7 @@ function openBrainMenu(){
 }
 function setOffline(isOffline,onRetry){var bar=getEl('shell-offline');if(!bar)return;offlineRetryHandler=typeof onRetry==='function'?onRetry:null;bar.hidden=!isOffline;}
 function browseFolders(host,opts){
- var o=opts||{},alive=o.alive||(()=>host.isConnected);
+ var o=opts||{},alive=o.alive||(()=>host.isConnected),opened='';
  async function load(dirPath){
  const restore=host.contains(document.activeElement);
  host.innerHTML='<p class="muted">Loading folders…</p>';
@@ -175,6 +175,7 @@ function browseFolders(host,opts){
   if(!res.ok)throw new Error(payload.error||'Could not open that folder.');
   if(!alive()||!host.isConnected)return;
   var listing=payload.result;
+  opened=listing.path;
   if(o.onListing)o.onListing(listing);
   host.replaceChildren();
   var box=_el('div',{className:o.boxClass||'setup-browser'}),bar=_el('div',{className:o.barClass||'setup-browser-bar'});
@@ -209,7 +210,15 @@ function browseFolders(host,opts){
   box.appendChild(list);
   host.appendChild(box);
   if(restore)controls.querySelector('button')?.focus();
- }catch(err){if(!alive()||!host.isConnected)return;host.innerHTML='<p class="setup-feedback err">'+esc(err.message||'Could not open that folder.')+'</p>';}
+ }catch(err){
+  if(!alive()||!host.isConnected)return;
+  host.innerHTML='<p class="setup-feedback err">'+esc(err.message||'Could not open that folder.')+'</p>';
+  // A folder that cannot be listed must leave a way back to the last one that could.
+  if(!dirPath)return;
+  var back=_el('button',{type:'button',className:o.btnClass||'small',textContent:'Back',onclick:()=>{void load(opened);}});
+  host.appendChild(back);
+  if(restore)back.focus();
+ }
  }
  void load(o.startPath||'');
 }

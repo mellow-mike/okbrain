@@ -1388,6 +1388,9 @@ function buildInspectorHeader(){
 function renderInspectorBody(targetEl){
  var body=targetEl||_id('shell-pane-body');
  if(!body||!state.paneTab||state.moreView||(!targetEl&&!window.okbShell.pane.isOpen('work-inspector')))return;
+ // A redraw replaces every field. Keep the caret in the one being typed in.
+ var active=document.activeElement,keep=body.contains(active)&&['.work-line-comment textarea','[data-pr-title]','[data-pr-body]','[data-pr-commit]'].find(sel=>active.matches(sel));
+ var caret=keep&&[active.selectionStart,active.selectionEnd];
  body.replaceChildren();
  var stack=_el('div',{className:'work-pane-stack'});
  if(state.paneTab==='changes')renderChangesPane(stack);
@@ -1395,6 +1398,8 @@ function renderInspectorBody(targetEl){
  else if(state.paneTab==='commands')renderCommandsPane(stack);
  else if(state.paneTab==='context')renderContextPane(stack);
  body.appendChild(stack);
+ var field=keep&&body.querySelector(keep);
+ if(field){field.focus({preventScroll:true});field.setSelectionRange(caret[0],caret[1]);}
 }
 function confirmDiscard(proj,summary,path){
  var dlg=_el('dialog',{className:'work-dialog',_a:[['aria-label','Discard changes']]});

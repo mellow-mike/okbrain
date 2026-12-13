@@ -66,11 +66,11 @@ assets loaded on demand.
 
 | Resource | Before | After |
 | --- | ---: | ---: |
-| Home scripts | 282,929 | 212,383 |
+| Home scripts | 282,929 | 213,036 |
 | Home styles | 65,956 | 76,486 |
 | Home fonts | 48,256 | 88,660 |
-| **Home total** | **397,141** | **377,529** |
-| App JavaScript | 724,588 | 750,095 |
+| **Home total** | **397,141** | **378,182** |
+| App JavaScript | 724,588 | 751,275 |
 | App CSS and tokens | 85,865 | 101,694 |
 
 Loading Settings on demand offsets the extra styling and the local
