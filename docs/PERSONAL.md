@@ -14,12 +14,16 @@ the ID `notes/garden`. You can capture, search, map and review notes offline.
 
 1. [Install okbrain](../packaging/README.md). Open **okbrain.app**, or run
    `okb --bundle /path/to/brain serve --open` with an existing directory.
-   In **Setup**, create `~/okbrain` or open a folder. You can skip AI, GitHub
-   and [Work](CODING.md). The Mac app remembers your last folder and still
-   opens existing brains in Application Support.
-2. In **Knowledge → Home**, check the active brain above the sidebar.
-   Choose **Note**, enter a sentence and select **Save**. For a structured
-   note with your own ID and privacy setting, use **New note**.
+   In **Setup**, create `~/okbrain` or open a folder. On the AI step, select
+   **Finish setup and open Knowledge** to skip AI, GitHub and [Work](CODING.md).
+   The Mac app remembers your last folder and still opens existing brains
+   in Application Support.
+2. In **Knowledge → Home**, check the active brain above the text field.
+   Type a sentence and choose **Save note** or press `Cmd/Ctrl+Enter`.
+   This saves to Inbox. For a structured note, use **New note**. Set its ID,
+   privacy and **Sources and properties**. **Preview** shows the Markdown
+   locally. **Write** returns to the draft. An ID in use leaves the original
+   untouched, so you can choose another ID and save again.
    A first save in a writable app builds the local keyword and graph index
    from all notes in the folder. This index needs no provider.
 3. Press `/` outside a text field to search **Library**. Type part of the
@@ -29,8 +33,10 @@ the ID `notes/garden`. You can capture, search, map and review notes offline.
    YAML and body. **Edit** lets you clear **Resource (URI)** independently of
    the citations in **Sources**.
 
-Open the command palette with `Cmd/Ctrl+K` and keyboard shortcuts with
-`Cmd/Ctrl+/`. On macOS, the **File** menu offers **Open Brain Folder…**,
+Choose **Jump to…** or press `Cmd/Ctrl+K` for notes, commands and sessions.
+Type `#` followed by part of a tag to open a filtered Library. The palette
+loads up to 200 notes. Use Library to search the whole collection. Use
+`Cmd/Ctrl+/` to see shortcuts. On macOS, the **File** menu offers **Open Brain Folder…**,
 **Knowledge** (`⌘1`), **Work** (`⌘2`) and **Open in Browser** (`⌘B`).
 
 ### Try the CLI
@@ -56,13 +62,16 @@ use `okb init --template personal` or `okb init --template projects`. Add
 
 - **Library → List** works even without an index. Filter by type, source,
   privacy, change date or exact tag. A note's tag opens the filtered list.
-  Back restores the tag and type.
+  Use the arrow keys to move through results. After opening a result, Back
+  restores the search, filters, sort order and selected row in this tab.
 - **Search** lets you set a profile and result limit. Leave **Use configured
   semantic retrieval** off for local search. The CLI equivalent is
   `okb search 'garden plans' --keyword-only`. For an unindexed writable
   brain, choose **Build index and search**.
-- **Library → Graph** shows the whole network. For a question or a single
-  note, use **Focused map**. Choose source and date filters, opt into private
+- **Graph** shows the whole network. Filter by type or find a title, ID or
+  tag. Press Enter to inspect the first match or Down to choose from the list.
+  Choose **Results** to go back to your matches.
+- For a question or a single note, use **Focused map**. Choose source and date filters, opt into private
   drafts if needed and select **Build map** or **Build index and map**. Each
   row shows which note links to the other. Choose **Focus** to follow it.
 - In a note's **Links → Details**, set **Neighborhood depth** and select
@@ -192,7 +201,7 @@ keeps imported notes. Revoke remote grants with the service itself.
 
 ## Clip web pages and manage the reading inbox
 
-Paste a single URL into **Add** to switch **Save** to **Clip**. Under
+Paste a single URL into **Add** to switch **Save to inbox** to **Clip page**. Under
 **Options**, add a quote or tags, mark it read, or opt into AI tag
 suggestions. A clip creates a reference with the normalized URL and available
 title, byline and date. Another clip of the same URL appends quotes and notes
@@ -212,7 +221,7 @@ okb inbox
 - **Add → Pull RSS feeds** accepts a feed URL or pulls all saved feeds when
   blank. Set a per-feed limit and use **Manage saved feeds** to edit the
   device-wide list, one URL per line. `okb rss settings` lists saved feeds.
-- **More → Inbox** lists notes tagged `inbox`, newest first. Mark read
+- **Inbox** lists notes tagged `inbox`, newest first. Mark read
   (`okb inbox read <id>`) to remove the tag without changing the content date.
   Use `--read` when clipping to skip the inbox or `--quote` for a passage.
 - On an unread capture, select **File note**, enter an unused ID outside
@@ -235,8 +244,11 @@ sites through `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY`, use HTTPS URLs.
 
 ## Revisit notes with the review queue
 
-**Home** previews the queue. Open **More → Review** for reasons, queue size
-and snooze length. The local index ranks up to five notes by default. Ties
+**Home** shows the queue count. Open **Review** to see why a note is due.
+Use **Read Markdown** to read it in place before marking it reviewed or
+snoozing it. In **Queue settings** you can change the queue size and retrieval
+profile. If there is no local index, choose **Build index** or browse the
+notes directly. The queue ranks up to five notes by default. Ties
 favor older content, then concept ID. Deprecated and actively snoozed notes
 stay out. The default 30-day cooldown after review can be overridden by an
 overdue claim that has yet to be reviewed after its deadline.

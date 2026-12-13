@@ -32,7 +32,7 @@ function mount(container,isCurrent){
  var state=null,step=1;
  var draft={
  brainMode:'create',
- brainPath:'',
+ brainPaths:{create:'',open:''},
  showBrainPicker:false,
  aiMode:'key',
  aiProvider:'openai',
@@ -41,7 +41,7 @@ function mount(container,isCurrent){
  aiCheckOk:false,
  localServers:null,
  localProvider:'',
- planPollId:null,
+ project:null,
  githubToken:'',
  githubMessage:'',
  githubOk:false,
@@ -53,7 +53,6 @@ function mount(container,isCurrent){
  publicUrl:'',
  publicBranch:'main',
  localProjectPath:'',
- folderListing:null,
  };
  function alive(){return typeof isCurrent==='function'?isCurrent():container.isConnected;}
  function showFeedback(el,message,kind,retryFn){
@@ -73,8 +72,8 @@ function mount(container,isCurrent){
   if(!alive())return;
   state=payload.result;
   step=state.status==='in_progress'&&state.step>=1&&state.step<=5?state.step:1;
-  draft.brainPath=state.defaultBrainPath||'~/okbrain';
-  draft.brainMode=state.readonly?'open':'create';
+  draft.brainPaths.create=state.defaultBrainPath||'~/okbrain';
+  draft.brainPaths.open=state.brain.exists?state.brain.path:'';
   if(state.ai&&state.ai.provider&&PROVIDER_LABELS[state.ai.provider]&&
   ['openai','anthropic','gemini','openrouter'].indexOf(state.ai.provider)!==-1)draft.aiProvider=state.ai.provider;
   if(state.ai&&state.ai.source==='plan')draft.aiMode='plan';
@@ -94,151 +93,194 @@ function mount(container,isCurrent){
  }
  }
  async function refreshStateQuietly(){try{var payload=await reqJson('/api/setup');if(alive()&&payload&&payload.result)state=payload.result;}catch(_){}}
- function loadFolderBrowser(host,startPath,onSelect,kind){window.okbShell.browseFolders(host,{startPath,alive,onListing:listing=>{draft.folderListing=listing;},getSelected:()=>{return kind==='brain'?draft.brainPath:draft.localProjectPath;},onSelect,});}
- function headerHtml(){
- var dots='';
- for(var i=1;i<=5;i++){dots+='<span class="setup-dot'+(i<=step?' done':'')+'"></span>';}
- return'<header class="setup-header">'+
-  '<span class="setup-brand">okbrain setup</span>'+
-  '<span class="setup-progress" aria-label="Step '+step+' of 5">'+
-  '<span>'+step+' of 5</span><span class="setup-dots" aria-hidden="true">'+dots+'</span></span>'+
-  '</header>';
+ function loadFolderBrowser(host,startPath,onSelect,kind){
+  window.okbShell.browseFolders(host,{
+   startPath,alive,onSelect,drillOnNonGit:kind==='project',showBrainTag:kind==='brain',
+   getSelected:()=>kind==='brain'?draft.brainPaths[draft.brainMode]:draft.localProjectPath,
+  });
  }
- function footerHtml(showContinue){
+ function headerHtml(){
+ var labels=['Brain folder','AI model','GitHub','Coding project','Summary'];
+ return'<header class="setup-header">'+
+  '<div class="setup-brand">'+window.okbIcons.logo()+'okbrain<span>Setup</span></div>'+
+  '<ol class="setup-progress" aria-label="Setup steps">'+labels.map((label,i)=>
+  '<li'+(step===i+1?' aria-current="step"':'')+'><span>0'+(i+1)+'</span>'+label+'</li>'
+  ).join('')+'</ol>'+window.okbIcons.plates()+'</header>';
+ }
+ function footerHtml(){
  return'<footer class="setup-footer">'+
-  '<div class="setup-footer-left">'+
-  '<button type="button" id="setup-back"'+(step===1?' disabled':'')+'>Back</button>'+
-  '<button type="button" id="setup-skip">Skip</button>'+
-  '</div>'+
-  (showContinue?'<button type="button" id="setup-continue" class="primary">Continue</button>':'')+
+  (step>1?'<button type="button" id="setup-back">'+icon('arrow-left')+'Back</button>':'')+
+  (step<5?'<button type="button" id="setup-skip">Skip</button>'+
+  '<button type="button" id="setup-continue" class="primary">Continue'+icon('arrow-right')+'</button>':'')+
   '</footer>';
+ }
+ async function goTo(next){
+  if(!alive())return;
+  container.querySelector('.setup-form').disabled=true;
+  await saveStep(next);
+  if(!alive())return;
+  step=next;
+  render();
+ }
+ async function finish(hash){
+  container.querySelector('.setup-form').disabled=true;
+  await saveStep(5,'completed');
+  if(alive())location.hash=hash;
  }
  function render(){
  if(!alive()||!state)return;
  container.innerHTML='<div class="setup-page"><section class="setup-frame" aria-label="okbrain setup">'+
-  headerHtml()+'<div class="setup-body" id="setup-step-body"></div>'+footerHtml(step<5)+
-  '</section></div>';
+  headerHtml()+'<fieldset class="setup-form" aria-labelledby="setup-heading"><p class="setup-kicker">Step 0'+step+' / 05'+(step>1&&step<5?' · Optional':'')+'</p>'+
+  '<div class="setup-body" id="setup-step-body"></div>'+footerHtml()+'</fieldset></section></div>';
  var body=container.querySelector('#setup-step-body'),backBtn=container.querySelector('#setup-back'),skipBtn=container.querySelector('#setup-skip');
  var continueBtn=container.querySelector('#setup-continue');
- backBtn.addEventListener('click',(async()=>{if(step>1){step-=1;await saveStep(step,'in_progress');render();}}));
- skipBtn.addEventListener('click',(async()=>{if(step<5){step+=1;await saveStep(step,'in_progress');render();}else{await saveStep(5,'skipped');location.hash='#home';}}));
+ if(backBtn)backBtn.addEventListener('click',()=>goTo(step-1));
+ if(skipBtn)skipBtn.addEventListener('click',()=>goTo(step+1));
  if(step===1)renderStep1(body,continueBtn);
  else if(step===2)renderStep2(body,continueBtn);
  else if(step===3)renderStep3(body,continueBtn);
  else if(step===4)renderStep4(body,continueBtn);
  else renderStep5(body);
+ container.scrollTop=0;
+ var heading=body.querySelector('h2');
+ heading.id='setup-heading';
+ heading.tabIndex=-1;
+ heading.focus({preventScroll:true});
  }
  function renderStep1(body,continueBtn){
  var readonly=state.readonly,defaultDisplay=state.defaultBrainDisplay||'~/okbrain';
  body.innerHTML=
   '<h2>Where should your notes live?</h2>'+
   '<p class="setup-lead">A brain is a folder of Markdown files you can open in any editor.</p>'+
-  (readonly?'<p class="notice">This server is read-only. Open a brain folder you already have to switch.</p>':'')+
+  (readonly?'<p class="notice">This brain is read-only. Switch to a writable folder in <a href="#settings/brains">Brain folders</a> to change setup.</p>':'')+
   '<div class="setup-choices">'+
-  '<div class="setup-choice'+(draft.brainMode==='create'?' selected':'')+'">'+
+  '<div class="setup-choice">'+
   '<div class="setup-choice-head">'+
   '<label class="setup-radio"><input type="radio" name="brain-mode" value="create"'+
   (draft.brainMode==='create'?' checked':'')+(readonly?' disabled':'')+'>'+
-  '<span>Create a new brain in <code id="setup-create-path">'+esc(draft.brainPath===state.defaultBrainPath?defaultDisplay:draft.brainPath)+'</code></span></label>'+
-  '<button type="button" class="small" id="setup-brain-change"'+(readonly?' disabled':'')+'>Change…</button>'+
+  '<span>Create a new brain<code id="setup-create-path"></code></span></label>'+
+  '<button type="button" class="small" id="setup-brain-change" aria-controls="setup-brain-picker"'+(readonly?' disabled':'')+'>Change…</button>'+
   '</div></div>'+
-  '<div class="setup-choice'+(draft.brainMode==='open'?' selected':'')+'">'+
-  '<div class="setup-choice-head">'+
+  '<div class="setup-choice">'+
   '<label class="setup-radio"><input type="radio" name="brain-mode" value="open"'+
-  (draft.brainMode==='open'?' checked':'')+'>'+
-  '<span>Open a brain folder I already have…</span></label>'+
-  '</div></div></div>'+
+  (draft.brainMode==='open'?' checked':'')+(readonly?' disabled':'')+'>'+
+  '<span>Open an existing brain<small>Choose a folder on this computer.</small></span></label>'+
+  '</div></div>'+
   '<div id="setup-brain-picker" hidden>'+
   '<label class="field"><span>Brain folder path</span>'+
-  '<input id="setup-brain-path-input" type="text" value="'+esc(draft.brainPath)+'" placeholder="~/okbrain"></label>'+
+  '<input id="setup-brain-path-input" type="text" placeholder="~/okbrain"></label>'+
+  '<p class="setup-summary">Double-click a folder or press Right Arrow to see its contents.</p>'+
   '<div id="setup-brain-folders"></div></div>'+
   '<div id="setup-step1-status" class="setup-feedback" role="status"></div>';
  var picker=body.querySelector('#setup-brain-picker'),pathInput=body.querySelector('#setup-brain-path-input');
  var foldersHost=body.querySelector('#setup-brain-folders'),statusEl=body.querySelector('#setup-step1-status');
+ var changeBtn=body.querySelector('#setup-brain-change'),createLabel=body.querySelector('#setup-create-path');
+ function setPath(path,displayPath){
+  draft.brainPaths[draft.brainMode]=path;
+  if(draft.brainMode==='create')createLabel.textContent=displayPath||path;
+  showFeedback(statusEl,'');
+ }
  function updatePicker(){
-  var visible=draft.showBrainPicker||draft.brainMode==='open';
-  picker.hidden=!visible;
-  body.querySelectorAll('.setup-choice').forEach(((card,idx)=>{card.classList.toggle('selected',(idx===0&&draft.brainMode==='create')||(idx===1&&draft.brainMode==='open'));}));
-  if(visible&&!foldersHost.children.length){
-  loadFolderBrowser(foldersHost,'',((selectedPath,displayPath)=>{
-  draft.brainPath=selectedPath;
-  pathInput.value=selectedPath;
-  var createLabel=body.querySelector('#setup-create-path');
-  if(createLabel&&draft.brainMode==='create')createLabel.textContent=displayPath;
-  }),'brain');
+  picker.hidden=!draft.showBrainPicker&&draft.brainMode!=='open';
+  changeBtn.setAttribute('aria-expanded',String(!picker.hidden));
+  pathInput.value=draft.brainPaths[draft.brainMode];
+  createLabel.textContent=draft.brainPaths.create===state.defaultBrainPath?defaultDisplay:draft.brainPaths.create;
+  showFeedback(statusEl,'');
+  if(!picker.hidden&&!foldersHost.children.length){
+   loadFolderBrowser(foldersHost,'',(path,displayPath)=>{
+    pathInput.value=path;
+    setPath(path,displayPath);
+   },'brain');
   }
  }
- body.querySelectorAll('input[name="brain-mode"]').forEach((radio=>{radio.addEventListener('change',(()=>{draft.brainMode=radio.value;if(draft.brainMode==='open')draft.showBrainPicker=true;updatePicker();}));}));
- var changeBtn=body.querySelector('#setup-brain-change');
- if(changeBtn)changeBtn.addEventListener('click',(()=>{
-  draft.brainMode='create';
-  draft.showBrainPicker=!draft.showBrainPicker;
-  var createRadio=body.querySelector('input[value="create"]');
-  if(createRadio)createRadio.checked=true;
+ body.querySelectorAll('input[name="brain-mode"]').forEach(radio=>radio.addEventListener('change',()=>{
+  draft.brainMode=radio.value;
+  draft.showBrainPicker=false;
   updatePicker();
  }));
- pathInput.addEventListener('input',(()=>{draft.brainPath=pathInput.value.trim();var createLabel=body.querySelector('#setup-create-path');if(createLabel&&draft.brainMode==='create')createLabel.textContent=draft.brainPath||defaultDisplay;}));
+ changeBtn.addEventListener('click',()=>{
+  draft.brainMode='create';
+  draft.showBrainPicker=!draft.showBrainPicker;
+  body.querySelector('input[value="create"]').checked=true;
+  updatePicker();
+  if(!picker.hidden)pathInput.select();
+ });
+ pathInput.addEventListener('input',()=>setPath(pathInput.value.trim()));
  updatePicker();
  continueBtn.addEventListener('click',(async()=>{
-  if(readonly){step=2;render();return;}
-  continueBtn.disabled=true;
+  if(readonly){await goTo(2);return;}
+  var path=draft.brainPaths[draft.brainMode];
+  if(!path){
+   draft.showBrainPicker=draft.brainMode==='create';
+   updatePicker();
+   showFeedback(statusEl,'Enter a brain folder path.','err');
+   pathInput.focus();
+   return;
+  }
+  continueBtn.closest('fieldset').disabled=true;
   showFeedback(statusEl,'Checking…');
   try{
-  var configured=await reqJson('/api/setup',{action:'brain',mode:draft.brainMode,path:draft.brainPath||state.defaultBrainPath,});
+  var configured=await reqJson('/api/setup',{action:'brain',mode:draft.brainMode,path,});
   if(!alive())return;
   var mountName=configured&&configured.result&&configured.result.name;
   if(mountName&&typeof window.rememberBrain==='function')window.rememberBrain(mountName);
   if(typeof window.loadBrains==='function')await window.loadBrains().catch((()=>{}));
   if(typeof window.refreshStatus==='function')await window.refreshStatus().catch((()=>{}));
   await refreshStateQuietly();
-  step=2;
-  await saveStep(step,'in_progress');
-  render();
-  }catch(error){if(!alive())return;showFeedback(statusEl,error.message||'Could not configure this brain folder.','err');}finally{continueBtn.disabled=false;}
+  await goTo(2);
+  }catch(error){if(!alive())return;showFeedback(statusEl,error.message||'Could not configure this brain folder.','err');}finally{continueBtn.closest('fieldset').disabled=false;}
  }));
  }
  function renderStep2(body,continueBtn){
  var readonly=state.readonly;
  body.innerHTML=
   '<h2>How should okbrain reach an AI model?</h2>'+
-  '<p class="setup-lead">Notes and search work without one. Ask and Work need one.</p>'+
+  '<p class="setup-lead">Notes and search work offline. Ask supports all three options. Coding tasks require a provider API key.</p>'+
+  (state.brain.exists?'<div><button type="button" id="setup-finish">Finish setup and open Knowledge'+icon('arrow-right')+'</button></div>':'')+
   '<div class="setup-choices">'+
-  '<div class="setup-choice'+(draft.aiMode==='key'?' selected':'')+'">'+
-  '<label class="setup-radio"><input type="radio" name="ai-mode" value="key"'+(draft.aiMode==='key'?' checked':'')+'><span>Paste an API key</span></label>'+
+  '<div class="setup-choice">'+
+  '<label class="setup-radio"><input type="radio" name="ai-mode" value="key"'+(draft.aiMode==='key'?' checked':'')+'><span>Use a provider API key<small>'+
+  (readonly?'You can check keys in read-only mode.':'Continue saves the key on this computer.')+'</small></span></label>'+
   '<div class="setup-inline" id="setup-ai-key-fields">'+
   '<label class="field"><span>Provider</span><select id="setup-ai-provider">'+
   ['openai','anthropic','gemini','openrouter'].map((p=>{return'<option value="'+p+'"'+(draft.aiProvider===p?' selected':'')+'>'+esc(PROVIDER_LABELS[p])+'</option>';})).join('')+'</select></label>'+
   '<label class="field"><span>Key</span><input id="setup-ai-key" type="password" autocomplete="off" placeholder="Paste API key" value="'+esc(draft.aiKey)+'"></label>'+
   '<button type="button" id="setup-check-key">Check key</button>'+
   '</div><div id="setup-key-status" class="setup-feedback" role="status"></div></div>'+
-  '<div class="setup-choice'+(draft.aiMode==='plan'?' selected':'')+'">'+
+  '<div class="setup-choice">'+
   '<div class="setup-choice-head">'+
   '<label class="setup-radio"><input type="radio" name="ai-mode" value="plan"'+(draft.aiMode==='plan'?' checked':'')+'><span>Use my ChatGPT plan</span></label>'+
-  '<span class="muted">Sign in with your ChatGPT account</span></div>'+
-  '<div class="setup-inline" id="setup-ai-plan-fields">'+
   '<button type="button" id="setup-plan-connect"'+(readonly?' disabled':'')+'>'+
-  (state.ai.planConnected?'Connected as '+esc(state.ai.planAccount||'ChatGPT'):'Sign in with ChatGPT')+'</button>'+
+  (state.ai.planConnected?'Sign in again':'Sign in with ChatGPT')+'</button>'+
   '</div><div id="setup-plan-status" class="setup-feedback" role="status"></div></div>'+
-  '<div class="setup-choice'+(draft.aiMode==='local'?' selected':'')+'">'+
+  '<div class="setup-choice">'+
   '<div class="setup-choice-head">'+
   '<label class="setup-radio"><input type="radio" name="ai-mode" value="local"'+(draft.aiMode==='local'?' checked':'')+'><span>Use a local model</span></label>'+
-  '<button type="button" class="small" id="setup-probe-local">Look for a local server</button></div>'+
+  '<button type="button" id="setup-probe-local">Find local servers</button></div>'+
   '<div id="setup-local-list" class="setup-inline"></div>'+
   '<div id="setup-local-status" class="setup-feedback" role="status"></div></div>'+
-  '<div class="setup-choice'+(draft.aiMode==='skip'?' selected':'')+'">'+
-  '<label class="setup-radio"><input type="radio" name="ai-mode" value="skip"'+(draft.aiMode==='skip'?' checked':'')+'><span>Skip for now</span></label>'+
-  '</div></div>';
+  '</div>';
+ var finishBtn=body.querySelector('#setup-finish');
+ if(finishBtn)finishBtn.addEventListener('click',()=>finish('#home'));
  var providerSelect=body.querySelector('#setup-ai-provider'),keyInput=body.querySelector('#setup-ai-key'),checkBtn=body.querySelector('#setup-check-key');
  var keyStatus=body.querySelector('#setup-key-status'),planBtn=body.querySelector('#setup-plan-connect'),planStatus=body.querySelector('#setup-plan-status');
  var probeBtn=body.querySelector('#setup-probe-local'),localList=body.querySelector('#setup-local-list'),localStatus=body.querySelector('#setup-local-status');
  if(draft.aiCheckMessage)showFeedback(keyStatus,draft.aiCheckMessage,draft.aiCheckOk?'ok':'err');
  if(state.ai.planConnected)showFeedback(planStatus,'Connected as '+(state.ai.planAccount||'ChatGPT')+'.','ok');
- function syncAiChoice(){body.querySelectorAll('.setup-choice').forEach(((card,idx)=>{var modes=['key','plan','local','skip'];card.classList.toggle('selected',modes[idx]===draft.aiMode);}));}
+ function syncAiChoice(){
+  body.querySelector('#setup-ai-key-fields').hidden=keyStatus.hidden=draft.aiMode!=='key';
+  localList.hidden=localStatus.hidden=draft.aiMode!=='local';
+ }
+ syncAiChoice();
  body.querySelectorAll('input[name="ai-mode"]').forEach((radio=>{radio.addEventListener('change',(()=>{draft.aiMode=radio.value;syncAiChoice();}));}));
- providerSelect.addEventListener('change',(()=>{draft.aiProvider=providerSelect.value;draft.aiCheckMessage='';showFeedback(keyStatus,'');}));
- keyInput.addEventListener('input',(()=>{draft.aiKey=keyInput.value;}));
+ providerSelect.addEventListener('change',()=>{
+  draft.aiProvider=providerSelect.value;
+  showFeedback(keyStatus,draft.aiKey?'Key cleared for the new provider.':'');
+  keyInput.value=draft.aiKey=draft.aiCheckMessage='';
+ });
+ keyInput.addEventListener('input',()=>{draft.aiKey=keyInput.value;draft.aiCheckMessage='';showFeedback(keyStatus,'');});
  async function runKeyCheck(){
-  checkBtn.disabled=true;
+  checkBtn.disabled=providerSelect.disabled=keyInput.disabled=true;
   showFeedback(keyStatus,'Checking…');
   try{
   var res=await reqJson('/api/setup',{action:'check-key',provider:providerSelect.value,key:keyInput.value.trim(),});
@@ -247,7 +289,7 @@ function mount(container,isCurrent){
   draft.aiCheckOk=Boolean(outcome.ok);
   draft.aiCheckMessage=outcome.message;
   showFeedback(keyStatus,outcome.message,outcome.ok?'ok':'err',outcome.ok?null:runKeyCheck);
-  }catch(error){if(!alive())return;draft.aiCheckOk=false;draft.aiCheckMessage=error.message||'Could not check this key.';showFeedback(keyStatus,draft.aiCheckMessage,'err',runKeyCheck);}finally{checkBtn.disabled=false;}
+  }catch(error){if(!alive())return;draft.aiCheckOk=false;draft.aiCheckMessage=error.message||'Could not check this key.';showFeedback(keyStatus,draft.aiCheckMessage,'err',runKeyCheck);}finally{checkBtn.disabled=providerSelect.disabled=keyInput.disabled=false;}
  }
  checkBtn.addEventListener('click',runKeyCheck);
  planBtn.addEventListener('click',(async()=>{
@@ -282,7 +324,7 @@ function mount(container,isCurrent){
   if(outcome.state==='done'){
   await refreshStateQuietly();
   if(!alive()||step!==2||!planBtn.isConnected)return;
-  planBtn.textContent='Connected as '+(state.ai.planAccount||'ChatGPT');
+  planBtn.textContent='Sign in again';
   showFeedback(planStatus,'Connected to your ChatGPT plan.','ok');
   return;
   }
@@ -297,6 +339,7 @@ function mount(container,isCurrent){
  function renderLocalServers(){
   localList.replaceChildren();
   if(!draft.localServers)return;
+  if(!draft.localServers.some(srv=>srv.provider===draft.localProvider))draft.localProvider='';
   if(!draft.localServers.length){showFeedback(localStatus,'No local server responded on Ollama, LM Studio, or llama.cpp ports.');return;}
   showFeedback(localStatus,'Found '+draft.localServers.length+(draft.localServers.length===1?' local server.':' local servers.'),'ok');
   draft.localServers.forEach((srv=>{
@@ -320,7 +363,7 @@ function mount(container,isCurrent){
   try{var res=await reqJson('/api/setup',{action:'probe-local'});if(!alive())return;draft.localServers=res.result.servers||[];renderLocalServers();}catch(error){if(!alive())return;showFeedback(localStatus,error.message||'Could not check local servers.','err');}finally{probeBtn.disabled=false;}
  }));
  continueBtn.addEventListener('click',(async()=>{
-  continueBtn.disabled=true;
+  continueBtn.closest('fieldset').disabled=true;
   try{
   if(!readonly&&draft.aiMode==='key'&&keyInput.value.trim()){
   await reqJson('/api/provider-keys',{provider:providerSelect.value,key:keyInput.value.trim()});
@@ -329,40 +372,38 @@ function mount(container,isCurrent){
   }else if(!readonly&&draft.aiMode==='local'&&draft.localProvider)await reqJson('/api/op/init',{provider:draft.localProvider,'no-default-bundle':true});
   if(!alive())return;
   await refreshStateQuietly();
-  step=3;
-  await saveStep(step,'in_progress');
-  render();
-  }catch(error){if(!alive())return;showFeedback(keyStatus,error.message||'Could not save AI settings.','err');}finally{continueBtn.disabled=false;}
+  await goTo(3);
+  }catch(error){if(!alive())return;showFeedback(draft.aiMode==='local'?localStatus:keyStatus,error.message||'Could not save AI settings.','err');}finally{continueBtn.closest('fieldset').disabled=false;}
  }));
  }
  function renderStep3(body,continueBtn){
  var readonly=state.readonly;
  body.innerHTML=
-  '<h2>Connect GitHub (optional)</h2>'+
-  '<p class="setup-lead">okbrain lists your repositories and opens pull requests for you. The agent never receives the token.</p>'+
+  '<h2>Connect GitHub</h2>'+
+  '<p class="setup-lead">Use a fine-grained token to browse private repositories. You can skip this step for local folders or public URLs.</p>'+
   '<ol class="setup-steps-list">'+
   '<li><a class="link-button" href="'+GITHUB_TOKEN_URL+'" target="_blank" rel="noopener noreferrer">Open the GitHub token page</a></li>'+
-  '<li>Choose &ldquo;Only select repositories&rdquo;, then set:'+
+  '<li>Choose &ldquo;Only select repositories&rdquo; and set permissions for the actions you need.'+
   '<dl class="setup-perms">'+
-  '<dt>Contents</dt><dd>Read and write</dd>'+
-  '<dt>Pull requests</dt><dd>Read and write</dd>'+
+  '<dt>Contents</dt><dd>Read for checkout, write to push</dd>'+
+  '<dt>Pull requests</dt><dd>Read to browse, write to publish</dd>'+
   '<dt>Metadata</dt><dd>Read (GitHub adds it)</dd>'+
-  '<dt>Issues</dt><dd>Read (optional, for the issue list)</dd>'+
-  '<dt>Workflows</dt><dd>Read and write (only for .github/workflows)</dd>'+
+  '<dt>Issues</dt><dd>Read to list issues</dd>'+
+  '<dt>Workflows</dt><dd>Write to change workflow files</dd>'+
   '</dl></li>'+
   '<li><div class="row">'+
-  '<label class="field" style="flex:1"><span>Paste the token</span>'+
+  '<label class="field"><span>Paste the token</span>'+
   '<input id="setup-github-token" type="password" autocomplete="off" placeholder="github_pat_…" value="'+esc(draft.githubToken)+'"'+(readonly?' disabled':'')+'></label>'+
-  '<button type="button" id="setup-check-github"'+(readonly?' disabled':'')+'>Check token</button>'+
+  '<button type="button" id="setup-check-github"'+(readonly?' disabled':'')+'>Check and save</button>'+
   '</div><div id="setup-github-status" class="setup-feedback" role="status"></div></li>'+
-  '</ol>';
+  '</ol><p class="setup-summary">Both <strong>Check and save</strong> and <strong>Continue</strong> save the token on this computer. The agent never receives it.</p>';
  var tokenInput=body.querySelector('#setup-github-token'),checkBtn=body.querySelector('#setup-check-github'),statusEl=body.querySelector('#setup-github-status');
  if(draft.githubMessage)showFeedback(statusEl,draft.githubMessage,draft.githubOk?'ok':'err');
  tokenInput.addEventListener('input',(()=>{draft.githubToken=tokenInput.value;}));
  async function checkAndSaveToken(){
   var raw=tokenInput.value.trim();
   if(!raw){showFeedback(statusEl,'Paste a fine-grained GitHub personal access token.','err');return false;}
-  checkBtn.disabled=true;
+  checkBtn.closest('fieldset').disabled=true;
   showFeedback(statusEl,'Checking…');
   try{
   var res=await reqJson('/api/github-token',{action:'save',token:raw});
@@ -372,6 +413,8 @@ function mount(container,isCurrent){
   tokenInput.value='';
   draft.githubOk=true;
   draft.repos=info.repositories||null;
+  draft.selectedRepo=draft.repoQuery='';
+  draft.selectedBranch='main';
   draft.projectTab='github';
   draft.githubMessage='Signed in as @'+info.login+'. '+info.repositoryCount+
   (info.repositoryCount===1?' repository.':' repositories.');
@@ -384,30 +427,45 @@ function mount(container,isCurrent){
   draft.githubMessage=error.message||'Could not verify this GitHub token.';
   showFeedback(statusEl,draft.githubMessage,'err',checkAndSaveToken);
   return false;
-  }finally{checkBtn.disabled=readonly;}
+  }finally{checkBtn.closest('fieldset').disabled=false;}
  }
  checkBtn.addEventListener('click',(()=>{void checkAndSaveToken();}));
  continueBtn.addEventListener('click',(async()=>{
-  if(!readonly&&tokenInput.value.trim()){continueBtn.disabled=true;var ok=await checkAndSaveToken();continueBtn.disabled=false;if(!ok||!alive())return;}
-  step=4;
-  await saveStep(step,'in_progress');
-  render();
+  if(!readonly&&tokenInput.value.trim()&&!(await checkAndSaveToken()))return;
+  await goTo(4);
  }));
  }
  function renderStep4(body,continueBtn){
- var readonly=state.readonly;
+ if(state.readonly){
+  body.innerHTML='<h2>Coding projects</h2>'+
+   '<p class="setup-lead">This brain is read-only. You can open existing projects in Work. To add a project, switch to a writable folder in <a href="#settings/brains">Brain folders</a>.</p>';
+  continueBtn.addEventListener('click',()=>goTo(5));
+  return;
+ }
  body.innerHTML=
-  '<h2>Pick a first project (optional)</h2>'+
+  '<h2>Choose a coding project</h2>'+
+  '<p class="setup-lead">Work uses a Git repository separate from your notes.</p>'+
   '<div class="setup-tabs" role="tablist" aria-label="Project source">'+
-  '<button type="button" role="tab" data-tab="github" aria-selected="'+String(draft.projectTab==='github')+'">From GitHub</button>'+
-  '<button type="button" role="tab" data-tab="local" aria-selected="'+String(draft.projectTab==='local')+'">Local folder</button>'+
+  '<button type="button" role="tab" data-tab="github" id="setup-tab-github" aria-controls="setup-project-panel">From GitHub</button>'+
+  '<button type="button" role="tab" data-tab="local" id="setup-tab-local" aria-controls="setup-project-panel">Local folder</button>'+
   '</div>'+
-  '<div id="setup-project-panel"></div>'+
-  '<p class="muted"><span id="setup-checkout-hint">Continue makes a shallow checkout of the selected branch in private app data and adds it to Work. </span>'+
+  '<div id="setup-project-panel" role="tabpanel"></div>'+
+  '<p class="setup-summary"><span id="setup-checkout-hint">Continue makes a shallow checkout of the selected branch in private app data and adds it to Work. </span>'+
   'The agent asks for consent before its first task in this project.</p>'+
   '<div id="setup-step4-status" class="setup-feedback" role="status"></div>';
  var panel=body.querySelector('#setup-project-panel'),statusEl=body.querySelector('#setup-step4-status');
- body.querySelectorAll('[role="tab"]').forEach((tab=>{tab.addEventListener('click',(()=>{draft.projectTab=tab.dataset.tab;body.querySelectorAll('[role="tab"]').forEach((btn=>{btn.setAttribute('aria-selected',String(btn===tab));}));renderProjectTab();}));}));
+ panel.addEventListener('input',()=>showFeedback(statusEl,''));
+ var tabs=Array.from(body.querySelectorAll('[role="tab"]'));
+ tabs.forEach(tab=>{
+  tab.addEventListener('click',()=>{if(tab.dataset.tab!==draft.projectTab){draft.projectTab=tab.dataset.tab;renderProjectTab();}});
+  tab.addEventListener('keydown',ev=>{
+   if(ev.key!=='ArrowLeft'&&ev.key!=='ArrowRight')return;
+   ev.preventDefault();
+   var other=tabs.find(btn=>btn!==tab);
+   other.focus();
+   other.click();
+  });
+ });
  async function loadBranches(repoFullName,selectEl){
   try{
   var res=await reqJson('/api/github-token/branches?repo='+encodeURIComponent(repoFullName));
@@ -428,7 +486,7 @@ function mount(container,isCurrent){
   '<label class="field"><span>Branch</span>'+
   '<input id="setup-public-branch" type="text" value="'+esc(draft.publicBranch)+'" placeholder="main"></label>'+
   '</div>';
-  panel.querySelector('#setup-goto-github').addEventListener('click',(()=>{step=3;render();}));
+  panel.querySelector('#setup-goto-github').addEventListener('click',()=>goTo(3));
   panel.querySelector('#setup-public-url').addEventListener('input',(ev=>{draft.publicUrl=ev.target.value.trim();}));
   panel.querySelector('#setup-public-branch').addEventListener('input',(ev=>{draft.publicBranch=ev.target.value.trim()||'main';}));
   return;
@@ -471,13 +529,20 @@ function mount(container,isCurrent){
  function renderLocalTab(){
   panel.innerHTML=
   '<div id="setup-project-folders"></div>'+
-  '<p class="setup-summary" id="setup-project-selected">'+
+  '<p class="setup-summary" id="setup-project-selected" role="status">'+
   (draft.localProjectPath?'Selected '+esc(draft.localProjectPath):'Choose a local repository folder.')+'</p>';
   var host=panel.querySelector('#setup-project-folders'),selectedText=panel.querySelector('#setup-project-selected');
-  void loadFolderBrowser(host,draft.localProjectPath||'',((selectedPath,displayPath)=>{draft.localProjectPath=selectedPath;selectedText.textContent='Selected '+displayPath;}),'project');
+  void loadFolderBrowser(host,draft.localProjectPath||'',((selectedPath,displayPath)=>{draft.localProjectPath=selectedPath;selectedText.textContent='Selected '+displayPath;showFeedback(statusEl,'');}),'project');
  }
  function renderProjectTab(){
-  body.querySelector('#setup-checkout-hint').hidden = readonly || draft.projectTab !== 'github';
+  tabs.forEach(tab=>{
+   var active=tab.dataset.tab===draft.projectTab;
+   tab.tabIndex=active?0:-1;
+   tab.setAttribute('aria-selected',String(active));
+   if(active)panel.setAttribute('aria-labelledby',tab.id);
+  });
+  showFeedback(statusEl,'');
+  body.querySelector('#setup-checkout-hint').hidden=draft.projectTab!=='github';
   if (draft.projectTab === 'github') renderGitHubTab();
   else renderLocalTab();
  }
@@ -488,8 +553,11 @@ function mount(container,isCurrent){
   var hasSelection=draft.projectTab==='github'
   ? Boolean(repo || (urlInput && urlInput.value.trim()))
   :Boolean(draft.localProjectPath);
-  if(readonly||!hasSelection){step=5;await saveStep(step,'in_progress');render();return;}
-  continueBtn.disabled=true;
+  if(!hasSelection){
+   showFeedback(statusEl,'Choose a repository or select Skip to finish without adding one.','err');
+   return;
+  }
+  continueBtn.closest('fieldset').disabled=true;
   showFeedback(statusEl,draft.projectTab==='github'?'Cloning repository and adding project…':'Adding project…');
   try{
   var payload=draft.projectTab==='github'
@@ -502,37 +570,32 @@ function mount(container,isCurrent){
   approved: true,
   }
   :{action:'project',source:'local',workspace:draft.localProjectPath,};
-  await reqJson('/api/setup',payload);
+  var added=await reqJson('/api/setup',payload);
   if(!alive())return;
+  if(added.result&&added.result.id)draft.project=added.result;
   await refreshStateQuietly();
-  step=5;
-  await saveStep(step,'in_progress');
-  render();
-  }catch(error){if(!alive())return;showFeedback(statusEl,error.message||'Could not add this project.','err');}finally{continueBtn.disabled=false;}
+  await goTo(5);
+  }catch(error){if(!alive())return;showFeedback(statusEl,error.message||'Could not add this project.','err');}finally{continueBtn.closest('fieldset').disabled=false;}
  }));
  }
  function renderStep5(body){
- var brainName=state.brain.name||'your brain',projectTitle=state.project.first?state.project.first.title:'';
- var summaryParts=[
-  'Brain '+(state.brain.displayPath||'~/okbrain'),
-  'AI '+(state.ai.ready?(PROVIDER_LABELS[state.ai.provider]||state.ai.provider||'configured'):'not set'),
-  'GitHub '+(state.github.connected?'@'+(state.github.login||'connected'):'not connected'),
-  'Project '+(projectTitle||'none yet'),
+ var project=draft.project||state.project.first;
+ var rows=[
+  ['Brain folder',state.brain.displayPath],
+  ['AI model',state.ai.ready?(PROVIDER_LABELS[state.ai.provider]||state.ai.provider||'Configured'):'Not configured'],
+  ['GitHub',state.github.connected?'@'+(state.github.login||'connected'):'Not connected'],
+  ['Coding project',project?project.title:'None selected'],
  ];
  body.innerHTML=
   '<h2>You&rsquo;re ready</h2>'+
-  '<div class="setup-ready-cards">'+
-  '<section class="setup-ready-card"><h3>Save a note</h3>'+
-  '<p>Write a first note in '+esc(brainName)+'.</p>'+
-  '<div><button type="button" id="setup-done-note" class="primary">Save a note</button></div></section>'+
-  '<section class="setup-ready-card"><h3>Start a coding task</h3>'+
-  '<p>'+(projectTitle?'Ask the agent to change '+esc(projectTitle)+'.':'Open Work to add a project and start a coding task.')+'</p>'+
-  '<div><button type="button" id="setup-done-work">Start a coding task</button></div></section>'+
-  '</div>'+
-  '<p class="setup-summary">'+esc(summaryParts.join(' · '))+'</p>'+
-  '<p class="setup-summary">Change any of these in <a href="#settings/overview">Settings</a>. Run setup again from Settings → Overview.</p>';
- body.querySelector('#setup-done-note').addEventListener('click',(async()=>{await saveStep(5,'completed');location.hash='#home';}));
- body.querySelector('#setup-done-work').addEventListener('click',(async()=>{await saveStep(5,'completed');location.hash=state.project.first?'#coding/'+encodeURIComponent(state.project.first.id):'#coding';}));
+  '<p class="setup-lead">You can revisit these choices in <a href="#settings/overview">Settings</a>.</p>'+
+  '<dl class="setup-summary-list">'+rows.map(([label,value])=>'<dt>'+label+'</dt><dd>'+esc(value)+'</dd>').join('')+'</dl>'+
+  '<div class="row">'+
+  '<button type="button" id="setup-done-note" class="primary">'+(state.readonly?'Open Knowledge':icon('plus')+'Save a note')+'</button>'+
+  '<button type="button" id="setup-done-work">'+icon('terminal')+(state.readonly?'Open Work':'Start a coding task')+'</button>'+
+  '</div>';
+ body.querySelector('#setup-done-note').addEventListener('click',()=>finish('#home'));
+ body.querySelector('#setup-done-work').addEventListener('click',()=>finish(project?'#coding/'+encodeURIComponent(project.id):'#coding'));
  }
  void loadState();
 }

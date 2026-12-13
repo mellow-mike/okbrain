@@ -15,16 +15,20 @@
 <a class="skip-link" href="#view">Skip to content</a>
 
 <nav id="nav" class="shell-sidebar" aria-label="okbrain">
-  <div id="shell-switch-row" class="shell-sidebar-top">
-    <div class="workspace-switch" role="navigation" aria-label="Workspaces">
-      <a href="#home" data-workspace="knowledge">Knowledge</a>
-      <a href="#coding" data-workspace="work">Work</a>
-    </div>
+  <div class="shell-sidebar-top">
+    <span class="shell-brand"><span id="shell-logo"></span>okbrain</span>
     <button id="shell-collapse-sidebar" class="shell-icon-btn" type="button" aria-label="Collapse sidebar" title="Collapse sidebar" data-okb-icon="sidebar-collapse"></button>
+  </div>
+  <div id="shell-switch-row">
+    <div class="workspace-switch" role="navigation" aria-label="Workspaces">
+      <a href="#home" data-workspace="knowledge"><span data-okb-icon="library"></span>Knowledge</a>
+      <a href="#coding" data-workspace="work"><span data-okb-icon="terminal"></span>Work</a>
+    </div>
   </div>
 
   <div id="shell-brain-row" class="shell-brain-row">
     <button id="shell-brain-btn" class="shell-brain-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="shell-brain-menu">
+      <span data-okb-icon="folder"></span>
       <span id="nav-brain">Personal brain</span>
       <span data-okb-icon="chevron-down"></span>
     </button>
@@ -34,14 +38,18 @@
   <div id="shell-knowledge-nav" class="shell-nav-list">
     <a href="#edit" data-nav="edit" class="shell-new-action"><span data-okb-icon="plus"></span><span>New note</span></a>
     <a href="#home" data-nav="home"><span data-okb-icon="home"></span><span>Home</span></a>
-    <a href="#ask" data-nav="ask"><span data-okb-icon="ask"></span><span>Ask</span></a>
     <a href="#browse" data-nav="browse"><span data-okb-icon="library"></span><span>Library</span></a>
-    <a href="#add" data-nav="add"><span data-okb-icon="add"></span><span>Add</span></a>
+    <a href="#ask" data-nav="ask"><span data-okb-icon="ask"></span><span>Ask</span></a>
+    <a href="#add" data-nav="add" title="Add a source, file or link"><span data-okb-icon="add"></span><span>Add</span></a>
+    <div class="shell-settings-label">Organize</div>
+    <a href="#inbox" data-nav="inbox"><span data-okb-icon="inbox"></span>Inbox</a>
+    <a href="#review" data-nav="review"><span data-okb-icon="review"></span>Review</a>
+    <a href="#graph" data-nav="graph"><span data-okb-icon="graph"></span>Graph</a>
   </div>
 
   <section id="shell-knowledge-recent" class="shell-knowledge-recent" aria-label="Recent conversations" hidden>
     <div class="shell-recent-head">
-      <span class="shell-recent-label">Recent</span>
+      <span class="shell-recent-label">Conversations</span>
     </div>
     <div id="shell-recent-filter-wrap" class="shell-recent-filter" hidden>
       <input id="shell-recent-filter" type="search" placeholder="Filter conversations" aria-label="Filter conversations">
@@ -75,9 +83,12 @@
   <header class="shell-bar">
     <button id="shell-drawer-toggle" class="shell-bar-btn shell-bar-mobile-only" type="button" aria-label="Open navigation" aria-controls="nav" aria-expanded="false" data-okb-icon="menu"></button>
     <button id="shell-expand-sidebar" class="shell-bar-btn shell-bar-expand" type="button" aria-label="Expand sidebar" aria-controls="nav" aria-expanded="false" title="Expand sidebar" data-okb-icon="sidebar-expand"></button>
+    <span id="shell-crumb" hidden></span>
     <span id="shell-bar-title" class="shell-bar-title">okbrain</span>
-    <button id="shell-palette-btn" class="shell-bar-btn" type="button" aria-label="Command palette" title="Command palette (Cmd/Ctrl+K)" data-okb-icon="search"></button>
-    <button id="shell-pane-toggle" class="shell-bar-btn" type="button" aria-label="Keyboard shortcuts" aria-controls="right-pane" aria-expanded="false" title="Keyboard shortcuts (Cmd/Ctrl+/)" data-okb-icon="panel-right"></button>
+    <button id="shell-palette-btn" class="shell-bar-btn" type="button" aria-label="Command palette" title="Command palette (Cmd/Ctrl+K)">
+      <span data-okb-icon="search"></span><span>Jump to…</span><kbd id="shell-keys"></kbd>
+    </button>
+    <button id="shell-pane-toggle" class="shell-bar-btn" type="button" aria-label="Keyboard shortcuts" aria-controls="right-pane" aria-expanded="false" title="Keyboard shortcuts (Cmd/Ctrl+/)" data-okb-icon="keyboard"></button>
   </header>
   <div id="shell-offline" class="shell-offline" role="status" hidden>
     <span>Lost the connection to okbrain. Reconnecting…</span>
@@ -116,15 +127,16 @@
 
 <div id="shell-backdrop" class="shell-backdrop" hidden></div>
 
-<div id="shell-palette" class="shell-palette" hidden>
+<div id="shell-palette" class="shell-palette" role="dialog" aria-label="Quick navigation" aria-modal="true" hidden>
   <div class="shell-palette-head">
     <span data-okb-icon="search"></span>
-    <input id="shell-palette-input" type="text" role="combobox" aria-label="Command palette" aria-autocomplete="list" aria-expanded="false" aria-controls="shell-palette-list" placeholder="Type a command, route, session, or note...">
+    <input id="shell-palette-input" type="text" role="combobox" aria-label="Command palette" aria-autocomplete="list" aria-expanded="false" aria-controls="shell-palette-list" placeholder="Find a note, #tag, session or command…">
+    <button id="shell-palette-close" class="shell-icon-btn" type="button" aria-label="Close command palette" data-okb-icon="close"></button>
   </div>
   <div id="shell-palette-list" class="shell-palette-list" role="listbox" aria-label="Command palette results"></div>
   <div class="shell-palette-foot">
     <span id="shell-palette-status"></span>
-    <span>Esc to close</span>
+    <span>↑ ↓ Navigate · Enter Open · Esc Close</span>
   </div>
 </div>
 

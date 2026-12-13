@@ -64,7 +64,8 @@ async function renderManualContext(host,ctx){
  function draw(){
  if(!wrap.isConnected)return;
  wrap.innerHTML=
-  '<p class="muted" style="margin:0">For team tokens, MCP, the editor extension and quick sessions. You choose the source; nothing is sent before you approve the preview.</p>'+
+  '<strong>'+esc(project.title)+'</strong>'+
+  '<p class="muted">Review the exact context before sending. The project default is '+esc(project.provider)+' · '+esc(project.model)+'.</p>'+
   '<label class="work-field"><span>Source</span><select data-mc-source>'+
   '<option value="repository">Tracked repository excerpts</option>'+
   '<option value="atlas">Code map</option>'+
@@ -73,12 +74,13 @@ async function renderManualContext(host,ctx){
   '<option value="orchestrated">Orchestrated plan</option>'+
   '</select></label>'+
   '<label class="work-field"><span>Task</span><textarea rows="2" data-mc-prompt placeholder="Describe the review or change">'+esc(state.prompt)+'</textarea></label>'+
-  '<label class="work-field"><span>Search</span><input type="text" data-mc-query placeholder="Identifier, path or terms" value="'+esc(state.query)+'"></label>'+
+  (state.source==='files'
+   ?'<label class="work-field"><span>File paths, separated by commas</span><input type="text" data-mc-files value="'+esc(state.files)+'" placeholder="src/index.ts, README.md"></label>'
+   :'<label class="work-field"><span>Search</span><input type="text" data-mc-query placeholder="Identifier, path or terms" value="'+esc(state.query)+'"></label>')+
   '<details><summary>Scope and budget</summary><div class="work-pane-stack" style="margin-top:8px">'+
   '<label class="work-field"><span>Session name</span><input type="text" data-mc-session value="'+esc(state.session)+'"></label>'+
-  '<label class="work-field"><span>Folders (comma-separated)</span><input type="text" data-mc-scopes value="'+esc(state.scopes)+'"></label>'+
-  '<label class="work-field"><span>Explicit file paths (for Explicit files)</span><input type="text" data-mc-files value="'+esc(state.files)+'" placeholder="src/index.ts, README.md"></label>'+
-  '<label class="work-field"><span>'+(state.source==='orchestrated'?'Task input budget':'Token budget')+'</span><input type="number" min="1" max="16384" data-mc-budget value="'+state.tokenBudget+'"></label>'+
+  (state.source==='files'?'':'<label class="work-field"><span>Folders (comma-separated)</span><input type="text" data-mc-scopes value="'+esc(state.scopes)+'"></label>'+
+  '<label class="work-field"><span>'+(state.source==='orchestrated'?'Task input budget':'Token budget')+'</span><input type="number" min="1" max="16384" data-mc-budget value="'+state.tokenBudget+'"></label>')+
   (state.source==='orchestrated'?'<label class="work-field"><span>Workers</span><select data-mc-workers><option value="auto">Decide from the task</option>'+
   '<option>1</option><option>2</option><option>3</option><option>4</option></select></label>':'')+
   '</div></details>'+
@@ -89,6 +91,7 @@ async function renderManualContext(host,ctx){
   state.source=e.target.value;
   invalidate();
   draw();
+  wrap.querySelector('[data-mc-source]').focus();
  }));
  var workers=wrap.querySelector('[data-mc-workers]');
  if(workers){
@@ -97,11 +100,11 @@ async function renderManualContext(host,ctx){
  }
  for(const input of wrap.querySelectorAll('input,textarea'))input.addEventListener('input',invalidate);
  wrap.querySelector('[data-mc-prompt]').addEventListener('input',(e=>{state.prompt=e.target.value;}));
- wrap.querySelector('[data-mc-query]').addEventListener('input',(e=>{state.query=e.target.value;}));
+ wrap.querySelector('[data-mc-query]')?.addEventListener('input',(e=>{state.query=e.target.value;}));
  wrap.querySelector('[data-mc-session]').addEventListener('input',(e=>{state.session=e.target.value.trim()||'manual';}));
- wrap.querySelector('[data-mc-scopes]').addEventListener('input',(e=>{state.scopes=e.target.value;}));
- wrap.querySelector('[data-mc-files]').addEventListener('input',(e=>{state.files=e.target.value;}));
- wrap.querySelector('[data-mc-budget]').addEventListener('input',(e=>{state.tokenBudget=e.target.value===''?4096:Number(e.target.value);}));
+ wrap.querySelector('[data-mc-scopes]')?.addEventListener('input',(e=>{state.scopes=e.target.value;}));
+ wrap.querySelector('[data-mc-files]')?.addEventListener('input',(e=>{state.files=e.target.value;}));
+ wrap.querySelector('[data-mc-budget]')?.addEventListener('input',(e=>{state.tokenBudget=e.target.value===''?4096:Number(e.target.value);}));
  wrap.querySelector('[data-mc-deferred]')?.addEventListener('change',(e=>{state.deferred=e.target.checked;}));
  var pHost=wrap.querySelector('[data-mc-presets]');
  if(!state.presets.length)pHost.innerHTML='<p class="muted" style="margin:0">No presets saved.</p>';else{

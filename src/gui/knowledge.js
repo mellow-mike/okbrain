@@ -146,16 +146,16 @@ function syncSidebar(routeName){
 }
 function librarySwitchHtml(active){
  return'<nav class="k-view-switch" aria-label="Library views">'+
- '<a href="#browse"'+(active==='browse'?' aria-current="page"':'')+'>List</a>'+
- '<a href="#graph"'+(active==='graph'?' aria-current="page"':'')+'>Graph</a>'+
- '<a href="#map"'+(active==='map'?' aria-current="page"':'')+'>Focused map</a>'+
+ '<a href="#browse"'+(active==='browse'?' aria-current="page"':'')+'>'+icon('list')+'List</a>'+
+ '<a href="#graph"'+(active==='graph'?' aria-current="page"':'')+'>'+icon('graph')+'Graph</a>'+
+ '<a href="#map"'+(active==='map'?' aria-current="page"':'')+'>'+icon('filter')+'Focused map</a>'+
  '</nav>';
 }
 function mountComposer(host,opts){
- var options=opts||{},readonly=Boolean(STATUS&&STATUS.readonly),mode=options.initialMode||(readonly?'ask':'ask');
+ var options=opts||{},readonly=Boolean(STATUS&&STATUS.readonly),mode=options.initialMode||'ask';
  if(readonly&&mode==='note')mode='ask';
  var askMode=options.planMode?'ask-plan':'ask',selectedPlanModel=options.planModel||'',selectedProfile=options.profile||'';
- var includePrivate=Boolean(options.includePrivate),ai=options.ai||aiCache.state||null,saving=false,streaming=false,inputRev=0,popoverCleanup=null;
+ var includePrivate=Boolean(options.includePrivate),ai=options.ai||(aiCache.brain===BRAIN?aiCache.state:null),saving=false,streaming=false,inputRev=0,popoverCleanup=null;
  var form=_el('form',{className:'k-composer'});
  form.dataset.mode=mode;
  form.innerHTML=
@@ -164,9 +164,10 @@ function mountComposer(host,opts){
  '<textarea class="k-composer-input" name="text" rows="2" maxlength="8000" required></textarea>'+
  '<div class="k-composer-bar">'+
   '<div class="k-mode-switch" role="group" aria-label="Composer mode">'+
-  '<button type="button" data-k-mode="ask">Ask</button>'+
-  '<button type="button" data-k-mode="note">Note</button>'+
+  '<button type="button" data-k-mode="note">'+icon('edit')+'Note</button>'+
+  '<button type="button" data-k-mode="ask">'+icon('ask')+'Ask</button>'+
   '</div>'+
+  '<span class="k-note-hint">'+icon('inbox')+'Saves to Inbox</span>'+
   '<div class="k-composer-meta">'+
   '<div class="k-menu-anchor">'+
   '<button type="button" class="k-meta-btn" data-k-model-btn aria-haspopup="menu" aria-expanded="false"></button>'+
@@ -203,7 +204,23 @@ function mountComposer(host,opts){
  profileSel.value=selectedProfile;
  privateChk.checked=includePrivate;
  function closePopovers(){modelMenu.hidden=true;modelBtn.setAttribute('aria-expanded','false');optsMenu.hidden=true;optsBtn.setAttribute('aria-expanded','false');}
- function onDocClick(ev){if(!form.isConnected){document.removeEventListener('click',onDocClick);return;}if(!form.contains(ev.target))closePopovers();}
+ function place(menu,button){
+  if(menu.hidden)return;
+  const rect=button.getBoundingClientRect();
+  const roomBelow=innerHeight-rect.bottom;
+  const above=rect.top>roomBelow;
+  menu.style.maxHeight=Math.max(80,(above?rect.top:roomBelow)-18)+'px';
+  menu.style.top=above?'auto':'calc(100% + 4px)';
+  menu.style.bottom=above?'calc(100% + 4px)':'auto';
+  menu.style.left=Math.max(8-rect.left,Math.min(0,innerWidth-rect.left-menu.offsetWidth-8))+'px';
+ }
+ form.addEventListener('keydown',ev=>{
+  if(ev.key!=='Escape'||(modelMenu.hidden&&optsMenu.hidden))return;
+  ev.preventDefault();
+  (modelMenu.hidden?optsBtn:modelBtn).focus();
+  closePopovers();
+ });
+ function onDocClick(ev){if(!form.isConnected){document.removeEventListener('click',onDocClick);return;}if(!modelMenu.contains(ev.target)&&!optsMenu.contains(ev.target))closePopovers();}
  document.addEventListener('click',onDocClick);
  function paintBanner(){
  bannerEl.hidden=true;
@@ -227,7 +244,7 @@ function mountComposer(host,opts){
  if(mode==='note'){
   input.placeholder=options.notePlaceholder||'Write a note';
   input.setAttribute('aria-label','Write a note');
-  submitBtn.innerHTML='<span>Save</span>';
+  submitBtn.innerHTML='<span>Save note</span><kbd>'+(/Mac|iPhone|iPad/.test(navigator.platform)?'⌘':'Ctrl')+' ↵</kbd>';
   submitBtn.setAttribute('aria-label','Save note');
   submitBtn.classList.remove('k-send-icon');
   submitBtn.disabled=saving||readonly;
@@ -304,13 +321,13 @@ function mountComposer(host,opts){
  paintMode();
  input.focus();
  }));
- modelBtn.addEventListener('click',(ev=>{ev.stopPropagation();var opening=modelMenu.hidden;closePopovers();if(opening){modelMenu.hidden=false;modelBtn.setAttribute('aria-expanded','true');void populateModelMenu();}}));
- optsBtn.addEventListener('click',(ev=>{ev.stopPropagation();var opening=optsMenu.hidden;closePopovers();if(opening){optsMenu.hidden=false;optsBtn.setAttribute('aria-expanded','true');}}));
+ modelBtn.addEventListener('click',(ev=>{ev.stopPropagation();var opening=modelMenu.hidden;closePopovers();if(opening){modelMenu.hidden=false;modelBtn.setAttribute('aria-expanded','true');place(modelMenu,modelBtn);void populateModelMenu().then(()=>place(modelMenu,modelBtn));}}));
+ optsBtn.addEventListener('click',(ev=>{ev.stopPropagation();var opening=optsMenu.hidden;closePopovers();if(opening){optsMenu.hidden=false;optsBtn.setAttribute('aria-expanded','true');place(optsMenu,optsBtn);}}));
  profileSel.addEventListener('change',(()=>{selectedProfile=profileSel.value;}));
  privateChk.addEventListener('change',(()=>{includePrivate=privateChk.checked;}));
  stopBtn.addEventListener('click',(()=>{if(typeof options.onStop==='function')options.onStop();}));
  input.addEventListener('keydown',(ev=>{
- if(ev.key==='Escape'){if(!modelMenu.hidden||!optsMenu.hidden){ev.preventDefault();closePopovers();}return;}
+ if(ev.isComposing)return;
  if(ev.key==='Enter'){if((ev.metaKey||ev.ctrlKey)||(mode==='ask'&&!ev.shiftKey&&!ev.altKey)){ev.preventDefault();form.requestSubmit();}}
  }));
  form.addEventListener('submit',(async ev=>{
@@ -324,9 +341,10 @@ function mountComposer(host,opts){
   submitBtn.disabled=true;
   statusEl.textContent='Saving note…';
   try{
+  const savedRevision=inputRev;
   var saved=await api('capture',{text});
   if(!form.isConnected)return;
-  input.value='';
+  if(savedRevision===inputRev)input.value='';
   await refreshStatus(true);
   if(!form.isConnected)return;
   statusEl.innerHTML='<span>Note saved.</span> '+
@@ -360,171 +378,118 @@ function mountComposer(host,opts){
  destroy:()=>{if(popoverCleanup)popoverCleanup();document.removeEventListener('click',onDocClick);},
  };
 }
-async function renderHome(_arg,seq,justSaved){
- var brain=BRAIN,name=STATUS?(STATUS.brain||basename(STATUS.bundle)):'Personal brain',readonly=Boolean(STATUS&&STATUS.readonly);
- view.innerHTML=
- '<div class="k-page k-home">'+
-  '<header class="k-page-head"><h2>'+esc(name)+'</h2></header>'+
-  '<div id="h-health"></div>'+
-  '<div id="h-body"><p class="muted" role="status">Loading…</p></div>'+
- '</div>';
- var healthEl=_id('h-health'),bodyEl=_id('h-body');
- function paintHealth(){
- var notices=[];
- if(readonly)notices.push(readonlyNoticeHtml());
- if(STATUS&&STATUS.cacheError){notices.push('<div class="k-banner k-banner-warn" role="alert"><span>'+esc(STATUS.cacheError)+'</span>'+'<a class="link-button small" href="#settings/search">Open Search and cache</a></div>');}
- healthEl.innerHTML=notices.join('');
- }
- paintHealth();
- var rows,ai;
- try{var results=await Promise.all([api('list_concepts',{detail:true}),getAiStatus(false)]);rows=results[0];ai=results[1];}catch(err){
- if(stale(seq)||brain!==BRAIN)return;
- bodyEl.innerHTML='<div class="k-state-box" role="alert"><p>'+esc(err.message||'Could not load notes.')+'</p>'+
-  '<button type="button" id="h-retry">Try again</button></div>';
- var retry=_id('h-retry');
- if(retry)retry.addEventListener('click',(()=>{void renderHome(_arg,seq);}));
- return;
- }
- if(stale(seq)||brain!==BRAIN)return;
- setTypes(rows.map((r=>r.type)));
- if(rows.length===0){
- bodyEl.innerHTML=
-  '<p class="k-lead">Your brain is empty. Write a first note, or bring in notes you already have.</p>'+
-  '<div id="h-composer"></div>'+
-  '<div class="k-cards-2">'+
-  '<section class="k-card">'+
-  '<h3>Import notes</h3>'+
-  '<p class="muted">ChatGPT, Claude, Notion, Markdown or bookmarks.</p>'+
-  '<a class="link-button" href="#sources">Import</a>'+
-  '</section>'+
-  '<section class="k-card">'+
-  '<h3>Open another brain</h3>'+
-  '<p class="muted">Use a folder you already have.</p>'+
-  '<a class="link-button" href="#settings/brains">Open folder</a>'+
-  '</section>'+
-  '</div>'+
-  (readonly?'':'<details class="k-starter-disclosure"><summary>Start with a template</summary><div id="h-starter"></div></details>');
- mountComposer(_id('h-composer'),{initialMode:readonly?'ask':'note',ai,notePlaceholder:'Write a note',onNoteSaved:saved=>{if(!stale(seq)&&brain===BRAIN)void renderHome(_arg,seq,saved);},});
- var starterDetails=bodyEl.querySelector('.k-starter-disclosure');
- if(starterDetails){
-  starterDetails.addEventListener('toggle',(()=>{var host=_id('h-starter');if(starterDetails.open&&host&&!host.hasChildNodes()&&typeof mountBrainStarter==='function'){host.hidden=false;void mountBrainStarter(host,seq);}}));
- }
- return;
- }
- bodyEl.innerHTML=
- '<div class="k-cards-2">'+
-  '<section class="k-card" id="h-review-card">'+
-  '<h3>Review</h3>'+
-  '<p class="muted" id="h-review-text">Loading…</p>'+
-  '<div class="k-card-actions" id="h-review-act"><a class="link-button" href="#review">Start review</a></div>'+
-  '</section>'+
-  '<section class="k-card" id="h-inbox-card">'+
-  '<h3>Inbox</h3>'+
-  '<p class="muted" id="h-inbox-text">Loading…</p>'+
-  '<div class="k-card-actions" id="h-inbox-act"><a class="link-button" href="#inbox">Open inbox</a></div>'+
-  '</section>'+
- '</div>'+
- '<section class="k-section" aria-labelledby="h-recent-heading">'+
-  '<div class="k-section-head"><h3 id="h-recent-heading">Recently changed</h3>'+
-  (rows.length>8?'<a class="k-subtle-link" href="#browse">View all</a>':'')+'</div>'+
-  '<div id="h-recent" data-via="browse"></div>'+
- '</section>'+
- '<div id="h-composer" class="k-home-composer"></div>';
- function drawRecent(list){
- var el=_id('h-recent');
- if(!el)return;
- var sorted=list.slice().sort(((a,b)=>{return(b.updated||'')<(a.updated||'')?-1:(b.updated||'')>(a.updated||'')?1:a.id.localeCompare(b.id);})).slice(0,8);
- el.innerHTML='<ul class="k-recent-list">'+sorted.map(((r,idx)=>{
-  var when=r.updated?'edited '+relativeTime(r.updated):'';
-  return'<li data-rank="'+(idx+1)+'">'+
-  '<a class="k-recent-row" href="'+conceptHref(r.id)+'">'+
-  '<span class="k-recent-title">'+esc(r.title||r.id)+'</span>'+
-  '<span class="k-recent-meta">'+esc(when)+'</span>'+
-  '</a></li>';
- })).join('')+'</ul>';
- }
- drawRecent(rows);
- async function loadReviewCard(){
- var txt=_id('h-review-text'),act=_id('h-review-act');
- if(!txt||!act)return;
- if(STATUS&&!STATUS.hasIndex){
-  txt.textContent=readonly
-  ?'This read-only brain has no local search index.'
-  :'Review updates after your next saved note or index build.';
-  act.innerHTML=readonly
-  ?'<a class="link-button" href="#browse">Browse notes</a>'
-  :'<a class="link-button" href="#settings/search">Search and cache</a>';
-  return;
- }
- txt.textContent='Loading…';
- try{
-  var q=await api('review_queue',{});
-  if(stale(seq)||brain!==BRAIN)return;
-  txt.textContent=q.length===0
-  ?'Everything is up to date.'
-  :q.length===1
-  ?'1 note is worth another look.'
-  :q.length+' notes are worth another look.';
-  act.innerHTML='<a class="link-button" href="#review">Start review</a>';
- }catch(err){
-  if(stale(seq)||brain!==BRAIN)return;
-  txt.textContent=err.message||'Could not load review queue.';
-  act.innerHTML='<button type="button" data-retry-review>Try again</button>';
-  act.querySelector('[data-retry-review]').addEventListener('click',loadReviewCard);
- }
- }
- async function loadInboxCard(){
- var txt=_id('h-inbox-text'),act=_id('h-inbox-act');
- if(!txt||!act)return;
- if(STATUS&&!STATUS.hasIndex){
-  var localInbox=rows.filter((r=>{return(r.tags||[]).indexOf('inbox')>=0;}));
-  txt.textContent=localInbox.length===0
-  ?'Inbox is empty.'
-  :localInbox.length===1
-  ?'1 item to file.'
-  :localInbox.length+' clips to file.';
-  act.innerHTML='<a class="link-button" href="#inbox">Open inbox</a>';
-  return;
- }
- txt.textContent='Loading…';
- try{
-  var items=await api('inbox_list',{});
-  if(stale(seq)||brain!==BRAIN)return;
-  txt.textContent=items.length===0
-  ?'Inbox is empty.'
-  :items.length===1
-  ?'1 item to file.'
-  :items.length+' clips to file.';
-  act.innerHTML='<a class="link-button" href="#inbox">Open inbox</a>';
- }catch(err){
-  if(stale(seq)||brain!==BRAIN)return;
-  txt.textContent=err.message||'Could not load inbox.';
-  act.innerHTML='<button type="button" data-retry-inbox>Try again</button>';
-  act.querySelector('[data-retry-inbox]').addEventListener('click',loadInboxCard);
- }
- }
- var homeComposer=mountComposer(_id('h-composer'),{
- initialMode:'ask',
- ai,
- askPlaceholder:'Ask your brain, or write a note',
- notePlaceholder:'Write a note',
- onNoteSaved:()=>{
-  if(stale(seq)||brain!==BRAIN)return;
-  void api('list_concepts',{detail:true}).then((updated=>{if(!stale(seq)&&brain===BRAIN)drawRecent(updated);})).catch((()=>{}));
-  void loadInboxCard();
-  void loadReviewCard();
-  var openLink=homeComposer.statusEl.querySelector('a');
-  if(openLink&&openLink.isConnected)openLink.focus();
- },
+// A folded contour drawing for the notebook header. Decorative, never data.
+function contours(){
+ const curves=Array.from({length:19},(_,i)=>{
+  const a=i*2,b=18-i;
+  return '<path d="M'+a+' '+(61+i)+' C63 '+(62+i)+' 65 '+(20+a)+' 116 '+(39+i)+
+   ' S178 '+(11+3*i)+' 217 '+(11+3*i)+' S262 '+(53+i)+' '+(328-b*2)+' '+(55+i)+'"/>';
  });
- if(justSaved&&justSaved.id){
- homeComposer.statusEl.innerHTML='<span>Note saved.</span> '+
-  conceptLink(justSaved.id,'Open saved note')+' · <a href="#inbox">Open inbox</a>';
- var savedLink=homeComposer.statusEl.querySelector('a');
- if(savedLink)savedLink.focus();
+ return '<svg class="k-contours" viewBox="0 0 330 90" aria-hidden="true" fill="none">'+
+  '<circle cx="145" cy="27" r="11" fill="var(--accent)"/>'+
+  '<g stroke="currentColor" stroke-width=".8">'+curves.join('')+'</g>'+
+  '<path stroke="var(--accent)" d="M22 31h9m-4.5-4.5v9M272 12h9m-4.5-4.5v9"/></svg>';
+}
+async function renderHome(_arg,seq){
+ const brain=BRAIN,readonly=Boolean(STATUS?.readonly);
+ const current=()=>!stale(seq)&&brain===BRAIN;
+ const name=STATUS?.brain||basename(STATUS?.bundle)||'Personal brain';
+ const date=new Date().toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric'});
+ view.innerHTML='<div class="k-page k-home">'+
+  '<header class="k-page-head"><div><div class="k-date">'+esc(date)+'</div><h2>'+esc(name)+'</h2></div>'+contours()+'</header>'+
+  (readonly?readonlyNoticeHtml():'')+
+  (STATUS?.cacheError?'<div class="k-banner" role="alert"><span>'+esc(STATUS.cacheError)+'</span><a class="link-button small" href="#settings/search">Search and cache</a></div>':'')+
+  '<div id="h-composer"></div><div id="h-body"><p class="muted" role="status">Loading notes…</p></div></div>';
+ const body=_id('h-body');
+ let revision=0;
+ const composer=mountComposer(_id('h-composer'),{
+  initialMode:readonly?'ask':'note',notePlaceholder:'Write a quick note…',
+  askPlaceholder:'Ask a question about your notes…',
+  onNoteSaved(){
+   if(!current())return;
+   if(!composer.input.value)composer.statusEl.querySelector('a')?.focus();
+   void refresh();
+  }
+ });
+ function empty(){
+  body.innerHTML='<section class="k-start"><h3>'+(readonly?'No notes in this folder':'Start your library')+'</h3>'+
+   (!readonly?'<a href="#sources">'+icon('add')+'<span>Import notes<small>Markdown, bookmarks, ChatGPT, Claude or Notion</small></span>'+icon('arrow-right')+'</a>':'')+
+   '<a href="#settings/brains">'+icon('folder')+'<span>Open another brain<small>Use an existing folder of notes</small></span>'+icon('arrow-right')+'</a>'+
+   (!readonly?'<details class="k-starter-disclosure"><summary>'+icon('library')+'Start with a template'+icon('chevron-down')+'</summary><div id="h-starter"></div></details>':'')+
+   '</section>';
+  const details=body.querySelector('details');
+  details?.addEventListener('toggle',()=>{
+   const host=details.querySelector('#h-starter');
+   if(details.open&&!host.hasChildNodes())void mountBrainStarter(host,seq);
+  });
  }
- void loadReviewCard();
- void loadInboxCard();
+ function recentRow(row,index){
+  const title=row.title||row.id;
+  const glyph=row.private?'lock':row.source?'link':row.type==='project'?'folder':'note';
+  return '<li data-rank="'+(index+1)+'"><a class="k-recent-row" href="'+conceptHref(row.id)+'">'+icon(glyph)+
+   '<span class="k-recent-title">'+esc(title)+
+   (row.private?'<span class="sr-only"> (private)</span>':'')+
+   (row.description&&row.description!==title?'<small>'+esc(row.description)+'</small>':'')+'</span>'+
+   '<span class="k-recent-meta" title="'+esc(row.updated)+'">'+esc(relativeTime(row.updated))+'</span></a></li>';
+ }
+ function topTags(rows){
+  const totals=new Map();
+  for(const row of rows){
+   for(const tag of new Set(row.tags))totals.set(tag,(totals.get(tag)||0)+1);
+  }
+  if(!totals.size)return '';
+  const tags=[...totals].sort(([a,x],[b,y])=>y-x||a.localeCompare(b)).slice(0,6);
+  return '<section class="k-top-tags"><h3>Frequent tags</h3>'+tags.map(([tag,n])=>
+   '<a href="'+esc(browseHref('',tag))+'"><span>'+esc(tagLabel(tag))+'</span><small>'+n+'</small></a>'
+  ).join('')+'</section>';
+ }
+ async function queue(el,kind,title,rows){
+  function show(href,description){
+   el.innerHTML='<a href="'+esc(href)+'">'+icon(kind)+'<span>'+title+'<small>'+esc(description)+'</small></span>'+icon('arrow-right')+'</a>';
+  }
+  if(!STATUS?.hasIndex){
+   if(kind==='inbox'){
+    const n=rows.filter(row=>row.tags.includes('inbox')).length;
+    show(n?browseHref('','inbox'):readonly?'#browse':'#inbox',n?'Browse '+n+(n===1?' tagged note':' tagged notes'):'No items to file');
+   }else show(readonly?'#browse':'#review',readonly?'Browse notes without an index':'Build an index to start');
+   return;
+  }
+  try{
+   const items=await api(kind==='review'?'review_queue':'inbox_list',{});
+   if(!el.isConnected||!current())return;
+   const n=items.length;
+   show('#'+kind,kind==='review'?(n?n+(n===1?' note':' notes')+' to revisit':'Up to date'):
+    (n?n+(n===1?' item':' items')+' to file':'No items to file'));
+  }catch(error){
+   if(!el.isConnected||!current())return;
+   el.innerHTML='<p class="error">'+esc(error.message)+'</p><button type="button">Retry '+title+'</button>';
+   el.querySelector('button').onclick=()=>void queue(el,kind,title,rows);
+  }
+ }
+ async function refresh(){
+  const pending=++revision;
+  let rows;
+  try{rows=await api('list_concepts',{detail:true});}
+  catch(error){
+   if(!current()||revision!==pending)return;
+   body.innerHTML=errorBox(error)+'<button type="button">Try again</button>';
+   body.querySelector('button').onclick=refresh;
+   return;
+  }
+  if(!current()||revision!==pending)return;
+  if(!rows.length){empty();return;}
+  rows.sort((a,b)=>String(b.updated||'').localeCompare(a.updated||'')||a.id.localeCompare(b.id));
+  body.innerHTML='<div class="k-overview">'+
+   '<section aria-labelledby="h-recent-heading">'+
+   '<div class="k-section-head"><h3 id="h-recent-heading">Recently changed</h3>'+
+   '<a class="k-subtle-link" href="#browse">View all '+rows.length+icon('arrow-right')+'</a></div>'+
+   '<div id="h-recent" data-via="browse"><ul class="k-recent-list">'+rows.slice(0,8).map(recentRow).join('')+'</ul></div>'+
+   '</section><div><section class="k-queues"><h3>Up next</h3><div id="h-review"></div><div id="h-inbox"></div></section>'+
+   topTags(rows)+'</div></div>';
+  void queue(_id('h-review'),'review','Review',rows);
+  void queue(_id('h-inbox'),'inbox','Inbox',rows);
+ }
+ await refresh();
 }
 window.okbKnowledge={
  syncSidebar,

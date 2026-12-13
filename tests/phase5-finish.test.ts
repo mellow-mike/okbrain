@@ -95,14 +95,27 @@ describe("Phase 5 interface regressions", () => {
 
   test("Work incremental streaming keeps composer mounted, preserves @ autocomplete, and Settings polls pause when hidden", () => {
     const workJs = readGui("work.js");
-    const appJs = readGui("app.js");
+    const settingsJs = readGui("settings.js");
     const swift = readFileSync(join(ROOT, "packaging", "macos", "Okbrain.swift"), "utf8");
 
     expect(workJs).toContain("threadItemKey");
     expect(workJs).toContain("host.dataset.ck===ck");
     expect(workJs).toContain("if(state.acOpen&&state.acItems.length)renderAutocomplete(ta,inner);");
-    expect(appJs).toContain("!document.hidden");
+    expect(settingsJs).toContain("!document.hidden");
     expect(swift).toContain("#h-composer .k-composer-input");
     expect(swift).toContain(".work-empty-wrap, #work-composer-shell");
+  });
+
+  test("editor suggestions never submit, failed actions stay recoverable and review redraws keep the caret", () => {
+    const appJs = readGui("app.js");
+    const workJs = readGui("work.js");
+    const shellJs = readGui("shell.js");
+
+    // The suggestion list sits inside the editor form. An untyped button there saves the note.
+    expect(appJs).toContain(`'<button type="button" class="small" data-act="'+act+'">'`);
+    expect(appJs).toContain("delete excerpt.dataset.read;");
+    expect(appJs).toContain("if(document.activeElement===document.body&&editor.contains(focused))focused.focus();");
+    expect(workJs).toContain("field.focus({preventScroll:true});field.setSelectionRange(caret[0],caret[1]);");
+    expect(shellJs).toContain("onclick:()=>{void load(opened);}");
   });
 });

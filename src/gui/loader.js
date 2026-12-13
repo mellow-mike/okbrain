@@ -11,6 +11,7 @@ var GROUPS={
  'work-more':{styles:['/gui/coding.css'],scripts:['/gui/coding-preview.js','/gui/github.js','/gui/coding-evaluation.js','/gui/coding-standalone.js','/gui/work-more.js'],ready:()=>Boolean(window.okbWorkMore),},
  sources:{scripts:['/gui/notion.js','/gui/live-sources.js'],ready:()=>Boolean(window.okbNotion&&window.okbLiveSources),},
  accounts:{scripts:['/gui/accounts.js'],ready:()=>{return typeof window.renderAccounts==='function';},},
+ settings:{scripts:['/gui/settings.js'],ready:()=>typeof window.renderSettings==='function'},
  'settings-connections':{scripts:['/gui/mcp-settings.js'],ready:()=>Boolean(window.okbMcpSettings),},
  'settings-advanced':{scripts:['/gui/advanced-settings.js'],ready:()=>Boolean(window.okbAdvancedSettings),},
  'focused-map':{scripts:['/gui/focused-map.js'],ready:()=>{return typeof window.renderFocusedMap==='function';},},

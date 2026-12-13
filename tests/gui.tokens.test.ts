@@ -6,6 +6,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { interfaceBudgets as budgets } from "../scripts/interface-budgets.ts";
 import { fontAssets, hostedFontCss } from "../src/core/viz/fonts.ts";
 
 const SRC = join(import.meta.dir, "..", "src");
@@ -73,8 +74,8 @@ describe("design tokens", () => {
     const ownJsBytes = guiJsFiles.reduce((sum, f) => sum + statSync(join(SRC, "gui", f)).size, 0);
     const ownCssBytes = guiCssFiles.reduce((sum, f) => sum + statSync(join(SRC, "gui", f)).size, 0) +
       statSync(join(SRC, "core/viz/tokens.css")).size;
-    expect(ownJsBytes).toBeLessThanOrEqual(740_562);
-    expect(ownCssBytes).toBeLessThanOrEqual(86_202);
+    expect(ownJsBytes).toBeLessThanOrEqual(budgets.allGuiScripts);
+    expect(ownCssBytes).toBeLessThanOrEqual(budgets.allGuiStyles);
     for (const f of guiJsFiles) {
       expect(read(`gui/${f}`).match(/\bsetInterval\s*\(/g) ?? [], `${f} setInterval`).toEqual([]);
     }

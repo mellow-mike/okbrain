@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium, type Browser, type Page } from "playwright";
 
+import { interfaceBudgets as budgets } from "./interface-budgets.ts";
+
 const ROOT = resolve(import.meta.dir, "..");
 const BIN = join(ROOT, "bin", process.platform === "win32" ? "okb.exe" : "okb");
 const EXAMPLE_BUNDLE = join(ROOT, "bundles", "example");
@@ -808,9 +810,9 @@ async function main() {
     const report = {
       static: {
         ownJsBytes: staticStats.ownJsBytes,
-        ownJsTarget: 740562,
+        ownJsTarget: budgets.allGuiScripts,
         ownCssBytes: staticStats.ownCssBytes,
-        ownCssTarget: 86202,
+        ownCssTarget: budgets.allGuiStyles,
         sharedVizBytes: staticStats.sharedVizBytes,
         setIntervalCount: staticStats.setIntervalCount,
         cssGradients: staticStats.cssGradients,
@@ -820,7 +822,9 @@ async function main() {
         serverReadyMs: srv.readyMs,
         homeScriptBytes: median(coldRuns.map((r) => r.scriptBytes)),
         homeScriptRequests: median(coldRuns.map((r) => r.scriptCount)),
-        homeScriptTarget: 400000,
+        homeScriptTarget: budgets.homeScripts,
+        homeAssetBytes: median(coldRuns.map((r) => r.scriptBytes + r.cssBytes + r.fontBytes)),
+        homeAssetTarget: budgets.homeScriptsStylesFonts,
         homeCssBytes: median(coldRuns.map((r) => r.cssBytes)),
         homeFontBytes: median(coldRuns.map((r) => r.fontBytes)),
         homeFonts: coldRuns[0]?.fonts ?? [],
@@ -855,9 +859,10 @@ async function main() {
     } else {
       console.log("| Metric | Measured | Target |");
       console.log("| --- | ---: | ---: |");
-      console.log(`| Script bytes before Home interactive | ${report.load.homeScriptBytes.toLocaleString()} B (${report.load.homeScriptRequests} req) | <= 400,000 B |`);
-      console.log(`| Own interface JS (src/gui/*.js) | ${report.static.ownJsBytes.toLocaleString()} B | <= 740,562 B |`);
-      console.log(`| Own interface CSS (src/gui/*.css + tokens.css) | ${report.static.ownCssBytes.toLocaleString()} B | <= 86,202 B |`);
+      console.log(`| Script bytes before Home interactive | ${report.load.homeScriptBytes.toLocaleString()} B (${report.load.homeScriptRequests} req) | <= ${budgets.homeScripts.toLocaleString()} B |`);
+      console.log(`| Home scripts, stylesheets and fonts | ${report.load.homeAssetBytes.toLocaleString()} B | <= ${budgets.homeScriptsStylesFonts.toLocaleString()} B |`);
+      console.log(`| Own interface JS (src/gui/*.js) | ${report.static.ownJsBytes.toLocaleString()} B | <= ${budgets.allGuiScripts.toLocaleString()} B |`);
+      console.log(`| Own interface CSS (src/gui/*.css + tokens.css) | ${report.static.ownCssBytes.toLocaleString()} B | <= ${budgets.allGuiStyles.toLocaleString()} B |`);
       console.log(`| Shared viz helpers | ${report.static.sharedVizBytes.toLocaleString()} B | Reported |`);
       console.log(`| CSS served to Home | ${report.load.homeCssBytes.toLocaleString()} B | Reported |`);
       console.log(`| Fonts downloaded on Home | ${report.load.homeFontBytes.toLocaleString()} B (${report.load.homeFonts.join(", ") || "none"}) | Drop Recursive fallback |`);
@@ -900,9 +905,10 @@ async function main() {
       staticStats.setIntervalCount > 0 ||
       staticStats.cssGradients > 0 ||
       staticStats.cssShadows > 0 ||
-      staticStats.ownJsBytes > 740562 ||
-      staticStats.ownCssBytes > 86202 ||
-      report.load.homeScriptBytes > 400000 ||
+      staticStats.ownJsBytes > budgets.allGuiScripts ||
+      staticStats.ownCssBytes > budgets.allGuiStyles ||
+      report.load.homeScriptBytes > budgets.homeScripts ||
+      report.load.homeAssetBytes > budgets.homeScriptsStylesFonts ||
       !searchFocused ||
       !reducedOk.ok ||
       sweepFailures.length > 0 ||

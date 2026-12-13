@@ -160,7 +160,7 @@ deployment and interrupted-run recovery.
 ## Interface and verification
 
 [Shell](src/gui/shell.js) owns navigation, keyboard shortcuts and panes.
-[Loader](src/gui/loader.js) loads Work, secondary Knowledge views and
+[Loader](src/gui/loader.js) loads Settings, Work, secondary Knowledge views and
 large libraries on demand. [Shared viewer helpers](src/core/viz/) render
 sanitized Markdown for the live graph and standalone HTML. Preserve keyboard
 focus, offline operation, light and dark themes, and reduced motion.
@@ -169,6 +169,9 @@ Run the [README checks](README.md#develop) and exercise a changed operation
 through its normal adapter. For interface work run
 `bun run scripts/measure-interface.ts` against the compiled binary. Check
 375, 900 and 1440 px layouts, accessible names, idle traffic and the 500-step
-Work thread. Target at most 400 kB of initial scripts, 500 ms to interactive,
-150 ms for navigation and no main-thread tasks over 50 ms. Use
+Work thread. The [asset limits](scripts/interface-budgets.ts) cap initial
+scripts at 220 kB and Home scripts, styles and fonts together at 390 kB.
+Target 500 ms to interactive, 150 ms for navigation and no main-thread tasks
+over 50 ms. See the [interface review](docs/interface/README.md) for the
+baseline and tradeoffs. Use
 [usability sessions](docs/USABILITY.md) for human outcomes.
