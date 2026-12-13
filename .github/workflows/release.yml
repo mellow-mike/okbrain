@@ -32,7 +32,7 @@ jobs:
     needs: validate-tag
     strategy:
       matrix:
-        os: [macos-15, macos-15-intel]
+        os: [macos-26, macos-26-intel]
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
