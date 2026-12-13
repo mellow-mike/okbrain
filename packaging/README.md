@@ -22,8 +22,8 @@ run `brew install sqlite` or set `OKB_SQLITE_LIB` to an extension-capable
 
 The [CI workflow](../.github/workflows/ci.yml) also provides two downloads.
 
-- For Apple silicon, choose `okbrain-macos-15`. For Intel, choose
-  `okbrain-macos-15-intel`. Extract the archive and move **okbrain.app** to
+- For Apple silicon, choose `okbrain-macos-26`. For Intel, choose
+  `okbrain-macos-26-intel`. Extract the archive and move **okbrain.app** to
   Applications. The ad hoc signature may prompt for first-launch approval
   in **System Settings → Privacy & Security**.
 - For the [editor extension](../integrations/vscode/README.md), download
